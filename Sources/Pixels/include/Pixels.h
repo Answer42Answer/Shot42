@@ -1,0 +1,8 @@
+#pragma once
+#include <stdint.h>
+// Tightly packed, top-down RGBA. Writes only. Caller provides the full allocation.
+// Returns zero for an invalid request. Treat failure as fatal to the export.
+int ss_fill(uint8_t *p, int w,int h,int x,int y,int width,int height,
+            int mode,int step,uint32_t seed,int light);
+// 0 = unchanged, -1 = inconclusive, positive = vertical displacement.
+int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h);
