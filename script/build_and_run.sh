@@ -5,8 +5,8 @@ if [[ $(uname -s) != Darwin ]]; then echo "Safe Shot 需要 macOS 14 或更新�
 xcrun --find swift >/dev/null
 ./script/check.sh
 xcrun swift test
-xcrun swift build -c release --product SafeShot
-bin=$(xcrun swift build -c release --show-bin-path)
+. script/compile.sh
+compile_shot release
 app="$PWD/dist/Safe Shot.app"
 mode="${1:-run}"
 case "$mode" in

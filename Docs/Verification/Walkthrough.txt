@@ -1,0 +1,46 @@
+general (503.0, 1758.0, 760.0, 546.0)
+privacy (503.0, 1758.0, 760.0, 546.0)
+privacy-dark (503.0, 1758.0, 760.0, 546.0)
+shortcuts (503.0, 1758.0, 760.0, 546.0)
+capture (503.0, 1758.0, 760.0, 546.0)
+annotations (503.0, 1758.0, 760.0, 546.0)
+preview-settings (503.0, 1758.0, 760.0, 546.0)
+export (503.0, 1758.0, 760.0, 546.0)
+about (503.0, 1758.0, 760.0, 546.0)
+after move 3 Optional([(468.0, 286.0), (547.0, 242.0)])
+after delete 2
+after undo 3
+after redo 2
+editor-dark (358.0, 1546.0, 1050.0, 838.0)
+editor (358.0, 1546.0, 1050.0, 838.0)
+Text tool = text, key = false, active = false
+Field editor attached = true
+inline (358.0, 1546.0, 1050.0, 838.0)
+Tool n got n
+Tool o got o
+Tool l got l
+Tool p got p
+Tool h got h
+Tool shortcuts and inline text OK
+preview (1865.0, 1131.0, 284.0, 203.0)
+pin (503.0, 1612.0, 760.0, 420.0)
+loupe (408.0, 1780.0, 950.0, 525.0)
+selection (408.0, 1780.0, 950.0, 525.0)
+selection-mask (408.0, 1780.0, 950.0, 525.0)
+moved-bar (408.0, 1780.0, 950.0, 525.0)
+scroll (645.0, 2110.0, 476.0, 86.0)
+WEB fixture 1700x1220
+WEB fixture y=138 expected=276 observed=276
+WEB fixture y=317 expected=358 observed=358
+WEB fixture y=317 expected=0 observed=0
+WEB fixture y=557 expected=480 observed=480
+WEB fixture y=662 expected=210 observed=210
+WEB fixture accepted=5/5 height=2544
+WEB swift.org/about 1700x1220
+WEB swift.org/about y=138 expected=276 observed=276
+WEB swift.org/about y=317 expected=358 observed=358
+WEB swift.org/about y=317 expected=0 observed=0
+WEB swift.org/about y=557 expected=480 observed=480
+WEB swift.org/about y=662 expected=210 observed=210
+WEB swift.org/about accepted=5/5 height=2544
+DONE

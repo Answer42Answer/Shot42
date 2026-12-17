@@ -1,0 +1,6 @@
+Mode 0 mean 7.18 ms at 1920 x 1080 (12 passes)
+Mode 1 mean 7.06 ms at 1920 x 1080 (12 passes)
+Mode 2 mean 6.21 ms at 1920 x 1080 (12 passes)
+Mode 3 mean 6.24 ms at 1920 x 1080 (12 passes)
+Mode 4 mean 6.09 ms at 1920 x 1080 (12 passes)
+Matching mean 2.90 ms at 1920 x 1080 (12 pairs, synthetic RGBA)

@@ -1,0 +1,40 @@
+Building for debugging...
+Build complete! (8.60s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Test Suite 'Selected tests' started at 2026-12-18 02:22:07.099.
+Test Suite 'SafeShotPackageTests.xctest' started at 2026-12-18 02:22:07.100.
+Test Suite 'PrivacyTests' started at 2026-12-18 02:22:07.100.
+Test Case '-[NativeTests.PrivacyTests testEveryPixelAgainstTransparentEdgesAndOverlappingAnnotations]' started.
+Test Case '-[NativeTests.PrivacyTests testEveryPixelAgainstTransparentEdgesAndOverlappingAnnotations]' passed (0.097 seconds).
+Test Case '-[NativeTests.PrivacyTests testOnlyFlattenedPNGCrossesOutputBoundaries]' started.
+Test Case '-[NativeTests.PrivacyTests testOnlyFlattenedPNGCrossesOutputBoundaries]' passed (0.008 seconds).
+Test Case '-[NativeTests.PrivacyTests testRejectInvalidMasksAndRasterDimensions]' started.
+Test Case '-[NativeTests.PrivacyTests testRejectInvalidMasksAndRasterDimensions]' passed (0.000 seconds).
+Test Suite 'PrivacyTests' passed at 2026-12-18 02:22:07.206.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.105 (0.106) seconds
+Test Suite 'SafeShotTests' started at 2026-12-18 02:22:07.206.
+Test Case '-[NativeTests.SafeShotTests testClipAtEdge]' started.
+Test Case '-[NativeTests.SafeShotTests testClipAtEdge]' passed (0.000 seconds).
+Test Case '-[NativeTests.SafeShotTests testPNGDoesNotDependOnHiddenPixels]' started.
+Test Case '-[NativeTests.SafeShotTests testPNGDoesNotDependOnHiddenPixels]' passed (0.028 seconds).
+Test Case '-[NativeTests.SafeShotTests testSeams]' started.
+Test Case '-[NativeTests.SafeShotTests testSeams]' passed (0.058 seconds).
+Test Suite 'SafeShotTests' passed at 2026-12-18 02:22:07.293.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.086 (0.087) seconds
+Test Suite 'WorkflowTests' started at 2026-12-18 02:22:07.293.
+Test Case '-[NativeTests.WorkflowTests testHistoryAndMaskImmutability]' started.
+Test Case '-[NativeTests.WorkflowTests testHistoryAndMaskImmutability]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testNegativeScreenCoordinatesAndDifferentScales]' started.
+Test Case '-[NativeTests.WorkflowTests testNegativeScreenCoordinatesAndDifferentScales]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testPinnedChromeAndRecoveryAfterDroppedFrames]' started.
+Test Case '-[NativeTests.WorkflowTests testPinnedChromeAndRecoveryAfterDroppedFrames]' passed (0.210 seconds).
+Test Case '-[NativeTests.WorkflowTests testResourceLimits]' started.
+Test Case '-[NativeTests.WorkflowTests testResourceLimits]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testShortcutKeyMapping]' started.
+Test Case '-[NativeTests.WorkflowTests testShortcutKeyMapping]' passed (0.000 seconds).
+Test Suite 'WorkflowTests' passed at 2026-12-18 02:22:07.504.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.211 (0.212) seconds
+Test Suite 'SafeShotPackageTests.xctest' passed at 2026-12-18 02:22:07.504.
+	 Executed 11 tests, with 0 failures (0 unexpected) in 0.403 (0.404) seconds
+Test Suite 'Selected tests' passed at 2026-12-18 02:22:07.504.
+	 Executed 11 tests, with 0 failures (0 unexpected) in 0.403 (0.405) seconds

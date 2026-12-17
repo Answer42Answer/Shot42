@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-xcrun swift build --product SafeShot
-bin=$(xcrun swift build --show-bin-path)
+. script/compile.sh
+compile_shot debug
 app="$PWD/.build/Safe Shot Review.app"
 dir=$(mktemp -d "$PWD/.build/review-XXXXXX")
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
