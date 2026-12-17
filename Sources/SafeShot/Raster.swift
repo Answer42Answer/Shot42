@@ -33,7 +33,9 @@ struct Mask: Equatable {
   var seed = UInt32.random(in: .min ... .max)
   var palette = Palette(rawValue: UserDefaults.standard.integer(forKey: "palette")) ?? .iris
   func bounds(_ rect: CGRect, scale: CGFloat, crop: CGRect) -> CGRect {
-    rect.standardized.insetBy(dx: -max(pad, 0), dy: -max(pad, 0)).applying(.init(scaleX: scale, y: scale)).integral.intersection(
+    rect.standardized.insetBy(dx: -max(pad, 0), dy: -max(pad, 0)).applying(
+      .init(scaleX: scale, y: scale)
+    ).integral.intersection(
       crop)
   }
 }
@@ -44,7 +46,7 @@ enum Tool: String, CaseIterable {
   var symbol: String {
     [
       "cursorarrow", "rectangle", "circle", "arrow.up.right", "line.diagonal", "pencil.tip",
-      "highlighter", "1.circle", "textformat", "square.grid.3x3.fill",
+      "highlighter", "1.circle", "t.square", "square.grid.3x3.fill",
     ][index]
   }
   var title: String { ["选区", "矩形", "椭圆", "箭头", "直线", "画笔", "高亮", "编号", "文字", "安全打码"][index] }
@@ -98,9 +100,14 @@ struct Mark: Equatable {
       c.fill(box)
     case .number, .text:
       let isBadge = tool == .number
-      let font = NSFont.systemFont(ofSize: isBadge ? max(10, fontSize * 0.8) : fontSize, weight: .semibold)
+      let font = NSFont.systemFont(
+        ofSize: isBadge ? max(10, fontSize * 0.8) : fontSize, weight: .semibold)
       let attrs: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: isBadge ? (color.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 > 0.95 && (color.usingColorSpace(.sRGB)?.saturationComponent ?? 1) < 0.2 ? NSColor.black : NSColor.white) : color,
+        .font: font,
+        .foregroundColor: isBadge
+          ? (color.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 > 0.95
+            && (color.usingColorSpace(.sRGB)?.saturationComponent ?? 1) < 0.2
+            ? NSColor.black : NSColor.white) : color,
       ]
       let label = text as NSString
       let size = label.size(withAttributes: attrs)
@@ -149,11 +156,12 @@ final class Raster {
   }
   func cover(_ rect: CGRect, _ mask: Mask) throws {
     guard !rect.isNull, !rect.isEmpty, rect.integral == rect, (1...128).contains(mask.step),
-      CGRect(x: 0,y: 0,width: w,height: h).contains(rect),
+      CGRect(x: 0, y: 0, width: w, height: h).contains(rect),
       ss_fill_palette(
         bytes, Int32(w), Int32(h), Int32(rect.minX), Int32(rect.minY), Int32(rect.width),
         Int32(rect.height),
-        Int32(mask.mode.rawValue), Int32(mask.step), mask.seed, mask.light ? 1 : 0, Int32(mask.palette.rawValue)) == 1
+        Int32(mask.mode.rawValue), Int32(mask.step), mask.seed, mask.light ? 1 : 0,
+        Int32(mask.palette.rawValue)) == 1
     else { throw ShotError.render }
   }
   static func render(_ source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark]) throws
@@ -162,9 +170,11 @@ final class Raster {
     guard scale.isFinite, scale > 0, !crop.isEmpty, !crop.isInfinite,
       marks.allSatisfy({ mark in
         !mark.points.isEmpty && mark.points.allSatisfy { $0.x.isFinite && $0.y.isFinite }
-          && (mark.tool != .mask || (mark.points.count == 2 && !mark.box.isEmpty
-            && mark.mask.pad.isFinite && mark.mask.pad >= 0 && mark.box.intersects(crop)))
-      }) else { throw ShotError.render }
+          && (mark.tool != .mask
+            || (mark.points.count == 2 && !mark.box.isEmpty
+              && mark.mask.pad.isFinite && mark.mask.pad >= 0 && mark.box.intersects(crop)))
+      })
+    else { throw ShotError.render }
     let region = crop.applying(.init(scaleX: scale, y: scale)).integral.intersection(
       CGRect(x: 0, y: 0, width: source.width, height: source.height))
     guard !region.isEmpty, let clipped = source.cropping(to: region) else { throw ShotError.render }
@@ -202,20 +212,22 @@ final class Raster {
   // ImageIO can synthesize eXIf even for a fresh sRGB bitmap. Keep entire
   // chunks (including their CRC) only from our own single-frame encoder.
   private static func stripAncillaryChunks(_ data: Data) throws -> Data {
-    let signature: [UInt8] = [137,80,78,71,13,10,26,10]
+    let signature: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
     guard data.starts(with: signature) else { throw ShotError.render }
     var clean = Data(signature)
     var index = 8
     var pixels = false
     while index + 12 <= data.count {
-      let length = data[index..<index+4].reduce(0) { $0*256+Int($1) }
+      let length = data[index..<index + 4].reduce(0) { $0 * 256 + Int($1) }
       let end = index + 12 + length
       guard end <= data.count else { throw ShotError.render }
-      let tag = String(decoding: data[index+4..<index+8], as: UTF8.self)
+      let tag = String(decoding: data[index + 4..<index + 8], as: UTF8.self)
       if index == 8 && tag != "IHDR" { throw ShotError.render }
-      if ["IHDR","PLTE","tRNS","sRGB","gAMA","cHRM","IDAT","IEND"].contains(tag) {
+      if ["IHDR", "PLTE", "tRNS", "sRGB", "gAMA", "cHRM", "IDAT", "IEND"].contains(tag) {
         clean.append(data[index..<end])
-      } else if data[index+4] & 0x20 == 0 { throw ShotError.render }
+      } else if data[index + 4] & 0x20 == 0 {
+        throw ShotError.render
+      }
       if tag == "IDAT" { pixels = true }
       if tag == "IEND" && pixels && end == data.count { return clean }
       index = end

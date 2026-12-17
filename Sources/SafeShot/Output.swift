@@ -17,7 +17,8 @@ struct SafeImage {
     let item = NSItemProvider()
     item.suggestedName = "Safe Shot.png"
     item.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) {
-      [png] done in done(png, nil)
+      [png] done in
+      done(png, nil)
       return nil
     }
     return item
@@ -94,15 +95,18 @@ final class PinnedImage: NSImageView {
 
 enum ExportSettings {
   static var directory: URL? {
-    let path = UserDefaults.standard.string(forKey:"directory") ?? ""
-    return path.isEmpty ? nil : URL(fileURLWithPath:path,isDirectory:true)
+    let path = UserDefaults.standard.string(forKey: "directory") ?? ""
+    return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
   }
   static func filename(at date: Date = .now) -> String {
-    let raw = UserDefaults.standard.string(forKey:"prefix") ?? ""
-    let clean = raw.components(separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters))
-      .joined(separator:"-").trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn:".")))
+    let raw = UserDefaults.standard.string(forKey: "prefix") ?? ""
+    let clean = raw.components(
+      separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters)
+    )
+    .joined(separator: "-").trimmingCharacters(
+      in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".")))
     let f = DateFormatter()
-    f.locale = Locale(identifier:"en_US_POSIX")
+    f.locale = Locale(identifier: "en_US_POSIX")
     f.dateFormat = "yyyy-MM-dd HH.mm.ss"
     return "\(clean.isEmpty ? "Safe Shot" : String(clean.prefix(40))) \(f.string(from:date)).png"
   }

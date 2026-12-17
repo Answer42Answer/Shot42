@@ -8,6 +8,14 @@ import SwiftUI
   let screen: NSScreen
   let filter: SCContentFilter
   let scale: CGFloat
+  #if DEBUG
+    // Strict allowlist for the optional live integration tests.
+    init(screen: NSScreen, display: SCDisplay, only testWindow: SCWindow) {
+      self.screen = screen
+      scale = screen.backingScaleFactor
+      filter = SCContentFilter(display: display, including: [testWindow])
+    }
+  #endif
   init(_ screen: NSScreen, content: SCShareableContent) throws {
     let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
       .uint32Value
@@ -24,16 +32,42 @@ import SwiftUI
   func take(region: CGRect? = nil) async throws -> CGImage {
     let config = SCStreamConfiguration()
     let rect = region ?? CGRect(origin: .zero, size: screen.frame.size)
-    if let region = region { config.sourceRect = region }
+    config.sourceRect = rect
     config.width = Int((rect.width * scale).rounded())
     config.height = Int((rect.height * scale).rounded())
     config.showsCursor = region == nil && UserDefaults.standard.bool(forKey: "pointer")
     config.pixelFormat = kCVPixelFormatType_32BGRA
-    return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    let image = try await SCScreenshotManager.captureImage(
+      contentFilter: filter, configuration: config)
+    guard image.width == config.width, image.height == config.height else { throw ShotError.lost }
+    return image
   }
 }
 
 final class ShotPanel: NSPanel {
+  func reveal() {
+    let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    alphaValue = animated ? 0 : 1
+    orderFrontRegardless()
+    if animated {
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.12
+        animator().alphaValue = 1
+      }
+    }
+  }
+  func dismissAnimated() {
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+      orderOut(nil)
+      return
+    }
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0.1
+      animator().alphaValue = 0
+    } completionHandler: { [self] in
+      self.orderOut(nil)
+    }
+  }
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
   var escape: (() -> Void)?
@@ -87,6 +121,36 @@ final class Stitcher {
     return shift
   }
   private var previousCut: Int?
+  // Nearest-neighbour overview using the retained strips. Never build the
+  // full-length image just to update a thumbnail.
+  func thumbnail() throws -> CGImage {
+    let ratio = min(120 / CGFloat(width), 190 / CGFloat(height), 1)
+    let out = try Raster(max(1, Int(CGFloat(width) * ratio)), max(1, Int(CGFloat(height) * ratio)))
+    var index = 0
+    var top = 0
+    for y in 0..<out.h {
+      let row = y * height / out.h
+      while index < parts.count {
+        let rows = parts[index].count / (4 * width)
+        if top + rows > row { break }
+        top += rows
+        index += 1
+      }
+      func drawRow(_ start: UnsafePointer<UInt8>) {
+        for x in 0..<out.w {
+          memcpy(out.bytes + 4 * (y * out.w + x), start + 4 * (x * width / out.w), 4)
+        }
+      }
+      if index == parts.count {
+        drawRow(UnsafePointer(last.bytes + (row - top + (previousCut ?? 0)) * width * 4))
+      } else {
+        parts[index].withUnsafeBytes { (data: UnsafeRawBufferPointer) in
+          drawRow(data.baseAddress!.assumingMemoryBound(to: UInt8.self) + (row - top) * width * 4)
+        }
+      }
+    }
+    return try out.image()
+  }
   func finish() throws -> CGImage {
     let out = try Raster(width, height)
     var off = 0
@@ -101,7 +165,33 @@ final class Stitcher {
   }
 }
 
+actor ScrollWorker {
+  struct Update {
+    let delta: Int
+    let count: Int
+    let height: Int
+    let thumbnail: CGImage?
+  }
+  private var stitch: Stitcher?
+  func accept(_ image: CGImage) throws -> Update {
+    let delta: Int
+    if let stitch {
+      delta = try stitch.add(image)
+    } else {
+      stitch = try Stitcher(image)
+      delta = 0
+    }
+    guard let stitch else { throw ShotError.render }
+    return Update(
+      delta: delta, count: stitch.count, height: stitch.height,
+      thumbnail: delta > 0 || stitch.count == 1 ? try stitch.thumbnail() : nil)
+  }
+  func finish() throws -> CGImage? { try stitch?.finish() }
+}
+
 final class ProgressModel: ObservableObject {
+  @Published var thumbnail: CGImage?
+  @Published var summary = "滚动长截图"
   @Published var label = "准备中…"
   @Published var problem = false
   @Published var ready = false
@@ -113,13 +203,25 @@ struct ScrollBarView: View {
   @Environment(\.accessibilityReduceTransparency) var solid
   var body: some View {
     HStack(spacing: 12) {
-      Image(systemName: "arrow.up.and.down").foregroundStyle(status.problem ? Color.orange : iris)
-      Text(status.label).monospacedDigit().font(.callout).lineLimit(2)
-      Spacer()
+      if let image = status.thumbnail {
+        Image(decorative: image, scale: 2).resizable().scaledToFit().frame(width: 40, height: 48)
+          .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+      } else {
+        ProgressView().controlSize(.small)
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        Text(status.summary).font(.headline).monospacedDigit()
+        Text(status.label).font(.callout).foregroundStyle(
+          status.problem ? Color.orange : .secondary
+        ).lineLimit(2)
+      }
+      Spacer(minLength: 0)
       Button("取消", action: cancel)
-      Button("完成", action: finish).buttonStyle(.borderedProminent).tint(iris).disabled(
+      Button(status.problem ? "保留已拼接" : "完成", action: finish).buttonStyle(.borderedProminent).tint(
+        iris
+      ).disabled(
         !status.ready)
-    }.padding(14).shotGlass(22, solid: solid).padding(8)
+    }.padding(.horizontal, 16).frame(width: 460, height: 70).shotGlass(22, solid: solid).padding(8)
   }
 }
 
@@ -130,19 +232,19 @@ struct ScrollBarView: View {
   let border: ShotPanel
   let status = ProgressModel()
   var task: Task<Void, Never>?
-  var stitch: Stitcher?
+  let worker = ScrollWorker()
+  var ended = false
   var onEnd: ((CGImage?) -> Void)?
   init(display: DisplayShot, area: CGRect) {
     self.display = display
     self.area = area
     let screen = display.screen.frame
-    let box = CGRect(
-      x: screen.minX + area.minX, y: screen.maxY - area.maxY, width: area.width, height: area.height
-    )
-    let y = box.minY > screen.minY + 100 ? box.minY - 80 : min(screen.maxY - 110, box.maxY + 4)
+    let box = ScreenSpace(frame: screen, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
+      .global(area)
+    let y = box.minY > screen.minY + 100 ? box.minY - 90 : min(screen.maxY - 110, box.maxY + 4)
     panel = ShotPanel(
       CGRect(
-        x: max(screen.minX, min(screen.maxX - 440, box.midX - 220)), y: y, width: 440, height: 78))
+        x: max(screen.minX, min(screen.maxX - 476, box.midX - 238)), y: y, width: 476, height: 86))
     border = ShotPanel(box.insetBy(dx: -2, dy: -2))
     border.ignoresMouseEvents = true
     let outline = NSView(frame: CGRect(origin: .zero, size: border.frame.size))
@@ -166,32 +268,41 @@ struct ScrollBarView: View {
         do {
           let image = try await self.display.take(region: self.area)
           if Task.isCancelled { return }
-          if let s = self.stitch {
-            let delta = try s.add(image)
-            self.status.problem = delta < 0
-            self.status.label = delta < 0 ? "未匹配，往回滚动一点再试" : "\(s.count) 段 · \(s.height) px  慢慢向下滚动"
-          } else {
-            self.stitch = try Stitcher(image)
-            self.status.ready = true
-            self.status.label = "缓慢向下滚动，每次约三分之一屏"
-          }
-          try await Task.sleep(nanoseconds: 450_000_000)
+          let update = try await self.worker.accept(image)
+          guard !Task.isCancelled else { return }
+          if let thumbnail = update.thumbnail { self.status.thumbnail = thumbnail }
+          self.status.ready = true
+          self.status.problem = update.delta < 0
+          self.status.summary = "\(update.count) 段   ·   \(update.height) px"
+          self.status.label = update.delta < 0 ? "未匹配，往回滚动一点再试" : "每次向下滚动约三分之一屏"
+          try await Task.sleep(for: .milliseconds(280))
         } catch {
           if Task.isCancelled { return }
           self.status.problem = true
-          self.status.label = self.stitch == nil ? "采集失败，请取消重试" : "采集停止，可保留已拼接的部分"
+          self.status.label = self.status.ready ? "采集停止，可保留已拼接的部分" : "采集失败，请取消重试"
           return
         }
       }
     }
   }
   func end(_ keep: Bool) {
+    guard !ended else { return }
+    ended = true
     task?.cancel()
     panel.orderOut(nil)
     border.orderOut(nil)
-    do { onEnd?(keep ? try stitch?.finish() : nil) } catch {
+    if !keep {
       onEnd?(nil)
-      NSAlert(error: error).runModal()
+      return
+    }
+    Task { [self] in
+      do {
+        let output = try await worker.finish()
+        onEnd?(output)
+      } catch {
+        onEnd?(nil)
+        NSAlert(error: error).runModal()
+      }
     }
   }
 }

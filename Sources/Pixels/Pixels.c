@@ -43,33 +43,68 @@ int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
     }
     return 1;
 }
-// Match central content. Deliberately reject blank/repeating or unstable overlaps.
+// Sample both frames, disregarding pinned chrome at the top and bottom.
+// A duplicate must be identical (not merely have similar blank samples).
+static int same_row(const uint8_t *a,const uint8_t *b,int w) {
+    for(int x=0;x<w*4;x++) if(a[x]!=b[x]) return 0;
+    return 1;
+}
 int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h) {
     if(!a||!b||w<32||h<64||w>32768||h>32768) return -1;
-    int trim=h/10,limit=h*6/10, winner=-1;
+    size_t stride=(size_t)w*4;
+    int first=0, last=h;
+    while(first<h && same_row(a+stride*first,b+stride*first,w)) first++;
+    if(first==h) return 0;
+    while(last>first && same_row(a+stride*(last-1),b+stride*(last-1),w)) last--;
+    int trim=h/10, maxTrim=h/4;
+    int top=first>maxTrim?maxTrim:first, bottom=h-last>maxTrim?maxTrim:h-last;
+    if(top<trim) top=trim;
+    if(bottom<trim) bottom=trim;
+    int limit=h*6/10, winner=-1;
     double best=1e9,second=1e9;
+    // Include zero as a competing hypothesis, never as an accepted displacement.
     for(int d=0;d<=limit;d++) {
-        int n=0, contrast=0; long error=0;
-        int span=h-2*trim-d;
-        for(int r=0;r<64;r++) {
-            int y=trim+r*span/64;
-            for(int c=0;c<48;c++) {
-                int x=(int)((c+0.5)*w/48.0);
-                size_t off=4*((size_t)y*w+x);
+        int span=h-top-bottom-d;
+        if(span<h/7) break;
+        int n=0,contrast=0;
+        int64_t error=0;
+        int rows=span<96?span:96;
+        for(int r=0;r<rows;r++) {
+            int y=top+r*span/rows;
+            for(int c=0;c<72;c++) {
+                int x=((2*c+1)*w)/144;
+                size_t off=stride*y+4*x;
                 for(int channel=0;channel<3;channel++) {
                     int q=b[off+channel];
-                    error+=distance_int(q-a[off+(size_t)4*w*d+channel]);
-                    contrast+=distance_int(q-b[off+4*w+channel])>10;
+                    error+=distance_int(q-a[off+stride*d+channel]);
+                    contrast+=distance_int(q-b[off+stride+channel])>10;
                     n++;
                 }
             }
-            if(error>n*14 && r>=15) break;
+            if(error>n*16 && r>=15) break;
         }
         double score=(double)error/n;
-        if(d==0&&score<0.12) return 0;
-        if(contrast<20 || score>10) continue;
+        if(contrast<24 || score>10) continue;
         if(score<best) { second=best; best=score; winner=d; }
         else if(score<second) second=score;
     }
-    return best<=4.0 && second-best>0.32 ? winner : -1;
+    if(winner<=0 || best>3.5 || second-best<=0.32) return -1;
+    // Independent dense verification around the actual seam rejects transient
+    // layouts and changes missed by the sparse search.
+    int cut=(h+winner)/2;
+    int margin=h/20;
+    if(cut+margin>h-bottom || cut-winner-margin<top) return -1;
+    int64_t count=0, error=0, changed=0;
+    for(int y=cut-margin;y<cut+margin;y++) {
+        for(int x=0;x<w;x+=w>1800?3:1) {
+            size_t off=stride*y+4*x;
+            for(int channel=0;channel<3;channel++) {
+                int e=distance_int(a[off+channel]-b[off-stride*winner+channel]);
+                error+=e;
+                changed+=(e>32);
+                count++;
+            }
+        }
+    }
+    return error<=count*3 && changed*50<=count ? winner : -1;
 }

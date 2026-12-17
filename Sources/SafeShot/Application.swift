@@ -24,6 +24,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var scrolling: ScrollSession?
   var quick: ShotPanel?
   var dismiss: Timer?
+  var remaining: TimeInterval = 0
+  var started: TimeInterval?
+  var toast: ShotPanel?
   var pins: [UUID: ShotPanel] = [:]
   var busy = false
   var currentScreen: NSScreen {
@@ -31,7 +34,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
-      "step": 12, "pad": 4, "preview": true, "seconds": 6, "loupe": true,
+      "corner": 3, "weight": 3, "fontSize": 20, "step": 12, "pad": 4, "preview": true, "seconds": 6,
+      "loupe": true,
     ])
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = NSImage(
@@ -41,6 +45,17 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     menu.delegate = self
     item.menu = menu
     let main = NSMenu()
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target =
+      self
+    appMenu.addItem(
+      withTitle: "退出 Safe Shot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    main.addItem(withTitle: "Safe Shot", action: nil, keyEquivalent: "").submenu = appMenu
+    let file = NSMenu()
+    file.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o").target = self
+    file.addItem(
+      withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    main.addItem(withTitle: "文件", action: nil, keyEquivalent: "").submenu = file
     let edit = NSMenu(title: "编辑")
     for (i, name) in ["撤销", "剪切", "复制", "粘贴", "全选"].enumerated() {
       let selector = NSSelectorFromString(["undo:", "cut:", "copy:", "paste:", "selectAll:"][i])
@@ -49,20 +64,59 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
     NSApp.mainMenu = main
     keys.invoke = { [weak self] a in self?.begin(a) }
+    #if DEBUG
+      if CommandLine.arguments.contains("--ui-review") {
+        Task { [self] in await review() }
+        return
+      }
+    #endif
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(screenChanged),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
     keys.start()
-    if !UserDefaults.standard.bool(forKey: "introduced") {
+    let request = CommandLine.arguments.contains("--request-access")
+    if !UserDefaults.standard.bool(forKey: "introduced")
+      || CommandLine.arguments.contains("--settings") || request
+    {
       showSettings()
       UserDefaults.standard.set(true, forKey: "introduced")
+      if request && !CGPreflightScreenCaptureAccess() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+          _ = CGRequestScreenCaptureAccess()
+        }
+      }
     }
+  }
+  @objc func screenChanged() {
+    if !panels.isEmpty {
+      closeCapture()
+      feedback("显示器已改变")
+    }
+    if let scrolling { scrolling.end(scrolling.status.ready) }
+  }
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard busy || !panels.isEmpty || editor != nil || scrolling != nil || !pins.isEmpty else {
+      return .terminateNow
+    }
+    let alert = NSAlert()
+    alert.messageText = "退出 Safe Shot？"
+    alert.informativeText = "当前截图、未保存的标注和悬浮贴图都将关闭。"
+    alert.window.level = .popUpMenu
+    alert.addButton(withTitle: "继续使用")
+    alert.addButton(withTitle: "退出")
+    return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
     let header = menu.addItem(withTitle: "Safe Shot", action: nil, keyEquivalent: "")
     header.isEnabled = false
     for a in Action.allCases {
-      let key = keys.failed.contains(a) ? "⚠︎" : BindingKey(value: a.shortcut).name
+      let key = BindingKey(value: a.shortcut)
+      let conflict = keys.failed.contains(a)
       let m = menu.addItem(
-        withTitle: a.title + "      " + key, action: #selector(trigger(_:)), keyEquivalent: "")
+        withTitle: a.title + (conflict ? "  ⚠︎ 快捷键冲突" : ""), action: #selector(trigger(_:)),
+        keyEquivalent: conflict ? "" : String(key.value.suffix(1)).lowercased())
+      m.keyEquivalentModifierMask = key.flags
       m.image = NSImage(systemSymbolName: a.symbol, accessibilityDescription: nil)
       m.tag = a.id
       m.target = self
@@ -78,10 +132,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   @objc func trigger(_ sender: NSMenuItem) { if let a = Action(rawValue: sender.tag) { begin(a) } }
   @objc func showSettings() {
     if settings == nil {
-      let view = Preferences(keys: keys) { [weak self] a in self?.begin(a) }
+      let view = Preferences(keys: keys, openImage: { [weak self] in self?.openImage() }) {
+        [weak self] a in self?.begin(a)
+      }
       let w = NSWindow(contentViewController: NSHostingController(rootView: view))
-      w.styleMask = [.titled, .closable, .miniaturizable]
-      w.title = "Safe Shot"
+      w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+      w.title = "通用"
+      w.setContentSize(CGSize(width: 760, height: 518))
+      w.contentMinSize = CGSize(width: 730, height: 494)
+      w.toolbar = NSToolbar(identifier: "settings")
+      w.toolbarStyle = .unified
       w.isReleasedWhenClosed = false
       w.center()
       settings = w
@@ -99,13 +159,37 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic]
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+    loadImage(url)
+  }
+  func application(_ sender: NSApplication, open urls: [URL]) {
+    if let url = urls.first { loadImage(url) }
+  }
+  func loadImage(_ url: URL) {
+    guard editor == nil, panels.isEmpty, !busy, scrolling == nil else {
+      editor?.makeKeyAndOrderFront(nil)
+      return
+    }
+    guard
+      let src = CGImageSourceCreateWithURL(
+        url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+      let width = info[kCGImagePropertyPixelWidth as String] as? Int,
+      let height = info[kCGImagePropertyPixelHeight as String] as? Int
+    else {
+      report(ShotError.render)
+      return
+    }
+    guard width > 0, height > 0, max(width, height) <= 32000, width <= Raster.limit / height else {
+      report(ShotError.large)
+      return
+    }
+    guard
       let image = CGImageSourceCreateThumbnailAtIndex(
         src, 0,
         [
           kCGImageSourceCreateThumbnailFromImageAlways: true,
           kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: 32000,
+          kCGImageSourceThumbnailMaxPixelSize: max(width, height),
         ] as CFDictionary)
     else {
       report(ShotError.render)
@@ -135,6 +219,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   func begin(_ a: Action) {
     guard !busy, panels.isEmpty, scrolling == nil else { return }
     if let editor = editor {
+      NSApp.activate(ignoringOtherApps: true)
       editor.makeKeyAndOrderFront(nil)
       NSSound.beep()
       return
@@ -146,14 +231,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     Task { [self] in
       defer { busy = false }
       do {
-        try await Task.sleep(nanoseconds: 180_000_000)
+        try await Task.sleep(nanoseconds: 85_000_000)
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
           throw ShotError.permission
         }
         let content = try await SCShareableContent.excludingDesktopWindows(
           true, onScreenWindowsOnly: true)
         if a == .window {
-          try await chooseWindow(content)
+          try chooseWindow(content)
           return
         }
         var shots: [(DisplayShot, CGImage)] = []
@@ -178,7 +263,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           panel.escape = { [weak self] in self?.closeCapture() }
 
           panels.append(panel)
-          panel.orderFrontRegardless()
+          panel.reveal()
           if a == .display {
             canvas.crop = canvas.bounds
             canvas.presentSelection()
@@ -194,26 +279,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
   }
-  func chooseWindow(_ content: SCShareableContent) async throws {
-    let windows = content.windows.filter {
-      $0.windowLayer == 0 && $0.frame.width > 60 && $0.frame.height > 40
-        && $0.owningApplication != nil
-        && $0.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
-    }
-    guard !windows.isEmpty else { throw ShotError.lost }
-    NSApp.activate(ignoringOtherApps: true)
-    let alert = NSAlert()
-    alert.messageText = "选择要截取的窗口"
-    let picker = NSPopUpButton(frame: CGRect(x: 0, y: 0, width: 390, height: 30))
-    for (i, w) in windows.enumerated() {
-      picker.addItem(
-        withTitle: "\(i+1)   \(w.owningApplication?.applicationName ?? "")   \(w.title ?? "")")
-    }
-    alert.accessoryView = picker
-    alert.addButton(withTitle: "截取窗口")
-    alert.addButton(withTitle: "取消")
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
-    let window = windows[picker.indexOfSelectedItem]
+  func takeWindow(_ window: SCWindow) async throws {
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let config = SCStreamConfiguration()
     let density = CGFloat(filter.pointPixelScale)
@@ -271,12 +337,18 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           self.pin(safe)
         } else if UserDefaults.standard.bool(forKey: "preview") {
           self.preview(safe, action == .copy ? "已复制" : "已保存")
+        } else {
+          self.feedback(action == .copy ? "已复制" : "已保存")
         }
       } catch { self.report(error) }
     }
   }
   func edit(_ image: CGImage) {
     guard panels.isEmpty, scrolling == nil, editor == nil else { return }
+    guard image.height > 0, image.width <= Raster.limit / image.height else {
+      report(ShotError.large)
+      return
+    }
     clearQuick()
     let screen = currentScreen.visibleFrame
     let size = CGSize(width: min(1050, screen.width - 48), height: min(810, screen.height - 48))
@@ -290,15 +362,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let container = NSView(frame: box)
     let scroller = NSScrollView(
       frame: CGRect(x: 0, y: 116, width: size.width, height: size.height - 116))
+    scroller.contentView = CenterClipView(frame: scroller.bounds)
     scroller.autoresizingMask = [.width, .height]
     scroller.hasVerticalScroller = true
     scroller.hasHorizontalScroller = true
     scroller.allowsMagnification = true
-    scroller.minMagnification = 0.25
-    scroller.maxMagnification = 6
+    scroller.minMagnification = 0.02
+    scroller.maxMagnification = 16
     scroller.backgroundColor = .underPageBackgroundColor
     let canvas = CanvasView(
-      image, scale: max(currentScreen.backingScaleFactor, CGFloat(image.width) / (size.width - 20)),
+      image, scale: currentScreen.backingScaleFactor,
       fixed: true)
     scroller.documentView = canvas
     container.addSubview(scroller)
@@ -311,6 +384,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     w.center()
     w.makeKeyAndOrderFront(nil)
     w.makeFirstResponder(canvas)
+    scroller.magnification = min(1, (scroller.contentSize.width - 48) / canvas.bounds.width)
+    let clip = scroller.contentView
+    clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: .zero, size: clip.bounds.size)).origin)
+    scroller.reflectScrolledClipView(scroller.contentView)
   }
   func windowWillClose(_ notification: Notification) {
     if let w = notification.object as? NSWindow, w === editor { editor = nil }
@@ -335,40 +412,87 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     panel.escape = view.close
     panel.contentView = view
     pins[id] = panel
-    panel.orderFrontRegardless()
+    panel.reveal()
+  }
+  func feedback(_ title: String) {
+    toast?.orderOut(nil)
+    let screen = currentScreen.visibleFrame
+    let p = ShotPanel(CGRect(x: screen.midX - 70, y: screen.minY + 48, width: 140, height: 60))
+    p.level = .floating
+    p.ignoresMouseEvents = true
+    p.contentView = NSHostingView(
+      rootView: Label(title, systemImage: "checkmark.circle.fill").font(.body.bold()).padding()
+        .shotGlass(22, solid: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        .padding(6))
+    toast = p
+    p.reveal()
+    Task { [weak self, weak p] in
+      try? await Task.sleep(for: .milliseconds(1050))
+      guard let self, let p, self.toast === p else { return }
+      p.dismissAnimated()
+      self.toast = nil
+    }
   }
   func clearQuick() {
+    started = nil
     dismiss?.invalidate()
     dismiss = nil
-    quick?.orderOut(nil)
+    quick?.dismissAnimated()
     quick = nil
   }
   func countdown(_ hover: Bool) {
     dismiss?.invalidate()
-    if !hover {
-      dismiss = Timer.scheduledTimer(
-        withTimeInterval: Double(UserDefaults.standard.integer(forKey: "seconds")), repeats: false
-      ) { [weak self] _ in
-        Task { @MainActor in self?.clearQuick() }
+    let now = ProcessInfo.processInfo.systemUptime
+    if let started { remaining = max(0.1, remaining - (now - started)) }
+    started = nil
+    guard !hover, let quick else { return }
+    started = now
+    dismiss = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) {
+      [weak self, weak quick] _ in
+      Task { @MainActor in
+        guard let self, let quick, self.quick === quick, self.started != nil else { return }
+        self.clearQuick()
       }
     }
   }
   func preview(_ safe: SafeImage, _ title: String) {
     clearQuick()
     let s = currentScreen.visibleFrame
-    let p = ShotPanel(CGRect(x: s.maxX - 302, y: s.minY + 14, width: 284, height: 208))
+    let corner = UserDefaults.standard.integer(forKey: "corner")
+    let p = ShotPanel(
+      CGRect(
+        x: corner % 2 == 0 ? s.minX + 14 : s.maxX - 298,
+        y: corner < 2 ? s.maxY - 222 : s.minY + 14, width: 284, height: 208))
     p.level = .floating
     p.contentView = NSHostingView(
       rootView: QuickView(
         safe: safe, title: title,
         perform: { [weak self] act in
+          if act == "copy" {
+            do {
+              try safe.copy()
+              self?.preview(safe, "已复制")
+            } catch { self?.report(error) }
+            return
+          }
           self?.clearQuick()
           if act == "edit" { self?.edit(safe.image) }
           if act == "pin" { self?.pin(safe) }
-          if act == "save" { do { _ = try safe.save() } catch { self?.report(error) } }
-        }, hover: { [weak self] in self?.countdown($0) }))
+          if act == "save" {
+            do {
+              if try safe.save() { self?.feedback("已保存") } else { self?.preview(safe, title) }
+            } catch {
+              self?.report(error)
+              self?.preview(safe, title)
+            }
+          }
+        },
+        hover: { [weak self, weak p] hovering in
+          if let self, let p, self.quick === p { self.countdown(hovering) }
+        }))
     quick = p
-    p.orderFrontRegardless()
+    remaining = Double(max(2, min(60, UserDefaults.standard.integer(forKey: "seconds"))))
+    p.reveal()
     countdown(false)
   }
 }

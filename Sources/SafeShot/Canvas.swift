@@ -9,8 +9,20 @@ final class CanvasView: NSView {
   let controls = Controls()
   let fixed: Bool
   var crop = CGRect.zero
-  var marks: [Mark] = []
-  var future: [Mark] = []
+  private var edits = EditHistory()
+  var marks: [Mark] { edits.marks }
+  private var selected: Int?
+  private var manipulation: (index: Int, grip: Int?, original: Mark)?
+  private var moving: Mark?
+  private var zoom: CGFloat { enclosingScrollView?.magnification ?? 1 }
+  private var textField: NSTextField?
+  private var editingText: Mark?
+  private var textIndex: Int?
+  private var selection: Mark? {
+    selected.flatMap { marks.indices.contains($0) ? moving ?? marks[$0] : nil }
+  }
+  private var isEditing: Bool { draft != nil || manipulation != nil || drag != -3 }
+
   private var draft: Mark?
   private var anchor = CGPoint.zero
   private var cursor = CGPoint.zero
@@ -46,7 +58,14 @@ final class CanvasView: NSView {
     controls.select = { [weak self] in self?.choose($0) }
     controls.updateMask = { [weak self] in self?.updateMask() }
     controls.history = { [weak self] in self?.history($0) }
-    controls.action = { [weak self] in self?.output?($0) }
+    controls.action = { [weak self] action in
+      self?.finishText()
+      self?.output?(action)
+    }
+    controls.change = { [weak self] in self?.changeStyle() }
+    controls.remove = { [weak self] in self?.removeSelected() }
+    controls.zoom = { [weak self] factor in self?.zoomTo(factor) }
+    controls.editor = fixed
     toolbar = NSHostingView(rootView: Toolbar(c: controls))
     toolbar.sizingOptions = []
     toolbar.isHidden = true
@@ -70,10 +89,16 @@ final class CanvasView: NSView {
     replacement.seed = previous.seed
     // Keep the confirmed padding on existing marks. A smaller default must never uncover edges.
     replacement.pad = max(previous.pad, replacement.pad)
-    marks[i].mask = replacement
+    var next = marks
+    next[i].mask = replacement
+    edits.replace(next)
+    refresh()
     needsDisplay = true
   }
   func choose(_ tool: Tool) {
+    guard !isEditing else { return }
+    finishText()
+    selectObject(nil)
     if controls.tool != tool { touchingStyle = false }
     controls.tool = tool
     UserDefaults.standard.set(tool.rawValue, forKey: "tool")
@@ -95,7 +120,8 @@ final class CanvasView: NSView {
     controls.scroll = marks.isEmpty && crop.height * scale >= 100 && crop.width * scale >= 64
     controls.compact = bounds.width < 660
     let w: CGFloat = controls.compact ? 380 : 650
-    let h: CGFloat = (controls.tool == .select ? 66 : 110) + (controls.compact ? 35 : 0)
+    let h: CGFloat =
+      (controls.tool == .select && selected == nil ? 66 : 114) + (controls.compact ? 35 : 0)
     var y = crop.maxY + 1
     if y + h > bounds.height {
       y = crop.minY - h - 1
@@ -103,37 +129,150 @@ final class CanvasView: NSView {
     }
     if flipBar { y = y > bounds.midY ? 8 : bounds.height - h - 8 }
     let x = max(0, min(bounds.width - w, crop.midX - w / 2))
-    toolbar.frame = CGRect(x: x, y: y, width: w, height: h)
+    let rect = CGRect(x: x, y: y, width: w, height: h)
+    let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil
+    if toolbar.isHidden || !animate || isEditing {
+      toolbar.frame = rect
+      if toolbar.isHidden && animate {
+        toolbar.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { ctx in
+          ctx.duration = 0.12
+          toolbar.animator().alphaValue = 1
+        }
+      } else {
+        toolbar.alphaValue = 1
+      }
+    } else if toolbar.frame != rect {
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.13
+        toolbar.animator().setFrameOrigin(rect.origin)
+        toolbar.animator().setFrameSize(rect.size)
+      }
+    }
     toolbar.isHidden = crop.isEmpty
   }
   func refresh() {
-    controls.undo = !marks.isEmpty
-    controls.redo = !future.isEmpty
+    controls.undo = edits.canUndo
+    controls.redo = edits.canRedo
     controls.masks = marks.filter { $0.tool == .mask }.count
     positionBar()
     needsDisplay = true
   }
   func history(_ redo: Bool) {
+    guard !isEditing else { return }
+    finishText()
     touchingStyle = false
-    if redo {
-      if let m = future.popLast() { marks.append(m) }
-    } else if let m = marks.popLast() {
-      future.append(m)
-    }
+    edits.travel(redo: redo)
+    cache.removeAll()
+    selectObject(nil)
     refresh()
   }
   func commit(_ m: Mark) {
     touchingStyle = m.tool == .mask
-    marks.append(m)
-    future.removeAll()
+    edits.replace(marks + [m])
     refresh()
   }
+  private func selectObject(_ i: Int?) {
+    selected = i
+    controls.selection = selection?.tool
+    if let m = selection {
+      controls.weight = Int(m.width)
+      controls.size = Int(m.fontSize.rounded())
+      controls.color = controls.inks.firstIndex(of: m.color) ?? 0
+    } else {
+      controls.loadDefaults()
+    }
+    refresh()
+  }
+  private func replaceSelected(_ mark: Mark) {
+    guard let i = selected, selection != nil, marks[i].tool != .mask else { return }
+    var next = marks
+    next[i] = mark
+    edits.replace(next)
+    refresh()
+  }
+  private func changeStyle() {
+    guard var m = selection else {
+      controls.persist()
+      return
+    }
+    m.color = controls.inks[controls.color]
+    m.width = CGFloat(controls.weight)
+    m.fontSize = CGFloat(controls.size)
+    replaceSelected(m)
+  }
+  private func removeSelected() {
+    guard let i = selected, selection != nil, marks[i].tool != .mask, !isEditing else { return }
+    var next = marks
+    next.remove(at: i)
+    edits.replace(next)
+    selectObject(nil)
+  }
   func result() throws -> SafeImage {
-    guard draft == nil, drag == -3, !crop.isEmpty else { throw ShotError.render }
+    guard abs(bounds.width * scale - CGFloat(source.width)) < 0.01,
+      abs(bounds.height * scale - CGFloat(source.height)) < 0.01,
+      !isEditing, textField == nil, !crop.isEmpty
+    else { throw ShotError.render }
     return try SafeImage(source: source, crop: crop, scale: scale, marks: marks)
+  }
+  func zoomTo(_ factor: CGFloat) {
+    guard let scroller = enclosingScrollView else { return }
+    let fit = (scroller.contentSize.width - 24) / bounds.width
+    let m =
+      factor == 0 ? fit : factor == 1 ? scale / (window?.backingScaleFactor ?? 2) : zoom * factor
+    scroller.magnification = max(scroller.minMagnification, min(scroller.maxMagnification, m))
+    window?.makeFirstResponder(self)
+  }
+  private func input(_ m: Mark, index: Int? = nil) {
+    let f = NSTextField(string: m.text)
+    f.placeholderString = "输入文字"
+    f.font = .systemFont(ofSize: m.fontSize, weight: .semibold)
+    f.usesSingleLineMode = true
+    f.cell?.isScrollable = true
+    f.focusRingType = .none
+    let size = CGSize(width: min(320, crop.width), height: m.fontSize + 14)
+    f.frame = CGRect(
+      x: min(crop.maxX - size.width, m.points[0].x), y: min(crop.maxY - size.height, m.points[0].y),
+      width: size.width, height: size.height)
+    f.delegate = self
+    editingText = m
+    textIndex = index
+    textField = f
+    addSubview(f)
+    window?.makeFirstResponder(f)
+    f.currentEditor()?.selectAll(nil)
+  }
+  func finishText(cancel: Bool = false) {
+    guard let f = textField, var m = editingText else { return }
+    m.text = f.stringValue
+    if let editor = f.currentEditor() { m.text = editor.string }
+    textField = nil
+    editingText = nil
+    f.delegate = nil
+    f.removeFromSuperview()
+    window?.makeFirstResponder(self)
+    if !cancel && !m.text.isEmpty {
+      if let i = textIndex, marks.indices.contains(i) {
+        var next = marks
+        next[i] = m
+        edits.replace(next)
+        refresh()
+      } else {
+        commit(m)
+      }
+    }
+    textIndex = nil
   }
   override func draw(_ dirtyRect: NSRect) {
     guard let c = NSGraphicsContext.current?.cgContext else { return }
+    guard abs(bounds.width * scale - CGFloat(source.width)) < 0.01,
+      abs(bounds.height * scale - CGFloat(source.height)) < 0.01
+    else {
+      NSColor.black.setFill()
+      bounds.fill()
+      badge("显示尺寸已改变，请按 Esc 重新截图", at: CGPoint(x: 20, y: 52))
+      return
+    }
     c.interpolationQuality = fixed ? .high : .none
     drawImage(source, bounds, c)
     if !fixed {
@@ -146,7 +285,9 @@ final class CanvasView: NSView {
     if !crop.isEmpty {
       c.saveGState()
       c.clip(to: crop)
-      let all = marks + (draft.map { [$0] } ?? [])
+      var all = marks
+      if let moving, let selected { all[selected] = moving }
+      if let draft { all.append(draft) }
       for m in all where m.tool != .mask { m.paint(c) }
       for m in all where m.tool == .mask {
         let a = m.mask.bounds(
@@ -172,14 +313,34 @@ final class CanvasView: NSView {
         if let image = image { drawImage(image, box, c) }
       }
       c.restoreGState()
+      if let m = selection {
+        c.saveGState()
+        c.setStrokeColor(brandNS.cgColor)
+        c.setLineWidth(1 / zoom)
+        c.stroke(m.extent.insetBy(dx: -3 / zoom, dy: -3 / zoom))
+        for p in m.grips {
+          let r = CGRect(
+            x: p.x - 3.5 / zoom, y: p.y - 3.5 / zoom, width: 7 / zoom, height: 7 / zoom)
+          c.setFillColor(NSColor.white.cgColor)
+          c.fillEllipse(in: r)
+          c.strokeEllipse(in: r)
+        }
+        c.restoreGState()
+      }
       if !fixed {
+        c.setStrokeColor(NSColor.black.withAlphaComponent(0.25).cgColor)
+        c.setLineWidth(2)
+        c.stroke(crop.insetBy(dx: -1, dy: -1))
         c.setStrokeColor(NSColor.white.cgColor)
         c.setLineWidth(1)
         c.stroke(crop.insetBy(dx: -0.5, dy: -0.5))
         if !locked && controls.tool == .select {
           for p in handles {
             c.setFillColor(NSColor.white.cgColor)
-            c.fillEllipse(in: CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7))
+            let circle = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+            c.fillEllipse(in: circle)
+            c.setStrokeColor(brandNS.cgColor)
+            c.strokeEllipse(in: circle)
           }
         }
         let r = crop.applying(.init(scaleX: scale, y: scale)).integral
@@ -197,15 +358,28 @@ final class CanvasView: NSView {
       cursor != .zero
     {
       let px = CGPoint(x: floor(cursor.x * scale), y: floor(cursor.y * scale))
-      if let piece = source.cropping(to: CGRect(x: px.x - 7, y: px.y - 7, width: 15, height: 15)) {
+      let target = CGRect(x: px.x - 7, y: px.y - 7, width: 15, height: 15)
+      let clipped = target.intersection(
+        CGRect(x: 0, y: 0, width: source.width, height: source.height))
+      if !clipped.isEmpty, let piece = source.cropping(to: clipped) {
         let box = CGRect(
           x: cursor.x + 124 > bounds.width ? cursor.x - 114 : cursor.x + 18,
           y: cursor.y + 124 > bounds.height ? cursor.y - 114 : cursor.y + 18, width: 90, height: 90)
         c.saveGState()
         c.addPath(CGPath(roundedRect: box, cornerWidth: 14, cornerHeight: 14, transform: nil))
         c.clip()
-        drawImage(piece, box, c)
-        c.setStrokeColor(NSColor.systemPink.cgColor)
+        c.setFillColor(NSColor.black.cgColor)
+        c.fill(box)
+        drawImage(
+          piece,
+          CGRect(
+            x: box.minX + (clipped.minX - target.minX) * 6,
+            y: box.minY + (clipped.minY - target.minY) * 6, width: clipped.width * 6,
+            height: clipped.height * 6), c)
+        c.setStrokeColor(NSColor.white.cgColor)
+        c.setLineWidth(2)
+        c.stroke(box.insetBy(dx: 41, dy: 41))
+        c.setStrokeColor(brandNS.cgColor)
         c.stroke(box.insetBy(dx: 42, dy: 42))
         c.restoreGState()
         NSColor.white.setStroke()
@@ -232,9 +406,20 @@ final class CanvasView: NSView {
     (s as NSString).draw(at: CGPoint(x: rect.minX + 10, y: rect.minY + 5), withAttributes: attrs)
   }
   func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    for area in trackingAreas { removeTrackingArea(area) }
+    addTrackingArea(
+      NSTrackingArea(
+        rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved], owner: self))
+  }
   override func mouseMoved(with e: NSEvent) {
     cursor = point(e)
     if crop.isEmpty {
+      if !fixed && window?.isKeyWindow == false {
+        window?.makeKey()
+        window?.makeFirstResponder(self)
+      }
       NSCursor.crosshair.set()
       needsDisplay = true
     } else if controls.tool != .select && crop.contains(cursor) {
@@ -244,31 +429,37 @@ final class CanvasView: NSView {
     }
   }
   override func mouseDown(with e: NSEvent) {
+    finishText()
     window?.makeKey()
     window?.makeFirstResponder(self)
     focusScreen?()
     anchor = point(e)
     old = crop
+    if controls.tool == .select, !space, !marks.isEmpty {
+      let grip = selection?.grips.firstIndex { hypot($0.x - anchor.x, $0.y - anchor.y) < 7 / zoom }
+      let hit =
+        grip == nil
+        ? marks.indices.reversed().first { marks[$0].hit(anchor, slop: 5 / zoom) } : selected
+      selectObject(hit)
+      if let i = hit {
+        if e.clickCount == 2 && marks[i].tool == .text {
+          input(marks[i], index: i)
+          return
+        }
+        manipulation = (i, grip, marks[i])
+        return
+      }
+    }
     if !crop.isEmpty, crop.contains(anchor), controls.tool != .select, !space {
       let t = controls.tool
       var mark = Mark(
         tool: t, points: [anchor], width: CGFloat(controls.weight),
-        color: controls.inks[controls.color])
+        color: controls.inks[controls.color], fontSize: CGFloat(controls.size))
       if t == .text {
-        let alert = NSAlert()
-        alert.messageText = "添加文字"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: "添加")
-        alert.addButton(withTitle: "取消")
-        alert.window.level = .popUpMenu
-        if alert.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty {
-          mark.text = field.stringValue
-          commit(mark)
-        }
+        input(mark)
       } else if t == .number {
-        mark.text = String(marks.filter { $0.tool == .number }.count + 1)
+        mark.text = String(
+          (marks.filter { $0.tool == .number }.compactMap { Int($0.text) }.max() ?? 0) + 1)
         commit(mark)
       } else {
         draft = mark
@@ -293,7 +484,7 @@ final class CanvasView: NSView {
       crop = .zero
     }
     toolbar.isHidden = true
-    future.removeAll()
+    edits.resetCrop()
     controls.redo = false
     needsDisplay = true
   }
@@ -306,8 +497,18 @@ final class CanvasView: NSView {
     cursor = point(e)
     let p = CGPoint(x: max(0, min(cursor.x, bounds.width)), y: max(0, min(cursor.y, bounds.height)))
     defer { needsDisplay = true }
+    let clamped = CGPoint(
+      x: max(crop.minX, min(crop.maxX, p.x)), y: max(crop.minY, min(crop.maxY, p.y)))
+    if let edit = manipulation {
+      if let grip = edit.grip {
+        moving = edit.original.adjusted(grip, to: clamped)
+      } else {
+        moving = edit.original.moved(dx: p.x - anchor.x, dy: p.y - anchor.y, within: crop)
+      }
+      return
+    }
     if var m = draft {
-      if m.tool == .pen { m.points.append(p) } else { m.points = [anchor, p] }
+      if m.tool == .pen { m.points.append(clamped) } else { m.points = [anchor, clamped] }
       draft = m
       return
     }
@@ -325,6 +526,15 @@ final class CanvasView: NSView {
     }
   }
   override func mouseUp(with e: NSEvent) {
+    if manipulation != nil {
+      manipulation = nil
+      if let m = moving {
+        moving = nil
+        replaceSelected(m)
+        selectObject(selected)
+      }
+      return
+    }
     if let m = draft {
       draft = nil
       if m.points.count > 1 && (m.tool != .mask || !m.box.isEmpty) {
@@ -342,11 +552,22 @@ final class CanvasView: NSView {
       needsDisplay = true
       return
     }
+    crop = crop.applying(.init(scaleX: scale, y: scale)).integral.applying(
+      .init(scaleX: 1 / scale, y: 1 / scale)
+    ).intersection(bounds)
     presentSelection()
     if wantLong {
       wantLong = false
       output?(.scroll)
     }
+  }
+  override func performKeyEquivalent(with e: NSEvent) -> Bool {
+    guard textField == nil, e.modifierFlags.contains(.command),
+      let k = e.charactersIgnoringModifiers?.lowercased(),
+      ["c", "z", "s", "-", "+", "=", "0", "1"].contains(k)
+    else { return super.performKeyEquivalent(with: e) }
+    keyDown(with: e)
+    return true
   }
   override func keyUp(with e: NSEvent) { if e.keyCode == 49 { space = false } }
   override func keyDown(with e: NSEvent) {
@@ -357,7 +578,11 @@ final class CanvasView: NSView {
       return
     }
     if e.keyCode == 53 {
-      if draft != nil {
+      if manipulation != nil || selected != nil {
+        moving = nil
+        manipulation = nil
+        selectObject(nil)
+      } else if draft != nil {
         draft = nil
         needsDisplay = true
       } else {
@@ -365,10 +590,22 @@ final class CanvasView: NSView {
       }
       return
     }
-    guard !crop.isEmpty, drag == -3, draft == nil else { return }
+    if crop.isEmpty && !fixed, let t = Tool.allCases.first(where: { $0.key == k }) {
+      choose(t)
+      return
+    }
+    guard !crop.isEmpty, !isEditing else { return }
+    if e.keyCode == 51 || e.keyCode == 117 {
+      removeSelected()
+      return
+    }
     if e.modifierFlags.contains(.command) {
       switch k {
       case "z": history(e.modifierFlags.contains(.shift))
+      case "0": zoomTo(1)
+      case "1": zoomTo(0)
+      case "+", "=": zoomTo(1.25)
+      case "-": zoomTo(0.8)
       case "s": output?(.save)
       case "c": output?(.copy)
       default: super.keyDown(with: e)
@@ -379,15 +616,37 @@ final class CanvasView: NSView {
       space = true
     } else if let t = Tool.allCases.first(where: { $0.key == k }) {
       choose(t)
-    } else if !locked, (123...126).contains(e.keyCode) {
+    } else if !locked || selection != nil, (123...126).contains(e.keyCode) {
       let d = CGFloat(e.modifierFlags.contains(.shift) ? 10 : 1) / scale
+      if let m = selection {
+        replaceSelected(
+          m.moved(
+            dx: e.keyCode == 123 ? -d : e.keyCode == 124 ? d : 0,
+            dy: e.keyCode == 125 ? d : e.keyCode == 126 ? -d : 0, within: crop))
+        return
+      }
       crop = moved(
         crop, dx: e.keyCode == 123 ? -d : e.keyCode == 124 ? d : 0,
         dy: e.keyCode == 125 ? d : e.keyCode == 126 ? -d : 0)
-      future.removeAll()
+      edits.resetCrop()
       refresh()
     } else {
       super.keyDown(with: e)
     }
+  }
+}
+
+extension CanvasView: NSTextFieldDelegate {
+  func controlTextDidEndEditing(_ obj: Notification) { finishText() }
+  func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+    if selector == #selector(NSResponder.cancelOperation(_:)) {
+      finishText(cancel: true)
+      return true
+    }
+    if selector == #selector(NSResponder.insertNewline(_:)) {
+      finishText()
+      return true
+    }
+    return false
   }
 }
