@@ -17,8 +17,14 @@ static int smooth(int x,int y,int k,uint32_t s) {
 }
 int ss_fill(uint8_t *p,int w,int h,int x,int y,int width,int height,
             int mode,int step,uint32_t seed,int light) {
+    return ss_fill_palette(p,w,h,x,y,width,height,mode,step,seed,light,0);
+}
+int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
+                    int mode,int step,uint32_t seed,int light,int palette) {
+    static const int rgb[4][3]={{3,0,14},{0,0,0},{-14,4,16},{15,0,-18}};
+    if(palette<0||palette>3||(light!=0&&light!=1)) return 0;
     if(!p||w<1||h<1||x<0||y<0||width<1||height<1||width>w-x||height>h-y||
-       mode<0||mode>4||step<1||step>128) return 0;
+       (size_t)w>SIZE_MAX/4/(size_t)h||mode<0||mode>4||step<1||step>128) return 0;
     for(int j=0;j<height;j++) {
         uint8_t *dst=p+4*((size_t)(j+y)*w+x);
         for(int i=0;i<width;i++,dst+=4) {
@@ -28,10 +34,11 @@ int ss_fill(uint8_t *p,int w,int h,int x,int y,int width,int height,
                 case 1:t=smooth(i,j,step*3,seed)+tone(i,j,seed)/9;break;
                 case 2:t=0;break;
                 case 3:t=tone(i,j,seed);break;
-                case 4:t=((i+j)%step<step/2)?12:44;break;
+                case 4:t=(((unsigned)i+(unsigned)j)%(unsigned)step<(unsigned)step/2)?12:44;break;
             }
             int base=light?235-t:30+t;
-            dst[0]=base+3; dst[1]=base; dst[2]=base+14; dst[3]=255;
+            for(int k=0;k<3;k++) dst[k]=(uint8_t)(base+rgb[palette][k]);
+            dst[3]=255;
         }
     }
     return 1;

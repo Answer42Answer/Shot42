@@ -143,7 +143,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     clearQuick()
     settings?.orderOut(nil)
     let active = currentScreen
-    Task {
+    Task { [self] in
       defer { busy = false }
       do {
         try await Task.sleep(nanoseconds: 180_000_000)
@@ -257,7 +257,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return
       }
       do {
-        let safe = try SafeImage(c.result())
+        let safe = try c.result()
         if action == .save {
           guard try safe.save() else {
             c.window?.makeKeyAndOrderFront(nil)

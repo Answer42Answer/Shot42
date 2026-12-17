@@ -4,23 +4,34 @@ import UniformTypeIdentifiers
 struct SafeImage {
   let image: CGImage
   let png: Data
-  init(_ image: CGImage) throws {
+  init(source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark]) throws {
+    let image = try Raster.render(source, crop: crop, scale: scale, marks: marks)
     self.image = image
     self.png = try Raster.png(image)
   }
-  func copy() throws {
-    let p = NSPasteboard.general
+  @MainActor func copy(to p: NSPasteboard = .general) throws {
     p.clearContents()
     guard p.setData(png, forType: .png) else { throw ShotError.paste }
   }
+  func provider() -> NSItemProvider {
+    let item = NSItemProvider()
+    item.suggestedName = "Safe Shot.png"
+    item.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) {
+      [png] done in done(png, nil)
+      return nil
+    }
+    return item
+  }
+  func write(to url: URL) throws { try png.write(to: url, options: .atomic) }
+
   @MainActor func save() throws -> Bool {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.png]
-    panel.nameFieldStringValue =
-      "Safe Shot " + Date().formatted(.iso8601).replacingOccurrences(of: ":", with: "-") + ".png"
     panel.level = .popUpMenu
+    panel.nameFieldStringValue = ExportSettings.filename()
+    panel.directoryURL = ExportSettings.directory
     guard panel.runModal() == .OK, let url = panel.url else { return false }
-    try png.write(to: url, options: .atomic)
+    try write(to: url)
     return true
   }
 }
@@ -40,21 +51,12 @@ struct QuickView: View {
       .background(.black.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
       .clipShape(RoundedRectangle(cornerRadius: 13)).contentShape(Rectangle())
       .onTapGesture { perform("edit") }
-      .onDrag {
-        let data = safe.png
-        let item = NSItemProvider()
-        item.suggestedName = "Safe Shot"
-        item.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all)
-        { done in
-          done(data, nil)
-          return nil
-        }
-        return item
-      }.help("点击继续编辑，拖动分享 PNG")
+      .onDrag { safe.provider() }.help("点击继续编辑，拖动分享 PNG")
       HStack(spacing: 2) {
         Image(systemName: "checkmark.circle.fill").foregroundStyle(iris)
         Text(title).font(.caption.bold())
         Spacer()
+        KeyButton(icon: "doc.on.doc", title: "复制") { perform("copy") }
         KeyButton(icon: "pencil", title: "编辑") { perform("edit") }
         KeyButton(icon: "pin", title: "贴图") { perform("pin") }
         KeyButton(icon: "square.and.arrow.down", title: "另存为") { perform("save") }
@@ -87,5 +89,21 @@ final class PinnedImage: NSImageView {
       window.setFrame(
         CGRect(x: old.midX - w / 2, y: old.midY - h / 2, width: w, height: h), display: true)
     }
+  }
+}
+
+enum ExportSettings {
+  static var directory: URL? {
+    let path = UserDefaults.standard.string(forKey:"directory") ?? ""
+    return path.isEmpty ? nil : URL(fileURLWithPath:path,isDirectory:true)
+  }
+  static func filename(at date: Date = .now) -> String {
+    let raw = UserDefaults.standard.string(forKey:"prefix") ?? ""
+    let clean = raw.components(separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters))
+      .joined(separator:"-").trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn:".")))
+    let f = DateFormatter()
+    f.locale = Locale(identifier:"en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+    return "\(clean.isEmpty ? "Safe Shot" : String(clean.prefix(40))) \(f.string(from:date)).png"
   }
 }

@@ -128,9 +128,9 @@ final class CanvasView: NSView {
     future.removeAll()
     refresh()
   }
-  func result() throws -> CGImage {
+  func result() throws -> SafeImage {
     guard draft == nil, drag == -3, !crop.isEmpty else { throw ShotError.render }
-    return try Raster.render(source, crop: crop, scale: scale, marks: marks)
+    return try SafeImage(source: source, crop: crop, scale: scale, marks: marks)
   }
   override func draw(_ dirtyRect: NSRect) {
     guard let c = NSGraphicsContext.current?.cgContext else { return }

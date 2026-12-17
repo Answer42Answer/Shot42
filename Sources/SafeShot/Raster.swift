@@ -20,14 +20,20 @@ enum Mode: Int, CaseIterable {
   case pixel, frost, solid, noise, stripe
   var label: String { ["像素", "柔雾", "纯色", "颗粒", "斜纹"][rawValue] }
 }
-struct Mask {
+enum Palette: Int, CaseIterable {
+  case iris, graphite, sea, amber
+  var name: String { ["紫罗兰", "石墨", "海蓝", "琥珀"][rawValue] }
+}
+
+struct Mask: Equatable {
   var mode = Mode(rawValue: UserDefaults.standard.integer(forKey: "mode")) ?? .pixel
-  var step = max(4, UserDefaults.standard.integer(forKey: "step"))
-  var pad = CGFloat(UserDefaults.standard.integer(forKey: "pad"))
+  var step = min(48, max(4, UserDefaults.standard.integer(forKey: "step")))
+  var pad = CGFloat(min(32, max(0, UserDefaults.standard.integer(forKey: "pad"))))
   var light = UserDefaults.standard.bool(forKey: "light")
   var seed = UInt32.random(in: .min ... .max)
+  var palette = Palette(rawValue: UserDefaults.standard.integer(forKey: "palette")) ?? .iris
   func bounds(_ rect: CGRect, scale: CGFloat, crop: CGRect) -> CGRect {
-    rect.insetBy(dx: -pad, dy: -pad).applying(.init(scaleX: scale, y: scale)).integral.intersection(
+    rect.standardized.insetBy(dx: -max(pad, 0), dy: -max(pad, 0)).applying(.init(scaleX: scale, y: scale)).integral.intersection(
       crop)
   }
 }
@@ -44,13 +50,14 @@ enum Tool: String, CaseIterable {
   var title: String { ["选区", "矩形", "椭圆", "箭头", "直线", "画笔", "高亮", "编号", "文字", "安全打码"][index] }
   var key: String { ["v", "r", "o", "a", "l", "p", "h", "n", "t", "m"][index] }
 }
-struct Mark {
+struct Mark: Equatable {
   var tool: Tool
   var points: [CGPoint]
   var width: CGFloat
   var color: NSColor
   var text = ""
   var mask = Mask()
+  var fontSize: CGFloat = 20
   var box: CGRect {
     let p = points[0]
     let q = points.last!
@@ -91,9 +98,9 @@ struct Mark {
       c.fill(box)
     case .number, .text:
       let isBadge = tool == .number
-      let font = NSFont.systemFont(ofSize: isBadge ? width + 12 : 13 + width * 2, weight: .semibold)
+      let font = NSFont.systemFont(ofSize: isBadge ? max(10, fontSize * 0.8) : fontSize, weight: .semibold)
       let attrs: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: isBadge ? NSColor.white : color,
+        .font: font, .foregroundColor: isBadge ? (color.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 > 0.95 && (color.usingColorSpace(.sRGB)?.saturationComponent ?? 1) < 0.2 ? NSColor.black : NSColor.white) : color,
       ]
       let label = text as NSString
       let size = label.size(withAttributes: attrs)
@@ -141,20 +148,35 @@ final class Raster {
     return result
   }
   func cover(_ rect: CGRect, _ mask: Mask) throws {
-    guard !rect.isNull, !rect.isEmpty,
-      ss_fill(
+    guard !rect.isNull, !rect.isEmpty, rect.integral == rect, (1...128).contains(mask.step),
+      CGRect(x: 0,y: 0,width: w,height: h).contains(rect),
+      ss_fill_palette(
         bytes, Int32(w), Int32(h), Int32(rect.minX), Int32(rect.minY), Int32(rect.width),
         Int32(rect.height),
-        Int32(mask.mode.rawValue), Int32(mask.step), mask.seed, mask.light ? 1 : 0) == 1
+        Int32(mask.mode.rawValue), Int32(mask.step), mask.seed, mask.light ? 1 : 0, Int32(mask.palette.rawValue)) == 1
     else { throw ShotError.render }
   }
   static func render(_ source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark]) throws
     -> CGImage
   {
+    guard scale.isFinite, scale > 0, !crop.isEmpty, !crop.isInfinite,
+      marks.allSatisfy({ mark in
+        !mark.points.isEmpty && mark.points.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+          && (mark.tool != .mask || (mark.points.count == 2 && !mark.box.isEmpty
+            && mark.mask.pad.isFinite && mark.mask.pad >= 0 && mark.box.intersects(crop)))
+      }) else { throw ShotError.render }
     let region = crop.applying(.init(scaleX: scale, y: scale)).integral.intersection(
       CGRect(x: 0, y: 0, width: source.width, height: source.height))
     guard !region.isEmpty, let clipped = source.cropping(to: region) else { throw ShotError.render }
     let out = try Raster(clipped)
+    let covers = try marks.filter { $0.tool == .mask }.map { mark -> (CGRect, Mask) in
+      let area = mark.mask.bounds(mark.box, scale: scale, crop: region)
+      guard !area.isNull, !area.isEmpty else { throw ShotError.render }
+      return (area.offsetBy(dx: -region.minX, dy: -region.minY), mark.mask)
+    }
+    // Discard covered source pixels before any annotation can sample the bitmap.
+    for (area, mask) in covers { try out.cover(area, mask) }
+    if marks.allSatisfy({ $0.tool == .mask }) { return try out.image() }
     let c = out.context
     c.saveGState()
     c.translateBy(x: -region.minX, y: region.maxY)
@@ -163,12 +185,7 @@ final class Raster {
     c.restoreGState()
     // Last writer always wins. No interpolation, alpha blending or rounded edges.
     c.flush()
-    for mark in marks where mark.tool == .mask {
-      let area = mark.mask.bounds(mark.box, scale: scale, crop: region)
-      if !area.isEmpty {
-        try out.cover(area.offsetBy(dx: -region.minX, dy: -region.minY), mark.mask)
-      }
-    }
+    for (area, mask) in covers { try out.cover(area, mask) }
     return try out.image()
   }
   static func png(_ image: CGImage) throws -> Data {
@@ -179,6 +196,30 @@ final class Raster {
     else { throw ShotError.render }
     CGImageDestinationAddImage(dest, image, nil)
     guard CGImageDestinationFinalize(dest) else { throw ShotError.render }
-    return data as Data
+    return try stripAncillaryChunks(data as Data)
+  }
+
+  // ImageIO can synthesize eXIf even for a fresh sRGB bitmap. Keep entire
+  // chunks (including their CRC) only from our own single-frame encoder.
+  private static func stripAncillaryChunks(_ data: Data) throws -> Data {
+    let signature: [UInt8] = [137,80,78,71,13,10,26,10]
+    guard data.starts(with: signature) else { throw ShotError.render }
+    var clean = Data(signature)
+    var index = 8
+    var pixels = false
+    while index + 12 <= data.count {
+      let length = data[index..<index+4].reduce(0) { $0*256+Int($1) }
+      let end = index + 12 + length
+      guard end <= data.count else { throw ShotError.render }
+      let tag = String(decoding: data[index+4..<index+8], as: UTF8.self)
+      if index == 8 && tag != "IHDR" { throw ShotError.render }
+      if ["IHDR","PLTE","tRNS","sRGB","gAMA","cHRM","IDAT","IEND"].contains(tag) {
+        clean.append(data[index..<end])
+      } else if data[index+4] & 0x20 == 0 { throw ShotError.render }
+      if tag == "IDAT" { pixels = true }
+      if tag == "IEND" && pixels && end == data.count { return clean }
+      index = end
+    }
+    throw ShotError.render
   }
 }
