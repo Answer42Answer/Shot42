@@ -43,3 +43,7 @@ clang -std=c11 -O3 -I Sources/Pixels/include Sources/Pixels/Pixels.c Tests/Porta
 clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I Sources/Pixels/include Sources/Pixels/Pixels.c Tests/Portable/check.c -o .build/checkedPixels
 .build/checkedPixels
 ```
+
+## Release 实测进度
+
+已通过菜单栏图标检查四个截图入口、打开图片、设置和退出，未出现注册冲突提示。已发起系统权限请求并打开录屏设置页。最近一次检查时，[正式包的通用页](Screenshots/release-general.png) 仍提示需要权限。测试宿主的既有权限与 Safe Shot 的应用权限分开。待用户确认后，用虚构窗口复核四个全局快捷键、悬停窗口选择、滚动采集与编辑器衔接，不把测试宿主的结果当作此项已完成。
