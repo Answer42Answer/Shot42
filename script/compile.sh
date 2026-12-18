@@ -1,4 +1,13 @@
 #!/bin/bash
+# Build only the bundle contents shared by development and distribution.
+assemble_shot() {
+  local candidate=$1
+  mkdir -p "$candidate/Contents/MacOS" "$candidate/Contents/Resources"
+  install -m 755 "$bin/SafeShot" "$candidate/Contents/MacOS/SafeShot"
+  cp Resources/Info.plist "$candidate/Contents/Info.plist"
+  iconutil -c icns Resources/SafeShot.iconset -o "$candidate/Contents/Resources/SafeShot.icns"
+}
+
 # Sourced by the run and review scripts. The linked SDK controls the AppKit
 # appearance even when the compiler resolves all new SwiftUI symbols.
 compile_shot() {

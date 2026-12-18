@@ -9,5 +9,5 @@
 ## 发布核对
 
 - 以 `Resources/Info.plist` 的 `CFBundleShortVersionString` 为对外版本号，`CFBundleVersion` 为构建号。核对 README、Git 标签 `vX.Y.Z`、Release 标题和安装包文件名一致。
-- 使用已验证的签名应用运行 `./script/package_dmg.sh`。在 Release 中说明芯片架构、最低系统版本、签名与公证状态。安装包只附加到 Release，签名私钥、本地签名配置和测试录屏均不入库。
+- 正式发行使用 `./script/notarize.sh --release`，它会调用 `./script/package_dmg.sh`，并对签名、公证票据和安装副本进行检查。演练包和开发包不可作为正式版发布。在 Release 中说明芯片架构、最低系统版本、签名与公证状态。安装包只附加到 Release，签名私钥、本地签名配置和测试录屏均不入库。
 - 发布后核对远端标签对应的提交，并重新下载附件比对 SHA-256。已发布版本有改动时使用新的版本号。

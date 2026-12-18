@@ -2,7 +2,15 @@
 # Package the verified bundle without replacing, launching or re-signing the local app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="$PWD/dist/Safe Shot.app"
+folder="$PWD/dist"
+if (( $# != 0 )); then
+  if [[ $# != 2 || $1 != --from || ! -d "$2" ]]; then
+    echo "Usage: $0 [--from staging-directory]" >&2
+    exit 2
+  fi
+  folder=$(cd "$2" && pwd)
+fi
+app="$folder/Safe Shot.app"
 info="$app/Contents/Info.plist"
 if [[ ! -f "$info" ]]; then
   echo '请先运行 ./script/build_and_run.sh --verify 生成发行构建。' >&2
@@ -20,7 +28,7 @@ case "$arch" in
 esac
 
 name="Safe-Shot-$version-macOS-$arch.dmg"
-out="$PWD/dist/$name"
+out="$folder/$name"
 if [[ -e "$out" || -L "$out" ]]; then
   echo "已存在 $out，未覆盖。" >&2
   exit 1
@@ -59,5 +67,7 @@ codesign --verify --strict --deep "$copy"
 diff -qr "$app/Contents" "$copy/Contents"
 echo "已验证 Safe Shot $version ($build) $arch 的磁盘映像、应用程序快捷方式、签名与复制结果。"
 mv "$tmp/$name" "$out"
-(cd dist && shasum -a 256 "$name")
-echo '此脚本只打包并校验内容，不提交 Apple 公证。'
+if [[ "$folder" == "$PWD/dist" ]]; then
+  (cd dist && shasum -a 256 "$name")
+  echo '此脚本只打包并校验内容，不提交 Apple 公证。'
+fi

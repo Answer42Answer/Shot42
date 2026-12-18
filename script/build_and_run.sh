@@ -26,10 +26,7 @@ fi
 mkdir -p "$PWD/dist" "$PWD/.build"
 work=$(mktemp -d "$PWD/.build/package.XXXXXX")
 candidate="$work/Safe Shot.app"
-mkdir -p "$candidate/Contents/MacOS" "$candidate/Contents/Resources"
-install -m 755 "$bin/SafeShot" "$candidate/Contents/MacOS/SafeShot"
-cp Resources/Info.plist "$candidate/Contents/Info.plist"
-iconutil -c icns Resources/SafeShot.iconset -o "$candidate/Contents/Resources/SafeShot.icns"
+assemble_shot "$candidate"
 codesign --force --sign "${identity:--}" --identifier studio.safeshot.mac "$candidate"
 codesign --verify --strict "$candidate"
 if [[ -d "$app" ]]; then

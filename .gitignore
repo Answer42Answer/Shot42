@@ -4,3 +4,13 @@
 dist/
 Safe-Shot-macOS.zip
 .safeshot-signing
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.certSigningRequest
+*.cer
+*.provisionprofile
+.env
+.env.*

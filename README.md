@@ -69,7 +69,7 @@
 
 0.4.0 之后的常规发布按 0.4.1、0.4.2 等顺序递增。仅在项目负责人明确确认大迭代时升级至 0.5.0。完整约定见 [AGENTS.md](AGENTS.md)。
 
-对照版本号验证签名构建后，运行 `./script/package_dmg.sh`。脚本打包 `dist/Safe Shot.app`，只读挂载 DMG，在临时目录验证复制结果，输出安装包及其 SHA-256。打包不会替换已安装的应用，也不会自动完成公证或发布。
+正式发行按[签名和公证说明](Docs/Distribution.md)执行。先用 `./script/notarize.sh --check` 检查 Developer ID Application 和钥匙串配置，再用 `./script/notarize.sh --release` 构建、签名、公证并验证安装包。单独运行 `./script/package_dmg.sh` 仅打包本机开发版，不能作为公证发行包。
 
 ## 本地构建
 
