@@ -1,0 +1,54 @@
+Safe Shot 0.4.0 build 10 / local signed application
+2026-12-18
+
+Menu and theme selection
+status press -25204
+menu count 1
+choices ["截图", "区域截图", "窗口截图", "全屏截图", "滚动长截图", "录屏", "区域录屏", "窗口录屏", "全屏录制", "", "外观", "打开图片…", "设置…", "", "退出 Safe Shot"]
+command press 0
+windows [(62120, (143.0, -950.0, 840.0, 650.0))] active true
+浮动控件材质 ["AXApplication", "AXWindow", "AXGroup", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXGroup", "AXStaticText"]
+跟随系统 ["AXApplication", "AXWindow", "AXGroup", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXGroup", "AXButton"]
+浅色 ["AXApplication", "AXWindow", "AXGroup", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXGroup", "AXButton"]
+深色 ["AXApplication", "AXWindow", "AXGroup", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXGroup", "AXButton"]
+已允许截取屏幕 ["AXApplication", "AXWindow", "AXGroup", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXGroup", "AXStaticText"]
+dark AX 0 preference dark screen capture authorized true
+Capture theme-dark 0
+light AX 0 preference light screen capture authorized true
+Capture theme-light 0
+system AX 0 preference system screen capture authorized true
+Capture theme-system 0
+close 0
+General pasteboard unchanged true
+
+Silent area recording in synthetic fixture
+mode area [(62125, (-397.0, -1080.0, 1920.0, 1080.0)), (62124, (0.0, 0.0, 1728.0, 1117.0))] active true
+after selection [(62126, (359.0, 235.0, 1010.0, 680.0))] active true
+Capture film-setup 0
+switches [0, 0, 1]
+toggle 麦克风 Optional(false)
+switches [0, 0, 1]
+toggle 系统声音 Optional(false)
+Capture film-masked 0
+button 开始录制 0
+countdown [(62129, (410.0, 668.0, 396.0, 68.0)), (62128, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-countdown 0
+recording [(62129, (410.0, 668.0, 396.0, 68.0)), (62128, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-live 0
+pause [(62129, (410.0, 668.0, 396.0, 68.0)), (62128, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-paused 0
+stop [(62134, (314.0, 187.0, 1100.0, 776.0))] active true
+editor OK (314.0, 187.0, 1100.0, 776.0)
+Capture film-edit-area 0
+Session count:        1
+capture.mov
+stream|codec_name=h264|width=1352|height=924|duration=2.483333|nb_frames=66
+
+Real editor
+Capture film-range 0
+button 删除选段 0
+Capture film-cut 0
+Capture film-edit-masks 0
+Capture film-play 0
+Discarded the synthetic recording, no audio captured.
+Session count: 0

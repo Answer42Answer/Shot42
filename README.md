@@ -1,14 +1,16 @@
-# Safe Shot · macOS 0.3.0
+# Safe Shot · macOS 0.4.0
 
 随心截取，只分享你想分享的。
 
-[录屏使用与验收](Docs/Recording.md) · [界面实测](Docs/Screenshots) · [截图验收](Docs/Verification.md) · [交互取舍](Docs/Design.md) · [原有离线体验版](Preview/Safe-Shot.html)
+[外观与新版界面](Docs/Appearance.md) · [录屏使用与验收](Docs/Recording.md) · [界面实测](Docs/Screenshots) · [截图验收](Docs/Verification.md) · [交互取舍](Docs/Design.md) · [原有离线体验版](Preview/Safe-Shot.html)
 
-![使用安全打码的独立编辑器](Docs/Screenshots/editor-dark.png)
+![使用安全打码的独立编辑器](Docs/Screenshots/Appearance/editor-dark.png)
 
 ## 直接使用
 
 双击 `dist/Safe Shot.app`，在菜单栏寻找取景框图标。默认不显示 Dock 图标。首次截屏需要在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 Safe Shot，按系统提示重新打开。打开本地 PNG、JPEG、HEIC 或 TIFF 无需屏幕权限。
+
+在「设置 → 通用 → 外观」选择跟随系统、浅色、深色。也可以从菜单栏的「外观」直接切换，选择会保留到下次启动。macOS 26 起，浮动控件默认使用液态玻璃，辅助面板使用磨砂材质。可切换为磨砂玻璃或不透明。macOS 14 和 15 默认使用磨砂玻璃。系统开启「降低透明度」时优先使用不透明控件。主题和标注、遮挡纹理分别设置。
 
 **本机验收配置**   区域截图已在设置页改为 **⌃⌥4**（Control + Option + 4）。其他八项仍用下表默认键。若恢复默认快捷键，区域截图会回到 ⌃⇧4。新安装使用下表的出厂设置。
 
