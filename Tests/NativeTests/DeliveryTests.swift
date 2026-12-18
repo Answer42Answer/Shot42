@@ -31,6 +31,37 @@ final class DeliveryTests: XCTestCase {
     XCTAssertEqual(board.changeCount, count)
   }
 
+  @MainActor func testPreviewEyeOpensEditorWithoutChangingThumbnailOrPNG() async throws {
+    _ = NSApplication.shared
+    let raster = try Raster(488, 252)
+    raster.context.setFillColor(gray: 0.5, alpha: 1)
+    raster.context.fill(CGRect(x: 0, y: 0, width: 488, height: 252))
+    let safe = try SafeImage(
+      source: raster.image(), crop: CGRect(x: 0, y: 0, width: 244, height: 126), scale: 2, marks: []
+    )
+    var actions = [String]()
+    let card = QuickView(safe: safe, title: "已复制", perform: { actions.append($0) }, hover: { _ in })
+    let thumbnail = card.thumbnail
+    let host = NSHostingView(rootView: thumbnail)
+    XCTAssertEqual(host.fittingSize, CGSize(width: 244, height: 126))
+    let panel = ShotPanel(CGRect(origin: .zero, size: host.fittingSize))
+    panel.contentView = host
+    host.layoutSubtreeIfNeeded()
+    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let pixels = try Raster(XCTUnwrap(bitmap.cgImage))
+    // The eye should be visible over a flat image before the first hover.
+    let row = (pixels.h / 2) * pixels.w
+    let background = Int(pixels.bytes[4 * (row + pixels.w / 4)])
+    let center = (pixels.w / 2 - 6)...(pixels.w / 2 + 6)
+    XCTAssertTrue(center.contains { abs(Int(pixels.bytes[4 * (row + $0)]) - background) > 40 })
+    XCTAssertTrue(actions.isEmpty)
+    thumbnail.open()
+    XCTAssertEqual(actions, ["edit"])
+    XCTAssertEqual(thumbnail.safe.png, safe.png)
+    XCTAssertFalse(panel.isVisible)
+  }
+
   func testBorderlessLayoutOnOffsetScreenAndLongCapture() {
     let screen = CGRect(x: -1300, y: -440, width: 1280, height: 720)
     for size in [

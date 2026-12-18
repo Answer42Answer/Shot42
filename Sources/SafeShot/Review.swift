@@ -209,7 +209,7 @@
         guard board.data(forType: .png) == safe.png,
           let next = quick?.contentView as? NSHostingView<QuickView>
         else { throw ShotError.paste }
-        next.rootView.perform("edit")
+        next.rootView.thumbnail.open()
         guard let reopened = self.editor,
           let scroller = reopened.contentView?.subviews.compactMap({ $0 as? NSScrollView }).first,
           let copy = scroller.documentView as? CanvasView,

@@ -55,6 +55,53 @@ struct SafeImage {
     return true
   }
 }
+
+struct PreviewThumbnail: View {
+  let safe: SafeImage
+  let open: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.accessibilityReduceTransparency) private var solid
+  @State private var hovered = false
+
+  private var image: some View {
+    Image(decorative: safe.image, scale: 2).resizable().scaledToFit()
+      .frame(width: 244, height: 126)
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 13)
+    image
+      .background(Color(nsColor: stageNS), in: shape)
+      .clipShape(shape)
+      .overlay(shape.strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false))
+      .overlay {
+        // A single hit target keeps click and drag working even over the eye.
+        Image(systemName: "eye")
+          .font(.system(size: 16, weight: .medium))
+          .frame(width: 32, height: 32)
+          .shotGlass(16, solid: solid)
+          .shadow(color: .black.opacity(0.20), radius: 3, y: 1)
+          .scaleEffect(hovered && !reduce ? 1.08 : 1)
+          .animation(reduce ? nil : .easeOut(duration: 0.13), value: hovered)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+      .contentShape(Rectangle())
+      .onTapGesture(perform: open)
+      .onDrag {
+        safe.provider()
+      } preview: {
+        image
+      }
+      .onHover { hovered = $0 }
+      .help("点击预览并编辑，拖动分享 PNG")
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("预览并编辑截图")
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction(.default, open)
+  }
+}
+
 struct QuickView: View {
   let safe: SafeImage
   let title: String
@@ -63,25 +110,17 @@ struct QuickView: View {
   @Environment(\.accessibilityReduceMotion) var reduce
   @Environment(\.accessibilityReduceTransparency) var solid
   @State private var appear = false
+  private func openEditor() { perform("edit") }
+  var thumbnail: PreviewThumbnail { PreviewThumbnail(safe: safe, open: openEditor) }
   var body: some View {
     VStack(spacing: 8) {
-      Image(decorative: safe.image, scale: 2).resizable().scaledToFit().frame(
-        width: 244, height: 126
-      )
-      .background(Color(nsColor: stageNS), in: RoundedRectangle(cornerRadius: 13))
-      .clipShape(RoundedRectangle(cornerRadius: 13)).contentShape(Rectangle())
-      .overlay(
-        RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(
-          false)
-      )
-      .onTapGesture { perform("edit") }
-      .onDrag { safe.provider() }.help("点击继续编辑，拖动分享 PNG")
+      thumbnail
       HStack(spacing: 2) {
         Image(systemName: "checkmark.circle.fill").foregroundStyle(irisInk)
         Text(title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
         Spacer()
         KeyButton(icon: "doc.on.doc", title: "复制") { perform("copy") }
-        KeyButton(icon: "pencil", title: "编辑") { perform("edit") }
+        KeyButton(icon: "pencil", title: "编辑", call: openEditor)
         KeyButton(icon: "pin", title: "贴图") { perform("pin") }
         KeyButton(icon: "square.and.arrow.down", title: "另存为") { perform("save") }
         KeyButton(icon: "xmark", title: "关闭") { perform("close") }
