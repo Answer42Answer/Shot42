@@ -134,7 +134,9 @@ final class ShotPanel: NSPanel {
   override var canBecomeMain: Bool { acceptsKeys }
   var escape: (() -> Void)?
   var scrollKey: ((ScrollKey) -> Void)?
+  var setupKey: ((NSEvent) -> Bool)?
   override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown, setupKey?(event) == true { return }
     // A focused button must not turn Return into a click on the wrong action.
     if let scrollKey, let key = ScrollKey(event: event) {
       if !event.isARepeat { scrollKey(key) }

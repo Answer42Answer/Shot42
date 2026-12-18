@@ -72,6 +72,10 @@ final class CanvasView: NSView {
     }
   }
   var recordRegion: ((CGRect) -> Void)?
+  // Recording keeps this canvas after the first drag. A light hit-test tint lets
+  // the live desktop show through without passing drags to the app underneath.
+  var adjustingRecording: ((Bool) -> Void)?
+  var recordingSize: CGSize?
   var locked: Bool { fixed || !marks.isEmpty }
   var canStartScroll: Bool {
     !isEditing && textField == nil && marks.isEmpty
@@ -190,7 +194,7 @@ final class CanvasView: NSView {
     needsDisplay = true
   }
   func positionBar() {
-    guard !fixed else { return }
+    guard !fixed, recordRegion == nil else { return }
     guard !crop.isEmpty, !isEditing else {
       toolbar.isHidden = true
       return
@@ -344,7 +348,13 @@ final class CanvasView: NSView {
       return
     }
     c.interpolationQuality = fixed ? .high : .none
-    drawImage(source, bounds, c)
+    if adjustingRecording != nil {
+      c.clear(dirtyRect)
+      c.setFillColor(NSColor.black.withAlphaComponent(0.035).cgColor)
+      c.fill(crop)
+    } else {
+      drawImage(source, bounds, c)
+    }
     if !fixed {
       SelectionOverlay.dim(
         in: c, bounds: bounds, opening: crop.isEmpty ? hoverTarget?.rect ?? .zero : crop)
@@ -434,7 +444,9 @@ final class CanvasView: NSView {
             c.strokeEllipse(in: circle)
           }
         }
-        let r = crop.applying(.init(scaleX: scale, y: scale)).integral
+        let r =
+          recordingSize.flatMap { isEditing ? nil : CGRect(origin: .zero, size: $0) }
+          ?? crop.applying(.init(scaleX: scale, y: scale)).integral
         let info =
           "\(Int(r.width)) × \(Int(r.height)) px"
           + (controls.masks > 0 ? "   ·   已遮挡 \(controls.masks) 处" : "")
@@ -445,7 +457,7 @@ final class CanvasView: NSView {
       if let target = hoverTarget {
         message = "\(target.name)   ·   单击截取窗口    拖动框选    Tab 切换    Esc 取消"
       } else if recordRegion != nil {
-        message = "拖动选择录屏区域    松开预览    Esc 取消"
+        message = "拖动选择录屏区域    松开后可调整    Esc 取消"
       } else if wantLong {
         message = "框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出"
       } else {
@@ -459,6 +471,7 @@ final class CanvasView: NSView {
       badge(message, at: CGPoint(x: bounds.midX - width / 2, y: 42))
     }
     if crop.isEmpty || drag == -2 || drag >= 0, hoverTarget == nil, !fixed,
+      adjustingRecording == nil,
       UserDefaults.standard.bool(forKey: "loupe"),
       let cursor
     {
@@ -683,6 +696,7 @@ final class CanvasView: NSView {
       crop = .zero
     }
     toolbar.isHidden = true
+    adjustingRecording?(true)
     if drag == -1 { NSCursor.closedHand.set() }
     if drag == -2 { flipBar = false }
     needsDisplay = true
@@ -782,6 +796,8 @@ final class CanvasView: NSView {
     guard drag != -3 else { return }
     if drag == -1 { NSCursor.openHand.set() }
     drag = -3
+    let adjustment = adjustingRecording
+    defer { adjustment?(false) }
     if crop.width < 5 || crop.height < 5 {
       crop = old
       if !crop.isEmpty { positionBar() }
@@ -798,13 +814,14 @@ final class CanvasView: NSView {
       if selectedWindow == nil { windowShot = nil }
     }
     if let recordRegion {
-      guard min(crop.width, crop.height) >= 32 else {
-        crop = .zero
+      guard (try? CaptureTarget.dimensions(crop.size, scale: scale)) != nil else {
+        crop = old
         needsDisplay = true
         NSSound.beep()
         return
       }
       recordRegion(crop)
+      needsDisplay = true
       return
     }
     if wantLong {
@@ -815,6 +832,16 @@ final class CanvasView: NSView {
       presentSelection()
     }
   }
+  func nudgeRecording(key: UInt16, large: Bool) {
+    guard let recordRegion, !crop.isEmpty, !isEditing else { return }
+    let step = CGFloat(large ? 10 : 1) / scale
+    crop = moved(
+      crop, dx: key == 123 ? -step : key == 124 ? step : 0,
+      dy: key == 125 ? step : key == 126 ? -step : 0)
+    recordRegion(crop)
+    needsDisplay = true
+  }
+
   override func performKeyEquivalent(with e: NSEvent) -> Bool {
     guard textField == nil, e.modifierFlags.contains(.command),
       let k = e.charactersIgnoringModifiers?.lowercased(),

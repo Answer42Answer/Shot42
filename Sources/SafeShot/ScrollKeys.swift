@@ -1,8 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
 
-// Only these unmodified keys are reserved, and only while capturing a long image.
-// Carbon routes them even when the document being scrolled is the key window.
+// Long screenshots reserve Escape and both Enter keys. The recording countdown
+// reserves only Escape. Carbon delivers them even with another app in front.
 enum ScrollKey: UInt32, CaseIterable {
   case escape = 53
   case enter = 36
@@ -36,11 +36,13 @@ final class ScrollKeys {
     return { UnregisterEventHotKey(ref) }
   }
 
-  func start(_ perform: @escaping (ScrollKey) -> Void) -> Bool {
+  func start(keys: [ScrollKey] = ScrollKey.allCases, _ perform: @escaping (ScrollKey) -> Void)
+    -> Bool
+  {
     stop()
     guard let register else { return false }
     action = perform
-    for key in ScrollKey.allCases {
+    for key in keys {
       // Never let a queued event from the last capture finish a new one.
       nextID &+= 1
       let id = EventHotKeyID(signature: Self.signature, id: nextID)
@@ -48,7 +50,7 @@ final class ScrollKeys {
         bindings[id.id] = (key, release)
       }
     }
-    return bindings.count == ScrollKey.allCases.count
+    return bindings.count == keys.count
   }
 
   func handle(_ id: EventHotKeyID) -> Bool {

@@ -42,7 +42,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var toast: ShotPanel?
   var pins: [UUID: ShotPanel] = [:]
   private var editingPin: UUID?
-  enum Presentation { case editor, reveal, restorePin, scrollControls }
+  enum Presentation { case editor, reveal, passive, restorePin, scrollControls }
   var presentShot: (ShotPanel, Presentation) -> Void = { panel, mode in
     switch mode {
     case .editor:
@@ -50,7 +50,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       panel.makeKeyAndOrderFront(nil)
     case .reveal: panel.reveal()
     case .scrollControls: panel.makeKeyAndOrderFront(nil)
-    case .restorePin: panel.orderFrontRegardless()  // Preserve the user's opacity.
+    case .passive, .restorePin: panel.orderFrontRegardless()  // Preserve the user's opacity.
     }
   }
   var busy = false
@@ -458,10 +458,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
           }
           if a == .recordArea {
-            canvas.recordRegion = { [weak self] rect in
-              guard let self else { return }
-              self.closeCapture()
-              self.movies.select(screen: d.screen, area: rect, window: nil, action: a)
+            canvas.recordRegion = { [weak self, weak canvas, weak panel] rect in
+              guard let self, let canvas, let panel, self.panels.contains(panel) else { return }
+              // Transfer the selected canvas to recording setup without hiding it
+              // or starting a second selection / capture request.
+              self.panels.removeAll { $0 === panel }
+              canvas.focusScreen = nil
+              self.movies.prepareRegion(
+                rect, on: d.screen, filter: d.filter, canvas: canvas, panel: panel)
             }
             canvas.output = { [weak self] _ in self?.closeCapture() }
           } else {

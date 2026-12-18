@@ -58,10 +58,28 @@ struct CaptureTarget {
     if #available(macOS 15, *) { c.captureMicrophone = options.mic }
     return c
   }
-  func poster() async throws -> CGImage {
+  // Query after the setup panels are visible, including after adjusting the crop.
+  // Both the reference frame and the recording must exclude our own controls.
+  @MainActor func excludingControls() async throws -> CaptureTarget {
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      true, onScreenWindowsOnly: false)
+    try Task.checkCancellation()
+    guard
+      content.applications.contains(where: {
+        $0.processID == ProcessInfo.processInfo.processIdentifier
+      })
+    else { throw FilmError("无法从画面排除录制控件，请重试。") }
+    let display = try DisplayShot(screen, content: content)
+    return CaptureTarget(
+      screen: screen, filter: area == nil ? filter : display.filter,
+      area: area, pixels: pixels, name: name, audioFilter: display.filter)
+  }
+
+  @MainActor func maskPoster() async throws -> CGImage {
+    let current = try await excludingControls()
     let config = configuration(RecordOptions(cursor: false))
     let img = try await SCScreenshotManager.captureImage(
-      contentFilter: filter, configuration: config)
+      contentFilter: current.filter, configuration: config)
     guard img.width == width && img.height == height else { throw ShotError.lost }
     return img
   }

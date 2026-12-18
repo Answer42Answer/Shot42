@@ -26,6 +26,7 @@ func timeLabel(_ time: Double, decimal: Bool = false) -> String {
 struct MaskDrawing: View {
   let tool: ShieldTool
   var masks: [FilmMask] = []
+  var drawingChanged: (Bool) -> Void = { _ in }
   let add: (FilmMask) -> Void
   @State private var draft: CGRect?
   var body: some View {
@@ -64,9 +65,11 @@ struct MaskDrawing: View {
       }.contentShape(Rectangle())
         .gesture(
           DragGesture(minimumDistance: 2).onChanged { e in
+            if draft == nil { drawingChanged(true) }
             draft = box(e, w, h)
           }.onEnded { e in
             draft = nil
+            drawingChanged(false)
             let r = box(e, w, h)
             guard r.width >= 5, r.height >= 5 else {
               NSSound.beep()
@@ -213,7 +216,7 @@ enum RecordingLayout {
       y: max(screen.minY, min(selected.midY - h / 2, screen.maxY - h)), width: w, height: h)
   }
 
-  static func toolbar(target: CGRect, visible: CGRect) -> CGRect {
+  static func toolbar(target: CGRect, visible: CGRect, flipped: Bool = false) -> CGRect {
     let width = min(740, visible.width - 16)
     let height: CGFloat = width < 730 ? 178 : 128
     let x = max(visible.minX + 8, min(target.midX - width / 2, visible.maxX - width - 8))
@@ -222,6 +225,9 @@ enum RecordingLayout {
       y = target.minY - height - 6
     } else if visible.maxY - target.maxY >= height + 12 {
       y = target.maxY + 6
+    }
+    if flipped {
+      y = y + height / 2 < visible.midY ? visible.maxY - height - 8 : visible.minY + 8
     }
     return CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
   }
@@ -233,11 +239,72 @@ struct RecordingMaskPlane: View {
   var body: some View {
     Image(decorative: poster, scale: 1).resizable()
       .overlay {
-        MaskDrawing(tool: model.tool, masks: model.options.masks) { mark in
+        MaskDrawing(
+          tool: model.tool, masks: model.options.masks,
+          drawingChanged: { model.drawingMask = $0 }
+        ) { mark in
           guard model.phase == .setup, mark.valid else { return }
           model.options.masks.append(mark)
         }
       }
+  }
+}
+
+// A click on the floating toolbar should perform its action even when a
+// different panel became key after a drag.
+final class RecordingHost<Content: View>: NSHostingView<Content> {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+// Keep the primary action's actual enabled state and its visible tint together.
+// An inactive borderless panel must not turn an enabled Record control gray.
+struct StartRecordingButton: NSViewRepresentable {
+  let waiting: Bool
+  let action: () -> Void
+
+  final class Control: NSButton {
+    var begin: (() -> Void)?
+    override var intrinsicContentSize: NSSize { NSSize(width: 104, height: 35) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    @objc func activateRecording() { if isEnabled { begin?() } }
+
+    override func draw(_ dirtyRect: NSRect) {
+      let active = NSColor(srgbRed: isHighlighted ? 0.69 : 0.84, green: 0.11, blue: 0.18, alpha: 1)
+      (isEnabled ? active : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
+      NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        .fill()
+      let ink: NSColor = isEnabled ? .white : .secondaryLabelColor
+      let text = NSAttributedString(
+        string: title,
+        attributes: [
+          .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: ink,
+        ])
+      let size = text.size()
+      let x = floor(bounds.midX - (size.width + 21) / 2)
+      let mark = NSRect(x: x, y: bounds.midY - 7, width: 14, height: 14)
+      ink.set()
+      let ring = NSBezierPath(ovalIn: mark.insetBy(dx: 0.8, dy: 0.8))
+      ring.lineWidth = 1.6
+      ring.stroke()
+      NSBezierPath(ovalIn: mark.insetBy(dx: 4, dy: 4)).fill()
+      text.draw(at: NSPoint(x: x + 21, y: floor(bounds.midY - size.height / 2)))
+    }
+  }
+  func makeNSView(context: Context) -> Control {
+    let button = Control()
+    button.isBordered = false
+    button.setButtonType(.momentaryChange)
+    button.target = button
+    button.action = #selector(Control.activateRecording)
+    return button
+  }
+  func updateNSView(_ button: Control, context: Context) {
+    button.begin = action
+    button.isEnabled = context.environment.isEnabled
+    button.title = waiting ? "准备中…" : "开始录制"
+    button.toolTip = button.isEnabled ? "开始录制  ↩" : "请先完成当前操作"
+    button.setAccessibilityLabel(button.title)
+    button.needsDisplay = true
   }
 }
 
@@ -249,9 +316,16 @@ struct RecordingSetup: View {
   private var hint: String {
     if !model.message.isEmpty { return model.message }
     if model.phase == .authorizing { return "正在确认录制权限…" }
-    if model.tool == .follow { return "框选特征明显的目标，跟丢时会定格并重新定位。" }
-    if model.tool == .fixed { return "拖动框选固定遮挡，点击「固定」返回实况。" }
+    if model.loadingMask { return "正在获取当前画面…" }
+    if model.drawingMask { return "松开鼠标完成打码" }
+    if model.needsMask {
+      return model.tool == .follow
+        ? "请框选要追踪的内容，或按 Esc 返回" : "请框选固定打码范围，或按 Esc 返回"
+    }
+    if model.tool != .watch { return "可继续框选，按 Esc 返回实况，按回车开始录制" }
+    if !model.options.masks.isEmpty { return "已锁定录制范围，按 ⌘Z 逐次撤销打码后可调整" }
     if model.options.system { return "系统声音会包含其他应用和通知的声音。" }
+    if model.canAdjust { return "拖动框内移动，拖动边角缩放，回车开始录制" }
     return ""
   }
   var body: some View {
@@ -277,7 +351,9 @@ struct RecordingSetup: View {
             }
           } label: {
             Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 100)
-          }.menuStyle(.borderlessButton).fixedSize().help("重新选择录制范围")
+          }.menuStyle(.borderlessButton).fixedSize()
+            .disabled(!model.options.masks.isEmpty || model.loadingMask)
+            .help(model.options.masks.isEmpty ? "重新选择录制范围" : "撤销打码后可重新选择范围")
           Divider().frame(height: 19)
           toggle($model.options.mic, icon: "mic", name: "麦克风")
           toggle($model.options.system, icon: "speaker.wave.2", name: "系统声音")
@@ -302,24 +378,18 @@ struct RecordingSetup: View {
           forTool(.fixed, title: "固定")
           forTool(.follow, title: "追踪")
           if !model.options.masks.isEmpty {
-            Text("\(model.options.masks.count)").font(.callout.monospacedDigit())
-              .help("已添加的遮挡数量")
+            KeyButton(icon: "arrow.uturn.backward", title: "撤销上一次打码  ⌘Z") {
+              model.undoMask()
+            }
           }
-          KeyButton(icon: "arrow.uturn.backward", title: "撤销遮挡  ⌘Z") {
-            if !model.options.masks.isEmpty { model.options.masks.removeLast() }
-          }.disabled(model.options.masks.isEmpty).keyboardShortcut("z", modifiers: .command)
           Divider().frame(height: 19)
-          KeyButton(icon: "xmark", title: "取消录制  Esc") { model.dismissSetup() }
-            .keyboardShortcut(.cancelAction)
-          Button {
+          KeyButton(icon: "xmark", title: "取消录制") { model.dismissSetup() }
+          StartRecordingButton(waiting: model.loadingMask || model.phase == .authorizing) {
             model.start()
-          } label: {
-            Label("录制", systemImage: "record.circle.fill").fontWeight(.semibold)
-              .padding(.horizontal, 3)
-          }.keyboardShortcut(.defaultAction).controlSize(.large).mainAction(.red)
+          }.frame(width: 104, height: 35).disabled(!model.canStart)
         }
       }
-      .fixedSize().padding(.horizontal, 14).padding(.vertical, 10).shotGlass(28)
+      .fixedSize().padding(.horizontal, 10).padding(.vertical, 8).shotGlass(26)
       .disabled(model.phase != .setup)
     }.padding(.horizontal, 8).padding(.bottom, 8)
   }
@@ -335,7 +405,7 @@ struct RecordingSetup: View {
       model.chooseShield(tool)
     } label: {
       Label(title, systemImage: tool.icon).font(.callout.weight(.medium))
-        .padding(.horizontal, 9).frame(height: 31)
+        .padding(.horizontal, 6).frame(height: 31)
         .background(model.tool == tool ? Color.accentColor.opacity(0.18) : .clear, in: Capsule())
         .contentShape(Capsule())
     }.buttonStyle(PressFeedback()).help(tool.rawValue).accessibilityLabel(tool.rawValue)
@@ -363,7 +433,9 @@ struct FilmControls: View {
         Text(model.remaining > 0 ? "即将开始录制" : (model.trackingHold ? "正在定位目标…" : "正在连接画面…")).font(
           .headline)
         Spacer()
-        Button("取消") { model.stopOrShow() }
+        Button(model.phase == .countdown ? (model.countdownEscape ? "返回调整  Esc" : "返回调整") : "取消") {
+          model.stopOrShow()
+        }
       } else if model.phase == .finishing {
         ProgressView().controlSize(.small)
         Text("正在整理录屏…").font(.headline)
