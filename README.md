@@ -1,8 +1,8 @@
-# Safe Shot · macOS 0.4.1（本地开发版）
+# Safe Shot · macOS 0.4.1（内部测试版）
 
 随心截取，只分享你想分享的。
 
-**[下载已发布的 Safe Shot 0.4.0 安装包](https://github.com/Answer42Answer/SafeShot/releases/download/v0.4.0/Safe-Shot-0.4.0-macOS-arm64.dmg)** · [最新发布](https://github.com/Answer42Answer/SafeShot/releases/latest) · [版本规则](AGENTS.md)
+**[下载 Safe Shot 0.4.1 安装包（DMG）](https://github.com/Answer42Answer/SafeShot/releases/download/v0.4.1/Safe-Shot-0.4.1-macOS-arm64.dmg)** · [0.4.1 更新说明与校验值](https://github.com/Answer42Answer/SafeShot/releases/tag/v0.4.1) · [版本规则](AGENTS.md)
 
 适用于 Apple 芯片 Mac，macOS 14 或更高版本。请先登录有此私有仓库访问权限的 GitHub 账号。
 
@@ -14,13 +14,13 @@
 
 下载后双击 DMG，将 **Safe Shot.app** 拖到 **Applications（应用程序）**，推出磁盘映像，再从「应用程序」启动。更新前请先退出已运行的 Safe Shot。
 
-本页功能说明对应 0.4.1 源码。已发布的 0.4.0 使用 Apple Development 签名，未经 Apple 公证。macOS 可能阻止首次打开。仅在确认来源和文件可信后，按 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)处理。无需关闭系统安全保护。
+0.4.1（构建 28）使用 Apple Development 开发签名，未经 Apple 公证。安装副本的签名校验已通过，Gatekeeper 分发检查未通过，macOS 可能阻止首次打开。仅在确认来源和文件可信后，按 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)处理。无需关闭系统安全保护。
 
 启动后，Dock 默认显示 Safe Shot 图标，菜单栏提供取景框图标。可在「设置 → 通用」关闭「在 Dock 中显示 Safe Shot」，立即生效并记住选择。若菜单栏被折叠，打开 Safe Shot.app 或点击 Dock 图标会唤回当前任务，空闲时在鼠标所在屏幕上显示设置。首次截屏需要在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 Safe Shot，按系统提示重新打开。打开本地 PNG、JPEG、HEIC 或 TIFF 无需屏幕权限。
 
 在「设置 → 通用 → 外观」选择跟随系统、浅色、深色。也可以从菜单栏的「外观」直接切换，选择会保留到下次启动。macOS 26 起，设置分组、截图工具栏和录屏控件统一使用系统液态玻璃。macOS 14 和 15 自动使用磨砂玻璃。系统开启「降低透明度」时优先使用不透明控件。主题和标注、遮挡纹理分别设置。
 
-**本机验收配置**   区域截图已在设置页改为 **⌃⌥4**（Control + Option + 4）。其他八项仍用下表默认键。若恢复默认快捷键，区域截图会回到 ⌃⇧4。新安装使用下表的出厂设置。
+下表列出新安装时的默认快捷键。已自定义过快捷键的用户可以在「设置 → 快捷键」中查看当前配置。
 
 | 操作 | 默认快捷键或手势 |
 | --- | --- |
