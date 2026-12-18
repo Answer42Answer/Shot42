@@ -1,74 +1,70 @@
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <h1 align="center">
-  <img src="Resources/Shot42.iconset/icon_256x256.png" width="96" alt=""><br>
-  Shot42
+  <img src="Docs/Readme/cover-en.webp" width="100%" alt="Shot42 — Capture your screen. Share only what you choose. The screenshot toolbar sits below a sample boarding pass with the passenger’s name covered.">
 </h1>
 
 <p align="center">
-  <strong>Capture your screen. Share only what you choose.</strong><br>
-  A native Mac app by Answer42 for screenshots, screen recordings and on-device redaction.
+  <strong>Native Mac screenshots and screen recordings, with redaction built in.</strong><br>
+  Capture a long page, pin a reference or trim a demo. Shot42 processes your images and video on your Mac.
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/Answer42Answer/SafeShot/releases/download/v0.4.1/Safe-Shot-0.4.1-macOS-arm64.dmg">Download Safe Shot v0.4.1 for Mac (DMG)</a></strong> ·
-  <a href="https://github.com/Answer42Answer/SafeShot/releases/tag/v0.4.1">Release notes</a><br>
-  Apple silicon · macOS 14 or later · Chinese interface
+  <a href="https://github.com/Answer42Answer/Shot42/releases/download/v0.4.2/Shot42-0.4.2-macOS-arm64.dmg"><img src="Docs/Readme/download-en.svg" width="216" height="44" alt="Download Shot42 0.4.2 for Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  <img src="Docs/Screenshots/Appearance/selection-mask.png" width="760" alt="A sample boarding pass in Shot42. The passenger’s name is covered, flight NW 042 is visible and the barcode is outside the selection."><br>
-  <em>Share the flight number, hide the name and leave the barcode out of the shot.</em>
+  <a href="https://github.com/Answer42Answer/Shot42/releases/tag/v0.4.2">v0.4.2 preview &amp; release notes</a> &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; macOS 14+ &nbsp;·&nbsp; Chinese interface
 </p>
-
-## Get started
-
-The v0.4.1 preview still uses Shot42’s previous name, **Safe Shot**. To download it, sign in with a GitHub account that has access to this private repository.
-
-Open the DMG, drag **Safe Shot** to **Applications** and launch it from there. Allow screen recording when prompted.
-
-This build hasn’t been notarized by Apple. If macOS blocks it, see [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445).
-
-## Take your first screenshot
-
-1. Press <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>4</kbd>. Click a highlighted window or drag to select an area.
-2. Move or resize the selection. Press <kbd>M</kbd> and drag over the whole name, leaving a little space around it.
-3. Press <kbd>Return</kbd> to copy the finished image or <kbd>⌘</kbd> + <kbd>S</kbd> to save a PNG.
-
-Shot42 replaces the covered pixels with an opaque pattern on your Mac. Check for repeated details elsewhere in the image before sharing.
-
-## More ways to capture
-
-| What you want to do | How to do it |
-| --- | --- |
-| Capture a long article | Press <kbd>⌃⇧6</kbd>, select the article text and scroll down slowly. Press <kbd>Return</kbd> to finish. |
-| Keep a reference on screen | Click the pin, then move or zoom the image. Click the pencil to add arrows, labels or numbered steps. |
-| Record a walkthrough | Choose an area <kbd>⌃⇧7</kbd>, a window <kbd>⌃⇧8</kbd> or a display <kbd>⌃⇧9</kbd>. Set a countdown and choose whether to include microphone and system audio. |
-
-Customize these shortcuts in **Settings → Shortcuts** (设置 → 快捷键).
-
-**Capturing a sensitive document?** Turn off auto-copy in **Settings → Screenshots** (设置 → 截图) first. Otherwise the stitched image can reach your clipboard before you redact it.
-
-## Edit a recording
-
-Stop recording from the floating toolbar to open the editor. Cut out a pause, mute a track or use a tracking mask to cover a name as it scrolls across the screen. Choose a fixed mask for details that stay in place.
-
-Orange bars on the timeline mark sections where tracking needs a second look. Review those sections, export an MP4 and play it back with sound before sharing.
 
 <details>
-<summary>See the recording editor</summary>
+<summary><strong>Installation and permissions</strong></summary>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Docs/Screenshots/Appearance/studio-dark.png">
-    <img src="Docs/Screenshots/Appearance/studio-small.png" width="760" alt="Shot42 recording editor showing a masked boarding pass, playback controls and the trimming timeline.">
-  </picture>
-</p>
+Sign in to GitHub with access to this private repository. If you’re upgrading from Safe Shot, quit it first. Open the DMG, drag **Shot42** to **Applications** and launch it from there. Your preferences and shortcuts carry over.
+
+Allow screen recording when prompted. Microphone access is only needed for narration. You can open and annotate an existing image without screen recording access.
 
 </details>
 
+This preview is signed with Apple Development and hasn’t been notarized. macOS may block it on first launch. [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445)
+
+## Share a flight number without the passenger’s name
+
+1. Press <kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>4</kbd>. Click a highlighted window or drag to select an area.
+2. Adjust the edges, then press <kbd>M</kbd> and draw over the entire name. Leave a little extra space on each side.
+3. Press <kbd>Return</kbd> to copy the finished image or <kbd>⌘S</kbd> to save a PNG.
+
+<p align="center">
+  <img src="Docs/Readme/textures.png" width="740" alt="Five opaque patterns rendered by Shot42 using the light violet palette"><br>
+  <sub>Pixel &nbsp; · &nbsp; Frost &nbsp; · &nbsp; Solid &nbsp; · &nbsp; Grain &nbsp; · &nbsp; Stripes</sub>
+</p>
+
+All five styles replace the covered pixels in the exported image. Check the rest of the screenshot for repeated details, barcodes and other clues before sharing.
+
+## Keep a reference in view
+
+- Click the **pin** to keep a screenshot above other windows. Move it, zoom in or click the pencil to add arrows and numbered steps. Pin it again to update it in place.
+- Press <kbd>⌃⇧6</kbd> for a **scrolling screenshot**. Select the text column and scroll down slowly. Press <kbd>Return</kbd> to finish or <kbd>Esc</kbd> to cancel.
+
+For sensitive documents, turn off auto-copy under **Settings → Screenshots** (设置 → 截图) before scrolling. Otherwise, the stitched image can reach your clipboard before you redact it.
+
+## Record and edit a walkthrough
+
+Choose an area <kbd>⌃⇧7</kbd>, a window <kbd>⌃⇧8</kbd> or a display <kbd>⌃⇧9</kbd>. Set a countdown and choose microphone and system audio independently. Stop from the floating toolbar to open the editor.
+
+<p align="center">
+  <img src="Docs/Readme/studio.webp" width="760" alt="Shot42 editor with a masked passenger name and a clip selected from 1.2 to 7.6 seconds on the timeline">
+</p>
+
+Drag the timeline handles to keep a section or cut it out. Mute a track, cover a fixed detail or track a name as it scrolls. Orange bars mark sections that need review. Export an MP4 and play it back with sound before sharing.
+
+Customize shortcuts in **Settings → Shortcuts** (设置 → 快捷键).
+
 ---
 
-[User guide (中文)](Docs/Guide.zh-CN.md) · [Development (中文)](Docs/Development.md) · [All releases](https://github.com/Answer42Answer/SafeShot/releases)
+<p align="center">
+  <a href="Docs/Guide.zh-CN.md">User guide (中文)</a> &nbsp;·&nbsp; <a href="Docs/Development.md">Development (中文)</a> &nbsp;·&nbsp; <a href="https://github.com/Answer42Answer/Shot42/releases">Releases</a><br>
+  <sub>Made by Answer42</sub>
+</p>

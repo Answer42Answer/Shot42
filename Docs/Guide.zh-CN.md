@@ -4,11 +4,13 @@
 
 ## 安装与首次打开
 
-安装前请先退出正在运行的版本。双击 DMG，将应用拖到 **Applications（应用程序）**，推出磁盘映像，再从「应用程序」启动。旧版名称为 Safe Shot.app，新版名称为 Shot42.app。请避免同时运行两个版本。
+[下载 Shot42 0.4.2（DMG）](https://github.com/Answer42Answer/Shot42/releases/download/v0.4.2/Shot42-0.4.2-macOS-arm64.dmg) · [版本说明与 SHA-256](https://github.com/Answer42Answer/Shot42/releases/tag/v0.4.2)
 
-0.4.1（构建 28）使用 Apple Development 开发签名，未经 Apple 公证。安装副本的签名校验已通过，Gatekeeper 分发检查未通过，macOS 可能阻止首次打开。仅在确认来源和文件可信后，按 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)处理。无需关闭系统安全保护。
+适用于 Apple 芯片 Mac，需 macOS 14 或更高版本。请先登录有仓库访问权限的 GitHub 账号。退出正在运行的旧版，双击 DMG，将 Shot42 拖到「应用程序」。推出磁盘映像，再从「应用程序」启动。
 
-以下说明采用 Shot42 的名称。若安装的是 0.4.1 构建 28，请在应用列表和权限设置中查找 Safe Shot。
+0.4.2（构建 30）使用 Apple Development 开发签名，未经 Apple 公证。安装副本的签名校验已通过，Gatekeeper 分发检查未通过，macOS 可能阻止首次打开。仅在确认来源和文件可信后，按 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)处理。无需关闭系统安全保护。
+
+如果从 Safe Shot 升级，原有设置和自定义快捷键会保留。两个版本共用配置，请避免同时运行。
 
 启动后，Dock 默认显示 Shot42 图标，菜单栏显示带「42」的取景框。可在「设置 → 通用」关闭「在 Dock 中显示 Shot42」，立即生效并记住选择。若菜单栏被折叠，打开 Shot42.app 或点击 Dock 图标会唤回当前任务，空闲时在鼠标所在屏幕上显示设置。首次截屏需要在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 Shot42，按系统提示重新打开。打开本地 PNG、JPEG、HEIC 或 TIFF 无需屏幕权限。
 
