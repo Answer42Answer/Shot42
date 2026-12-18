@@ -107,13 +107,15 @@
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         app.reviewClipboard = pasteboard
+        let before = pasteboard.changeCount
         let panel = ShotPanel(screen.frame)
         let canvas = CanvasView(full, scale: d.scale)
         panel.contentView = canvas
         app.panels = [panel]
         defer { app.closeCapture() }
         app.enableWindowPicking(
-          on: canvas, panel: panel, screen: screen, windows: CaptureWindow.ordered([target]))
+          on: canvas, panel: panel, screen: screen, windows: CaptureWindow.ordered([target]),
+          display: d)
         let candidate = try XCTUnwrap(canvas.windowTargets.first)
         XCTAssertEqual(candidate.rect, rect)
         let position = CGPoint(x: rect.midX, y: rect.midY)
@@ -145,13 +147,15 @@
         let waitUntil = Date().addingTimeInterval(4)
         while app.busy && Date() < waitUntil { try await Task.sleep(for: .milliseconds(30)) }
         XCTAssertNil(app.quick)
-        let contentView = try XCTUnwrap(app.editor?.contentView)
-        let scrollView = try XCTUnwrap(
-          contentView.subviews.compactMap { $0 as? NSScrollView }.first)
-        let editor = try XCTUnwrap(scrollView.documentView as? CanvasView)
+        XCTAssertNil(app.editor)
+        let editor = try XCTUnwrap(app.panels.first?.contentView as? CanvasView)
+        XCTAssertEqual(editor.crop, rect)
         XCTAssertTrue(editor.controls.scroll)
         let captured = try editor.result()
-        XCTAssertEqual(app.editor?.screen, screen)
+        XCTAssertEqual(editor.window?.screen, screen)
+        XCTAssertEqual(pasteboard.changeCount, before)
+        editor.controls.action?(.copy)
+        app.clearQuick()
         XCTAssertEqual(pasteboard.data(forType: .png), captured.png)
         XCTAssertEqual(captured.image.width, one.width)
         XCTAssertEqual(captured.image.height, one.height)

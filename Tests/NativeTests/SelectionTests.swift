@@ -1,0 +1,212 @@
+#if DEBUG
+  import AppKit
+  import SwiftUI
+  import XCTest
+
+  @testable import SafeShot
+
+  @MainActor final class SelectionTests: XCTestCase {
+    // Use real hidden canvas panels, synthetic pixels and an isolated pasteboard.
+    @MainActor private final class Fixture {
+      let app = SafeShotApp()
+      let board = NSPasteboard.withUniqueName()
+      let panel: ShotPanel
+      let canvas: CanvasView
+      let screen: NSScreen
+
+      init() throws {
+        _ = NSApplication.shared
+        screen = try XCTUnwrap(NSScreen.main)
+        let r = try Raster(1600, 1080)
+        r.context.setFillColor(gray: 1, alpha: 1)
+        r.context.fill(CGRect(x: 0, y: 0, width: 1600, height: 1080))
+        r.context.setFillColor(red: 0.1, green: 0.35, blue: 0.95, alpha: 1)
+        r.context.fill(CGRect(x: 800, y: 0, width: 800, height: 1080))
+        let image = try r.image()
+        canvas = CanvasView(image, scale: 2)
+        panel = ShotPanel(CGRect(origin: screen.visibleFrame.origin, size: canvas.bounds.size))
+        panel.contentView = canvas
+        app.panels = [panel]
+        app.reviewClipboard = board
+        app.presentShot = { panel, _ in XCTAssertFalse(panel.isVisible) }
+        app.connect(canvas) { [screen] area in
+          ScrollSource(screen: screen, area: area) {
+            try Raster.render(image, crop: area, scale: 2, marks: [])
+          }
+        }
+      }
+
+      func finish() {
+        app.scrolling?.end(false)
+        app.closeCapture()
+        app.clearQuick()
+        board.releaseGlobally()
+      }
+
+      func drag(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat) throws {
+        func event(_ type: NSEvent.EventType, _ i: CGFloat, _ j: CGFloat) throws -> NSEvent {
+          try XCTUnwrap(
+            NSEvent.mouseEvent(
+              with: type, location: canvas.convert(CGPoint(x: i, y: j), to: nil),
+              modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+              context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        canvas.mouseDown(with: try event(.leftMouseDown, x, y))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, (x + u) / 2, (y + v) / 2))
+        canvas.mouseUp(with: try event(.leftMouseUp, u, v))
+      }
+    }
+
+    func testDimAndMoveChangePixelsOnlyOnConfirmation() async throws {
+      let f = try Fixture()
+      defer { f.finish() }
+      let c = f.canvas
+      let untouched = f.board.changeCount
+      try f.drag(80, 120, 280, 340)
+      XCTAssertFalse(c.completeOnRelease)
+      XCTAssertFalse(c.fixed)
+      XCTAssertNil(f.app.quick)
+      XCTAssertNil(f.app.editor)
+      XCTAssertEqual(c.crop, CGRect(x: 80, y: 120, width: 200, height: 220))
+      let top = try XCTUnwrap(c.subviews.compactMap { $0 as? NSHostingView<ShotActions> }.first)
+      let bottom = try XCTUnwrap(c.subviews.compactMap { $0 as? NSHostingView<Toolbar> }.first)
+      XCTAssertFalse(top.isHidden)
+      XCTAssertFalse(bottom.isHidden)
+      XCTAssertLessThan(top.frame.maxY, c.crop.minY)
+      XCTAssertGreaterThan(bottom.frame.minY, c.crop.maxY)
+      XCTAssertTrue(c.controls.scroll)
+      c.layoutSubtreeIfNeeded()
+      let bitmap = try XCTUnwrap(c.bitmapImageRepForCachingDisplay(in: c.bounds))
+      c.cacheDisplay(in: c.bounds, to: bitmap)
+      let pixels = try Raster(XCTUnwrap(bitmap.cgImage))
+      func value(_ x: Int) -> UInt8 {
+        pixels.bytes[4 * ((pixels.h / 2) * pixels.w + x * pixels.w / 800)]
+      }
+      XCTAssertGreaterThan(value(150), 245)
+      XCTAssertLessThan(value(22), 180)
+      XCTAssertGreaterThan(value(22), 90)
+      let first = try c.result().png
+      let frame = f.panel.frame
+      try f.drag(180, 220, 550, 240)
+      XCTAssertEqual(c.crop, CGRect(x: 450, y: 140, width: 200, height: 220))
+      XCTAssertEqual(f.panel.frame, frame)
+      XCTAssertNotEqual(first, try c.result().png)
+      try f.drag(650, 184, 703, 197)  // Right edge, well away from the center handle.
+      try f.drag(703, 360, 720, 378)
+      XCTAssertEqual(c.crop, CGRect(x: 450, y: 140, width: 270, height: 238))
+      XCTAssertTrue(c.bounds.contains(top.frame))
+      XCTAssertTrue(c.bounds.contains(bottom.frame))
+      XCTAssertEqual(f.board.changeCount, untouched)
+      let expected = try SafeImage(source: c.source, crop: c.crop, scale: 2, marks: [])
+      let enter = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: f.panel.windowNumber,
+          context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+          keyCode: 36))
+      c.keyDown(with: enter)
+      XCTAssertEqual(f.board.data(forType: .png), expected.png)
+      XCTAssertTrue(f.app.panels.isEmpty)
+      XCTAssertNotNil(f.app.quick)
+    }
+
+    func testPinUsesFinalPositionAndCroppedEditableLayers() async throws {
+      let f = try Fixture()
+      defer { f.finish() }
+      let c = f.canvas
+      try f.drag(112, 120, 344, 320)
+      try f.drag(220, 218, 300, 252)
+      let center = f.panel.convertToScreen(c.convert(c.crop, to: nil))
+      c.commit(
+        Mark(
+          tool: .rect, points: [CGPoint(x: 209, y: 180), CGPoint(x: 344, y: 260)], width: 3,
+          color: .red))
+      let expected = try c.result()
+      c.controls.action?(.pin)
+      let pin = try XCTUnwrap(f.app.pins.values.first)
+      let view = try XCTUnwrap(pin.contentView as? PinnedImage)
+      XCTAssertEqual(pin.frame.midX, center.midX, accuracy: 1)
+      XCTAssertEqual(pin.frame.midY, center.midY, accuracy: 1)
+      XCTAssertEqual(f.board.data(forType: .png), expected.png)
+      XCTAssertEqual(view.layers?.image.width, expected.image.width)
+      XCTAssertEqual(view.layers?.image.height, expected.image.height)
+      XCTAssertEqual(view.layers?.marks.first?.points.first, CGPoint(x: 17, y: 26))
+      view.edit?()
+      let content = try XCTUnwrap(f.app.editor?.contentView)
+      let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+      let reopened = try XCTUnwrap(scroll.documentView as? CanvasView)
+      XCTAssertEqual(try reopened.result().png, expected.png)
+      reopened.controls.action?(.cancel)
+      view.close?()
+    }
+
+    func testWindowIsIsolatedUntilMovedAndScrollCancelRestoresFinalCrop() async throws {
+      let f = try Fixture()
+      defer { f.finish() }
+      let c = f.canvas
+      let untouched = f.board.changeCount
+      let area = CGRect(x: 85, y: 120, width: 210, height: 150)
+      let r = try Raster(420, 300)
+      r.context.setFillColor(gray: 0.13, alpha: 1)
+      r.context.fill(CGRect(x: 0, y: 0, width: r.w, height: r.h))
+      let isolated = try r.image()
+      c.selectWindow(isolated, source: ScrollSource(screen: f.screen, area: area) { isolated })
+      XCTAssertEqual(try c.result().png, try Raster.png(isolated))
+      XCTAssertNotNil(c.selectedWindow)
+      try f.drag(133, 167, 183, 194)
+      XCTAssertNil(c.selectedWindow)
+      XCTAssertEqual(c.crop, CGRect(x: 135, y: 147, width: 210, height: 150))
+      let moved = try c.result()
+      XCTAssertNotEqual(moved.png, try Raster.png(isolated))
+      f.app.begin(.scroll, fromShortcut: true)
+      let session = try XCTUnwrap(f.app.scrolling)
+      XCTAssertEqual(session.source.area, c.crop)
+      for _ in 0..<100 where !session.status.ready { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertTrue(session.status.ready)
+      let first = try await session.worker.finish()
+      XCTAssertEqual(try Raster.png(XCTUnwrap(first)), moved.png)
+      session.end(false)
+      XCTAssertTrue(f.app.panels.first === f.panel)
+      XCTAssertEqual(try c.result().png, moved.png)
+      c.commit(
+        Mark(
+          tool: .mask, points: [CGPoint(x: 160, y: 192), CGPoint(x: 210, y: 215)], width: 3,
+          color: .red))
+      XCTAssertNil(c.previewLayers)
+      XCTAssertFalse(c.canStartScroll)
+      c.controls.action?(.cancel)
+      XCTAssertEqual(f.board.changeCount, untouched)
+    }
+
+    func testBothToolbarsFitAtScreenEdges() async throws {
+      _ = NSApplication.shared
+      for width in [400.0, 800.0, 1600.0] {
+        let s = CGRect(x: 0, y: 32, width: width, height: 618)
+        let controls = Controls()
+        controls.compact = width < EditorLayout.toolWidth
+        controls.scroll = true
+        for tool in Tool.allCases {
+          controls.tool = tool
+          let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
+          let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
+          for area in [
+            CGRect(x: 0, y: 12, width: 150, height: 170),
+            CGRect(x: width - 160, y: 480, width: 160, height: 175), s,
+          ] {
+            for flipped in [false, true] {
+              let bars = SelectionLayout(
+                crop: area, bounds: s, expanded: tool != .select, flipped: flipped)
+              XCTAssertTrue(s.contains(bars.actions))
+              XCTAssertTrue(s.contains(bars.tools))
+              XCTAssertFalse(bars.actions.intersects(bars.tools))
+              XCTAssertLessThanOrEqual(actions.width, bars.actions.width)
+              XCTAssertLessThanOrEqual(actions.height, bars.actions.height)
+              XCTAssertLessThanOrEqual(tools.width, bars.tools.width)
+              XCTAssertLessThanOrEqual(tools.height, bars.tools.height)
+            }
+          }
+        }
+      }
+    }
+  }
+#endif

@@ -134,15 +134,11 @@ private struct ToolbarDivider: View {
 struct ShotActions: View {
   @ObservedObject var c: Controls
   @Environment(\.accessibilityReduceTransparency) private var solid
-  @ViewBuilder var body: some View {
-    if c.editor {
-      buttons.padding(7).shotGlass(23, solid: solid)
-        .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
-        .padding(10).fixedSize()
-        .accessibilityElement(children: .contain).accessibilityLabel("截图操作")
-    } else {
-      buttons
-    }
+  var body: some View {
+    buttons.padding(7).shotGlass(23, solid: solid)
+      .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
+      .padding(10).fixedSize()
+      .accessibilityElement(children: .contain).accessibilityLabel("截图操作")
   }
 
   private var buttons: some View {
@@ -169,23 +165,23 @@ struct ShotActions: View {
         KeyButton(
           icon: "arrow.up.and.down.square",
           title: c.hasMarks ? "撤销全部标注后可截长图" : "在原截图范围内继续滚动截图",
-          caption: c.editor && !c.compact ? "长图" : nil
+          caption: c.compact ? nil : "长图"
         ) { c.action?(.scroll) }.disabled(c.hasMarks)
       }
       KeyButton(
         icon: c.editingPin ? "pin.fill" : "pin",
         title: c.editingPin ? "更新贴图并贴回原位" : "悬浮贴图",
-        caption: c.editingPin ? "贴回" : nil
+        caption: c.editingPin ? "贴回" : (!c.editor && !c.compact ? "贴图" : nil)
       ) { c.action?(.pin) }
       KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
-      if c.editor { ToolbarDivider() }
+      ToolbarDivider()
       KeyButton(icon: "xmark", title: c.editingPin ? "取消编辑并恢复原贴图  Esc" : "取消  Esc") {
         c.action?(.cancel)
       }
       KeyButton(
-        icon: "doc.on.doc", title: c.editingPin ? "更新贴图并复制  ↩" : (c.editor ? "完成并复制  ↩" : "复制  ↩"),
+        icon: "doc.on.doc", title: c.editingPin ? "更新贴图并复制  ↩" : "完成并复制  ↩",
         primary: true,
-        caption: c.editor ? "完成" : (c.compact ? nil : "复制")
+        caption: "完成"
       ) {
         c.action?(.copy)
       }
@@ -206,7 +202,9 @@ struct Toolbar: View {
   var tools: some View {
     HStack(spacing: 2) {
       ForEach(Tool.allCases, id: \.self) { t in
-        let title = c.editor && t == .select ? "选择标注或拖动图片移动窗口" : t.title
+        let title =
+          t == .select
+          ? (c.editor ? "选择标注或拖动图片移动窗口" : "拖动选区或选择标注") : t.title
         if t == .mask { ToolbarDivider() }
         KeyButton(
           icon: t.symbol, title: title + "  " + t.key.uppercased(), selected: c.active == t
@@ -225,36 +223,24 @@ struct Toolbar: View {
   }
   var content: some View {
     VStack(spacing: 7) {
-      if c.editor {
-        tools.padding(7).shotGlass(23, solid: solid)
-          .accessibilityElement(children: .contain).accessibilityLabel("标注工具")
-      } else if c.compact {
-        VStack(spacing: 6) {
-          tools.padding(6).shotGlass(22, solid: solid)
-          ShotActions(c: c).padding(6).shotGlass(22, solid: solid)
-        }
-      } else {
-        HStack(spacing: 10) {
-          tools.padding(7).shotGlass(23, solid: solid)
-          ShotActions(c: c).padding(7).shotGlass(23, solid: solid)
-        }
-      }
+      tools.padding(7).shotGlass(23, solid: solid)
+        .accessibilityElement(children: .contain).accessibilityLabel("标注工具")
       if c.active != .select {
-        HStack(spacing: c.editor ? 5 : 9) {
+        HStack(spacing: 5) {
           if c.active == .mask {
             Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help("输出时覆盖选区内的原始像素")
             ForEach(Mode.allCases, id: \.rawValue) { m in
               Button {
                 mode = m.rawValue
               } label: {
-                HStack(spacing: c.editor ? 3 : 5) {
+                HStack(spacing: 3) {
                   if !c.compact {
                     TextureSwatch(mode: m, palette: palette, light: light)
                   }
                   Text(m.label).font(
                     .system(size: 12, weight: mode == m.rawValue ? .semibold : .regular))
                 }
-                .padding(.horizontal, c.editor || c.compact ? 4 : 7).frame(height: 27)
+                .padding(.horizontal, 4).frame(height: 27)
                 .background(mode == m.rawValue ? irisInk.opacity(0.14) : .clear, in: Capsule())
                 .contentShape(Capsule())
               }.buttonStyle(PressFeedback())
@@ -277,10 +263,7 @@ struct Toolbar: View {
                 }
               }
             } label: {
-              HStack(spacing: 4) {
-                Image(systemName: "slider.horizontal.3").frame(minWidth: 26, minHeight: 27)
-                if !c.compact && !c.editor { Text("边距 \(pad) pt").font(.caption).monospacedDigit() }
-              }
+              Image(systemName: "slider.horizontal.3").frame(minWidth: 26, minHeight: 27)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
               .accessibilityLabel("打码设置").help("保护边距 \(pad) pt · 调整最近绘制的遮挡。缩小边距仅影响后续绘制。")
           } else {
@@ -334,7 +317,7 @@ struct Toolbar: View {
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }
-    }.padding(.top, c.editor ? 3 : 0)
+    }.padding(.top, 3)
       .animation(animation, value: c.active).animation(animation, value: mode)
       .onChange(of: palette) { _, _ in c.updateMask?() }
       .onChange(of: mode) { _, _ in c.updateMask?() }
@@ -343,6 +326,6 @@ struct Toolbar: View {
       .onChange(of: step) { _, _ in c.updateMask?() }
       .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
       .padding(10).fixedSize()
-      .frame(maxHeight: c.editor ? .infinity : nil, alignment: .top)
+      .frame(maxHeight: .infinity, alignment: .top)
   }
 }

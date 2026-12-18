@@ -1,5 +1,55 @@
 import AppKit
 
+// The selection canvas is flipped. Keep both bars clear of the eight resize
+// handles, stacking them on the side with room near a display edge.
+struct SelectionLayout {
+  let actions: CGRect
+  let tools: CGRect
+
+  init(crop: CGRect, bounds: CGRect, expanded: Bool, flipped: Bool) {
+    let width = min(EditorLayout.toolWidth, bounds.width)
+    let x = min(bounds.maxX - width, max(bounds.minX, floor(crop.midX - width / 2)))
+    let top: CGFloat = 66
+    let bottom: CGFloat = expanded ? 116 : 70
+    let gap: CGFloat = 8
+    let above = crop.minY - gap
+    let below = crop.maxY + gap
+    let roomAbove = above - bounds.minY
+    let roomBelow = bounds.maxY - below
+    let combined = top + bottom
+    let a: CGFloat
+    let b: CGFloat
+    if flipped {
+      // Tab moves both controls out of the way for very large selections.
+      let upper = roomBelow >= roomAbove
+      a = upper ? bounds.minY : bounds.maxY - combined
+      b = a + top
+    } else if roomAbove >= top && roomBelow >= bottom {
+      a = above - top
+      b = below
+    } else if roomBelow >= combined {
+      a = below
+      b = below + top
+    } else if roomAbove >= combined {
+      a = above - combined
+      b = above - bottom
+    } else {
+      // On a near-full-screen selection, inset any bar that has to overlap
+      // the picture. The edge and center handle must stay draggable.
+      a =
+        roomAbove >= top
+        ? above - top
+        : min(max(bounds.minY, crop.minY + gap), bounds.maxY - combined)
+      b =
+        roomBelow >= bottom
+        ? below
+        : min(bounds.maxY - bottom, max(a + top, crop.maxY - gap - bottom))
+    }
+    actions = CGRect(x: x, y: a, width: width, height: top)
+    tools = CGRect(x: x, y: b, width: width, height: bottom)
+  }
+}
+
 struct EditorLayout {
   static let toolWidth: CGFloat = 428
   static let shadowInset: CGFloat = 24

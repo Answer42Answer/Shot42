@@ -356,7 +356,15 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       movies.bringForward()
       return
     }
-    guard !busy, panels.isEmpty, scrolling == nil else { return }
+    guard !busy, scrolling == nil else { return }
+    if !panels.isEmpty {
+      if a == .scroll, panels.count == 1, let canvas = panels.first?.contentView as? CanvasView,
+        canvas.controls.scroll, !canvas.crop.isEmpty
+      {
+        if canvas.canStartScroll { canvas.controls.action?(.scroll) } else { feedback("请先撤销标注") }
+      }
+      return
+    }
     if let editor {
       if a == .scroll, let canvas = editorCanvas, canvas.controls.scroll {
         if canvas.canStartScroll {
@@ -407,7 +415,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let shot = try DisplayShot(active, content: content)
           let image = try await shot.take()
           let area = CGRect(origin: .zero, size: active.frame.size)
-          completeCapture(image, on: active, source: ScrollSource(display: shot, area: area))
+          if CaptureDelivery().floating {
+            showSelection(image, display: shot)
+          } else {
+            completeCapture(image, on: active, source: ScrollSource(display: shot, area: area))
+          }
           return
         }
         let snap = a == .area && UserDefaults.standard.bool(forKey: "snapWindows")
@@ -430,9 +442,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let panel = ShotPanel(d.screen.frame)
           let canvas = CanvasView(img, scale: d.scale)
           canvas.wantLong = a == .scroll
-          canvas.completeOnRelease = a == .area
+          canvas.completeOnRelease = a == .area && !CaptureDelivery().floating
           if !windows.isEmpty {
-            enableWindowPicking(on: canvas, panel: panel, screen: d.screen, windows: windows)
+            enableWindowPicking(
+              on: canvas, panel: panel, screen: d.screen, windows: windows, display: d)
           }
           canvas.focusScreen = { [weak self, weak panel] in
             guard let self = self, let panel = panel else { return }
@@ -448,7 +461,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             canvas.output = { [weak self] _ in self?.closeCapture() }
           } else {
-            connect(canvas, display: d)
+            connect(canvas) { ScrollSource(display: d, area: $0) }
           }
           panel.contentView = canvas
           panel.escape = { [weak self] in self?.closeCapture() }
@@ -471,7 +484,32 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
   }
-  func takeWindow(_ window: CaptureWindow, on screen: NSScreen) async throws {
+  // Keep the screen snapshot still while the user adjusts the rectangle. The
+  // isolated window pixels apply only while its original rectangle is selected.
+  private func showSelection(
+    _ desktop: CGImage, display: DisplayShot, window: (CGImage, ScrollSource)? = nil
+  ) {
+    let panel = ShotPanel(display.screen.frame)
+    let canvas = CanvasView(desktop, scale: display.scale)
+    connect(canvas) { ScrollSource(display: display, area: $0) }
+    panel.contentView = canvas
+    panel.escape = { [weak self] in self?.closeCapture() }
+    panels = [panel]
+    if let (image, source) = window {
+      canvas.selectWindow(image, source: source)
+    } else {
+      canvas.crop = canvas.bounds
+      canvas.presentSelection()
+    }
+    panel.initialFirstResponder = canvas
+    presentShot(panel, .editor)
+    panel.makeFirstResponder(canvas)
+  }
+
+  func takeWindow(
+    _ window: CaptureWindow, on screen: NSScreen,
+    display: DisplayShot? = nil, background: CGImage? = nil
+  ) async throws {
     let filter = SCContentFilter(desktopIndependentWindow: window.source)
     let config = SCStreamConfiguration()
     let density = CGFloat(filter.pointPixelScale)
@@ -489,7 +527,20 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       return try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: config)
     }
-    completeCapture(image, on: screen, source: source)
+    let bounds = CGRect(origin: .zero, size: screen.frame.size)
+    if CaptureDelivery().floating, let display, bounds.contains(source.area),
+      source.area.width * display.scale == CGFloat(image.width),
+      source.area.height * display.scale == CGFloat(image.height)
+    {
+      let desktop: CGImage
+      if let background { desktop = background } else { desktop = try await display.take() }
+      showSelection(desktop, display: display, window: (image, source))
+    } else if CaptureDelivery().floating {
+      // Spanning windows cannot be cropped on one display without clipping.
+      showEditor(image, on: screen, source: source)
+    } else {
+      completeCapture(image, on: screen, source: source)
+    }
   }
 
   func completeCapture(
@@ -538,7 +589,13 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     let session = ScrollSession(source: source)
     // Retain the original editor while stitching so cancel restores the same placement and zoom.
-    if let editor { editor.orderOut(nil) } else { closeCapture(restoreFocus: false) }
+    if let editor {
+      editor.orderOut(nil)
+    } else if firstFrame != nil, let selection = panels.first {
+      selection.orderOut(nil)
+    } else {
+      closeCapture(restoreFocus: false)
+    }
     scrolling = session
     session.onEnd = { [weak self, weak session] image in
       guard let self, let session, self.scrolling === session else { return }
@@ -547,6 +604,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         self.completeCapture(image, on: source.screen)
       } else if let editor = self.editor {
         self.presentShot(editor, .editor)
+      } else if let selection = self.panels.first {
+        self.presentShot(selection, .editor)
+        selection.makeFirstResponder(selection.contentView)
       } else {
         self.returnFocus()
       }
@@ -557,22 +617,27 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     session.start(firstFrame: firstFrame)
   }
 
-  func connect(_ c: CanvasView, display: DisplayShot? = nil, source: ScrollSource? = nil) {
+  func connect(
+    _ c: CanvasView, source: ScrollSource? = nil,
+    region: ((CGRect) -> ScrollSource)? = nil
+  ) {
     c.output = { [weak self, weak c] action in
       guard let self, let c, self.scrolling == nil else { return }
       // Ignore late events from a previous editor after switching between pins.
       if c.fixed {
         guard let editor = self.editor, c.window === editor else { return }
+      } else if !self.panels.contains(where: { $0 === c.window }) {
+        return
       }
       if action == .cancel {
         self.closeCapture()
         return
       }
       if action == .capture {
-        guard let display, !c.crop.isEmpty else { return }
+        guard !c.crop.isEmpty, let target = region?(c.crop) else { return }
         self.completeCapture(
-          c.source, crop: c.crop, scale: c.scale, on: display.screen,
-          source: ScrollSource(display: display, area: c.crop))
+          c.source, crop: c.crop, scale: c.scale, on: target.screen,
+          source: target)
         return
       }
       if action == .scroll {
@@ -582,8 +647,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         if c.fixed, c.controls.scroll, let source {
           self.startScroll(source, firstFrame: c.source)
-        } else if let display {
-          self.startScroll(ScrollSource(display: display, area: c.crop))
+        } else if let target = c.selectedWindow ?? region?(c.crop) {
+          do {
+            let first = c.wantLong ? nil : try c.selectionImage()
+            self.startScroll(target, firstFrame: first)
+          } catch { self.report(error) }
         }
         return
       }
@@ -605,11 +673,21 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           return
         }
         let screen = c.window?.screen
+        let anchor = c.fixed ? nil : c.window?.convertToScreen(c.convert(c.crop, to: nil))
+        let layers = c.previewLayers
+        // Copy the final, rendered selection only. Save and pin are also confirmations.
+        var copyFailed = false
+        if !c.fixed, action != .copy, CaptureDelivery().autoCopy {
+          do { try safe.copy(to: self.clipboard) } catch { copyFailed = true }
+        }
         self.closeCapture()
         if action == .pin {
-          self.pin(safe, layers: c.previewLayers)
+          self.pin(safe, layers: layers, on: screen, anchor: anchor)
+          if copyFailed { self.feedback("复制失败") }
+        } else if copyFailed {
+          self.preview(safe, "已保存，复制失败", on: screen, layers: layers)
         } else if CaptureDelivery().preview {
-          self.preview(safe, action == .copy ? "已复制" : "已保存", on: screen, layers: c.previewLayers)
+          self.preview(safe, action == .copy ? "已复制" : "已保存", on: screen, layers: layers)
         } else {
           self.feedback(action == .copy ? "已复制" : "已保存")
         }
@@ -674,15 +752,25 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     editingPin = nil
     if let panel = pins[id] { presentShot(panel, .restorePin) }
   }
-  func pin(_ safe: SafeImage, layers: PreviewLayers? = nil) {
+  func pin(
+    _ safe: SafeImage, layers: PreviewLayers? = nil, on screen: NSScreen? = nil,
+    anchor: CGRect? = nil
+  ) {
     let id = UUID()
-    let s = currentScreen.visibleFrame
+    let display = screen ?? currentScreen
+    let s = display.visibleFrame
+    let maxWidth = s.width * (anchor == nil ? 0.6 : 1)
+    let maxHeight = s.height * (anchor == nil ? 0.7 : 1)
     let factor = max(
-      1, CGFloat(safe.image.width) / (s.width * 0.6), CGFloat(safe.image.height) / (s.height * 0.7),
-      currentScreen.backingScaleFactor)
+      display.backingScaleFactor, CGFloat(safe.image.width) / maxWidth,
+      CGFloat(safe.image.height) / maxHeight)
     let w = CGFloat(safe.image.width) / factor
     let h = CGFloat(safe.image.height) / factor
-    let frame = CGRect(x: s.midX - w / 2, y: s.midY - h / 2, width: max(28, w), height: max(28, h))
+    let center = anchor ?? s
+    let frame = CGRect(
+      x: max(s.minX, min(s.maxX - max(28, w), center.midX - max(28, w) / 2)),
+      y: max(s.minY, min(s.maxY - max(28, h), center.midY - max(28, h) / 2)),
+      width: max(28, w), height: max(28, h))
     let panel = ShotPanel(frame)
     panel.level = .floating
     panel.hasShadow = true

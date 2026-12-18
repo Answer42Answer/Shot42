@@ -31,7 +31,13 @@ final class CanvasView: NSView {
   private var drag = -3  // -3 idle, -2 new, -1 move, 0..7 handle
   private var space = false
   private var flipBar = false
-  private var barDestination = CGRect.zero
+  private var bars: SelectionLayout?
+  private var actions: NSHostingView<ShotActions>!
+  private var windowShot: (image: CGImage, source: ScrollSource)?
+  var selectedWindow: ScrollSource? {
+    guard let windowShot, crop == windowShot.source.area else { return nil }
+    return windowShot.source
+  }
   private var touchingStyle = false
   private var toolbar: NSHostingView<Toolbar>!
   private var cache: [UInt32: (patch: MaskPatch, image: CGImage)] = [:]
@@ -105,14 +111,47 @@ final class CanvasView: NSView {
     toolbar = NSHostingView(rootView: Toolbar(c: controls))
     toolbar.sizingOptions = []
     toolbar.isHidden = true
-    if !fixed { addSubview(toolbar) }
+    actions = NSHostingView(rootView: ShotActions(c: controls))
+    actions.sizingOptions = []
+    actions.isHidden = !fixed
+    if !fixed {
+      addSubview(actions)
+      addSubview(toolbar)
+    }
     if fixed { crop = bounds }
   }
   required init?(coder: NSCoder) { fatalError() }
-  var previewLayers: PreviewLayers? {
-    guard fixed, !marks.isEmpty, !marks.contains(where: { $0.tool == .mask }) else { return nil }
-    return PreviewLayers(image: source, scale: scale, marks: marks)
+  // Only retain cropped pixels and crop-local points after leaving the selection.
+  // Keeping a CGImage subimage could keep the entire desktop alive with a pin.
+  private func localMarks(_ items: [Mark]) -> [Mark] {
+    if crop.origin == .zero { return items }
+    return items.map { item in
+      var m = item
+      m.points = item.points.map { CGPoint(x: $0.x - crop.minX, y: $0.y - crop.minY) }
+      return m
+    }
   }
+
+  func selectionImage() throws -> CGImage {
+    if fixed { return source }
+    if selectedWindow != nil, let windowShot { return windowShot.image }
+    return try Raster.render(source, crop: crop, scale: scale, marks: [])
+  }
+
+  var previewLayers: PreviewLayers? {
+    guard !marks.isEmpty, !marks.contains(where: { $0.tool == .mask }),
+      let image = try? selectionImage()
+    else { return nil }
+    return PreviewLayers(image: image, scale: scale, marks: localMarks(marks))
+  }
+
+  func selectWindow(_ image: CGImage, source: ScrollSource) {
+    windowShot = (image, source)
+    crop = source.area
+    showTarget(nil)
+    presentSelection()
+  }
+
   func restore(_ layers: [Mark]) {
     guard fixed, marks.isEmpty, !layers.contains(where: { $0.tool == .mask }) else { return }
     edits = EditHistory(marks: layers)
@@ -120,8 +159,6 @@ final class CanvasView: NSView {
   }
   func attachBars(to container: NSView, layout: EditorLayout) {
     controls.compact = layout.annotationBar.width < EditorLayout.toolWidth
-    let actions = NSHostingView(rootView: ShotActions(c: controls))
-    actions.sizingOptions = []
     actions.frame = layout.actionBar
     container.addSubview(actions)
     toolbar.frame = layout.annotationBar
@@ -156,7 +193,7 @@ final class CanvasView: NSView {
     needsDisplay = true
   }
   func presentSelection() {
-    if UserDefaults.standard.bool(forKey: "lastTool"),
+    if fixed, UserDefaults.standard.bool(forKey: "lastTool"),
       let tool = Tool(rawValue: UserDefaults.standard.string(forKey: "tool") ?? "")
     {
       controls.tool = tool
@@ -166,43 +203,32 @@ final class CanvasView: NSView {
   }
   func positionBar() {
     guard !fixed else { return }
-    controls.scroll = canStartScroll
-    controls.compact = bounds.width < 686
-    let w: CGFloat = controls.compact ? 380 : 680
-    let h: CGFloat =
-      (controls.tool == .select && selected == nil ? 66 : 114) + (controls.compact ? 48 : 0)
-    var y = crop.maxY + 1
-    if y + h > bounds.height {
-      y = crop.minY - h - 1
-      if y < 0 { y = bounds.height - h - 4 }
+    guard !crop.isEmpty, !isEditing else {
+      toolbar.isHidden = true
+      actions.isHidden = true
+      bars = nil
+      return
     }
-    if flipBar { y = y > bounds.midY ? 8 : bounds.height - h - 8 }
-    let x = max(0, min(bounds.width - w, crop.midX - w / 2))
-    let rect = CGRect(x: x, y: y, width: w, height: h)
-    if rect != barDestination {
-      barDestination = rect
-      needsDisplay = true
+    controls.scroll = ScrollSource.supports(
+      CGSize(width: crop.width * scale, height: crop.height * scale))
+    var available = bounds
+    if let screen = window?.screen, screen.frame == window?.frame {
+      let visible = screen.visibleFrame
+      available = CGRect(
+        x: visible.minX - screen.frame.minX, y: screen.frame.maxY - visible.maxY,
+        width: visible.width, height: visible.height
+      ).intersection(bounds)
     }
-    let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil
-    if toolbar.isHidden || !animate || isEditing {
-      toolbar.frame = rect
-      if toolbar.isHidden && animate {
-        toolbar.alphaValue = 0
-        NSAnimationContext.runAnimationGroup { ctx in
-          ctx.duration = 0.12
-          toolbar.animator().alphaValue = 1
-        }
-      } else {
-        toolbar.alphaValue = 1
-      }
-    } else if toolbar.frame != rect {
-      NSAnimationContext.runAnimationGroup { ctx in
-        ctx.duration = 0.13
-        toolbar.animator().setFrameOrigin(rect.origin)
-        toolbar.animator().setFrameSize(rect.size)
-      }
-    }
-    toolbar.isHidden = crop.isEmpty
+    controls.compact = available.width < EditorLayout.toolWidth
+    let layout = SelectionLayout(
+      crop: crop, bounds: available,
+      expanded: controls.active != .select, flipped: flipBar)
+    bars = layout
+    actions.frame = layout.actions
+    toolbar.frame = layout.tools
+    toolbar.isHidden = false
+    actions.isHidden = false
+    needsDisplay = true
   }
   func refresh() {
     controls.hasMarks = !marks.isEmpty
@@ -269,6 +295,11 @@ final class CanvasView: NSView {
       abs(bounds.height * scale - CGFloat(source.height)) < 0.01,
       !isEditing, textField == nil, !crop.isEmpty
     else { throw ShotError.render }
+    if selectedWindow != nil, let windowShot {
+      return try SafeImage(
+        source: windowShot.image, crop: CGRect(origin: .zero, size: crop.size),
+        scale: scale, marks: localMarks(marks))
+    }
     return try SafeImage(source: source, crop: crop, scale: scale, marks: marks)
   }
   func zoomTo(_ factor: CGFloat) {
@@ -356,6 +387,12 @@ final class CanvasView: NSView {
     if !crop.isEmpty {
       c.saveGState()
       c.clip(to: crop)
+      let isolated = selectedWindow == nil ? nil : windowShot?.image
+      if let isolated {
+        c.setFillColor(NSColor.windowBackgroundColor.cgColor)
+        c.fill(crop)
+        drawImage(isolated, crop, c)
+      }
       var all = marks
       if let moving, let selected { all[selected] = moving }
       if let draft { all.append(draft) }
@@ -364,14 +401,18 @@ final class CanvasView: NSView {
       if draft?.tool != .mask, let prepared {
         patches = prepared
       } else {
-        let region = crop.applying(.init(scaleX: scale, y: scale)).integral
-        patches = MaskPatch.prepare(all, source: source, scale: scale, region: region)
+        let target = isolated == nil ? crop : CGRect(origin: .zero, size: crop.size)
+        let region = target.applying(.init(scaleX: scale, y: scale)).integral
+        patches = MaskPatch.prepare(
+          isolated == nil ? all : localMarks(all),
+          source: isolated ?? source, scale: scale, region: region)
         if draft?.tool != .mask { prepared = patches }
       }
       for patch in patches {
         let a = patch.area
         if a.isEmpty { continue }
-        let box = a.applying(.init(scaleX: 1 / scale, y: 1 / scale))
+        var box = a.applying(.init(scaleX: 1 / scale, y: 1 / scale))
+        if isolated != nil { box = box.offsetBy(dx: crop.minX, dy: crop.minY) }
         if !dirtyRect.intersects(box) { continue }
         let entry = cache[patch.mask.seed]
         var image = entry?.patch == patch ? entry?.image : nil
@@ -486,19 +527,20 @@ final class CanvasView: NSView {
     c.restoreGState()
   }
   func badgeFrame(_ preferred: CGRect) -> CGRect {
-    guard !fixed, !crop.isEmpty, !toolbar.isHidden, preferred.intersects(barDestination) else {
-      return preferred
+    guard let bars, !toolbar.isHidden else { return preferred }
+    func clear(_ r: CGRect) -> Bool {
+      bounds.contains(r) && !r.intersects(bars.tools) && !r.intersects(bars.actions)
     }
-    // Use the destination during the toolbar animation, otherwise the
-    // badge can be hidden behind the glass until the next canvas redraw.
+    if clear(preferred) { return preferred }
     let gap: CGFloat = 7
     let positions = [
-      crop.maxY + gap, crop.minY + gap, crop.maxY - preferred.height - gap,
-      barDestination.maxY + gap, barDestination.minY - preferred.height - gap,
+      crop.maxY + gap, bars.actions.minY - preferred.height - gap,
+      bars.tools.maxY + gap, crop.minY + gap, crop.maxY - preferred.height - gap,
+      bars.actions.maxY + gap, bars.tools.minY - preferred.height - gap,
     ]
     for y in positions {
       let candidate = preferred.offsetBy(dx: 0, dy: y - preferred.minY)
-      if bounds.contains(candidate), !candidate.intersects(barDestination) { return candidate }
+      if clear(candidate) { return candidate }
     }
     return preferred
   }
@@ -557,6 +599,21 @@ final class CanvasView: NSView {
       return m.tool == .oval && CGPath(ellipseIn: m.box, transform: nil).contains(p)
     }
   }
+  private func cropHandle(at point: CGPoint) -> Int? {
+    guard !locked, !crop.isEmpty, !space, controls.tool == .select else { return nil }
+    // Leave a movable center even for small selections.
+    let grabX = min(7, crop.width / 4)
+    let grabY = min(7, crop.height / 4)
+    guard crop.insetBy(dx: -7, dy: -7).contains(point) else { return nil }
+    let left = point.x <= crop.minX + grabX
+    let right = point.x >= crop.maxX - grabX
+    if point.y <= crop.minY + grabY { return left ? 0 : right ? 2 : 1 }
+    if point.y >= crop.maxY - grabY { return left ? 6 : right ? 4 : 5 }
+    if left { return 7 }
+    if right { return 3 }
+    return nil
+  }
+
   private var canDragEditor: Bool { fixed && (space || controls.tool == .select) }
   private func canSelect(_ event: NSEvent) -> Bool {
     !space && !marks.isEmpty && controls.tool != .mask && !event.modifierFlags.contains(.option)
@@ -577,9 +634,7 @@ final class CanvasView: NSView {
       NSCursor.crosshair.set()
     } else if canDragEditor || (canSelect(e) && object(at: cursor) != nil) {
       NSCursor.openHand.set()
-    } else if !locked && !space,
-      let i = handles.firstIndex(where: { hypot($0.x - cursor.x, $0.y - cursor.y) < 7 })
-    {
+    } else if let i = cropHandle(at: cursor) {
       if i == 1 || i == 5 {
         NSCursor.resizeUpDown.set()
       } else if i == 3 || i == 7 {
@@ -650,9 +705,7 @@ final class CanvasView: NSView {
       return
     }
     guard !locked else { return }
-    if !space, !crop.isEmpty,
-      let i = handles.firstIndex(where: { hypot($0.x - anchor.x, $0.y - anchor.y) < 8 })
-    {
+    if let i = cropHandle(at: anchor) {
       drag = i
     } else if crop.contains(anchor) {
       drag = -1
@@ -661,8 +714,10 @@ final class CanvasView: NSView {
       crop = .zero
     }
     toolbar.isHidden = true
-    edits.resetCrop()
-    controls.redo = false
+    actions.isHidden = true
+    bars = nil
+    if drag == -1 { NSCursor.closedHand.set() }
+    if drag == -2 { flipBar = false }
     needsDisplay = true
   }
   func moved(_ r: CGRect, dx: CGFloat, dy: CGFloat) -> CGRect {
@@ -758,15 +813,23 @@ final class CanvasView: NSView {
       return
     }
     guard drag != -3 else { return }
+    if drag == -1 { NSCursor.openHand.set() }
     drag = -3
     if crop.width < 5 || crop.height < 5 {
-      crop = .zero
+      crop = old
+      if !crop.isEmpty { positionBar() }
       needsDisplay = true
       return
     }
     crop = crop.applying(.init(scaleX: scale, y: scale)).integral.applying(
       .init(scaleX: 1 / scale, y: 1 / scale)
     ).intersection(bounds)
+    if crop != old {
+      edits.resetCrop()
+      controls.redo = edits.canRedo
+      prepared = nil
+      if selectedWindow == nil { windowShot = nil }
+    }
     if let recordRegion {
       guard min(crop.width, crop.height) >= 32 else {
         crop = .zero
@@ -874,7 +937,9 @@ final class CanvasView: NSView {
       crop = moved(
         crop, dx: e.keyCode == 123 ? -d : e.keyCode == 124 ? d : 0,
         dy: e.keyCode == 125 ? d : e.keyCode == 126 ? -d : 0)
+      if selectedWindow == nil { windowShot = nil }
       edits.resetCrop()
+      prepared = nil
       refresh()
     } else {
       super.keyDown(with: e)

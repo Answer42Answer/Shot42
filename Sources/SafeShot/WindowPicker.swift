@@ -159,21 +159,24 @@ extension SafeShotApp {
 
   func enableWindowPicking(
     on canvas: CanvasView, panel: ShotPanel, screen: NSScreen,
-    windows: [CaptureWindow]
+    windows: [CaptureWindow], display: DisplayShot? = nil
   ) {
     canvas.windowTargets = candidates(windows, on: screen)
     canvas.broadcastHover = { [weak self] id in
       for p in self?.panels ?? [] { (p.contentView as? CanvasView)?.showTarget(id) }
     }
-    canvas.pickWindow = { [weak self, weak panel] id in
+    canvas.pickWindow = { [weak self, weak panel, weak canvas] id in
       guard let self, let panel, self.panels.contains(panel),
         let target = windows.first(where: { $0.windowID == id })
       else { return }
-      self.selectWindow(target, screen: screen)
+      self.selectWindow(target, screen: screen, display: display, background: canvas?.source)
     }
   }
 
-  func selectWindow(_ target: CaptureWindow, screen: NSScreen, recording: Bool = false) {
+  func selectWindow(
+    _ target: CaptureWindow, screen: NSScreen, recording: Bool = false,
+    display: DisplayShot? = nil, background: CGImage? = nil
+  ) {
     closeCapture(restoreFocus: false)
     if recording {
       movies.select(screen: screen, area: nil, window: target.source, action: .recordWindow)
@@ -182,7 +185,12 @@ extension SafeShotApp {
     busy = true
     Task { [self] in
       defer { busy = false }
-      do { try await takeWindow(target, on: screen) } catch { report(error) }
+      do {
+        try await takeWindow(target, on: screen, display: display, background: background)
+      } catch {
+        closeCapture()
+        report(error)
+      }
     }
   }
 
@@ -205,7 +213,8 @@ extension SafeShotApp {
           self.closeCapture()
           return
         }
-        self.selectWindow(target, screen: screen, recording: recording)
+        let display = recording ? nil : try? DisplayShot(screen, content: content)
+        self.selectWindow(target, screen: screen, recording: recording, display: display)
       }
       panel.contentView = view
       panel.escape = { [weak self] in self?.closeCapture() }

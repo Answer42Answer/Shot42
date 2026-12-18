@@ -386,9 +386,15 @@ struct Preferences: View {
       Divider()
       SettingSwitch("显示像素放大镜", isOn: $loupe)
       SettingSwitch("包含鼠标指针", isOn: $pointer)
-      SettingSwitch("截图后自动复制", isOn: $autoCopy)
-      Text(autoCopy ? "截图会在打码前进入剪贴板。处理敏感内容时，可关闭此选项，编辑后再复制。" : "截图会保留在悬浮大图中，完成打码后再复制。")
-        .font(.callout).foregroundStyle(.secondary)
+      SettingSwitch("确认截图时自动复制", isOn: $autoCopy)
+      Text(
+        autoCopy
+          ? (floatCapture
+            ? "调整选区时不复制。完成、保存或贴图时，复制最终画面。"
+            : "已跳过选区确认，截图将直接复制。")
+          : "仅在点「完成」或按 ⌘C 时复制。保存、贴图和拼接长图不会自动复制。"
+      )
+      .font(.callout).foregroundStyle(.secondary)
     }
     SettingsCard("开始截图", "camera") {
       ForEach(Action.shots) { a in
@@ -407,7 +413,7 @@ struct Preferences: View {
   }
   @ViewBuilder var annotationPage: some View {
     SettingsCard("默认工具", "pencil.tip") {
-      SettingSwitch("记住上次使用的标注工具", isOn: $lastTool)
+      SettingSwitch("打开大图编辑时记住上次工具", isOn: $lastTool)
       SettingRow("颜色") {
         Picker("颜色", selection: $ink) {
           ForEach(0..<7, id: \.self) { i in Text(["红", "橙", "绿", "蓝", "紫", "白", "黑"][i]).tag(i) }
@@ -449,16 +455,14 @@ struct Preferences: View {
     }
   }
   @ViewBuilder var previewPage: some View {
-    SettingsCard("截图后", "rectangle.on.rectangle") {
+    SettingsCard("确认截图", "rectangle.on.rectangle") {
       SettingSwitch(
-        "悬浮显示大图", isOn: Binding(get: { floatCapture || !autoCopy }, set: { floatCapture = $0 })
+        "保留选区以便调整", isOn: Binding(get: { floatCapture || !autoCopy }, set: { floatCapture = $0 })
       ).disabled(!autoCopy)
       Text(
-        !autoCopy
-          ? "已关闭自动复制，保留大图以便编辑或保存。"
-          : floatCapture
-            ? "大图会一直保留。标注前，点上方的「长图」可继续滚动截图。"
-            : "截图直接复制到剪贴板。" + (preview ? "点击快捷预览可编辑图片。" : "")
+        floatCapture || !autoCopy
+          ? "松开鼠标后，选区外保持暗色。拖动选区调整位置，拖动边角调整大小。点「完成」或按回车复制。"
+          : "松开鼠标后直接复制到剪贴板。" + (preview ? "点击快捷预览可编辑图片。" : "")
       ).font(.callout).foregroundStyle(.secondary)
     }
     SettingsCard("快捷预览", "rectangle.inset.bottomright.filled") {
