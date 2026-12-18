@@ -15,3 +15,8 @@ Installed CDHash         1329522c010e9faa6e372efabdd39877747eb9a3
 Temporary copy CDHash    39406a6b8a632fce089e05dc018c80171b77996f
 codesign --verify --strict -R against each other's designated requirement: both satisfied.
 These hashes identify the test builds only. The private key is managed by Keychain.
+
+0.2.2 build 7: codesign accepted the original 0.2.1 build 3 designated requirement
+for the installed app and the bundle extracted from the local archive. The installed
+app also passed the explicit Apple anchor + bundle identifier requirement. The user
+did not have to reauthorize between these builds. See Build-0.2.2.txt.

@@ -1,0 +1,106 @@
+2026-12-18 · Safe Shot 0.2.2 (7) · macOS 26.6.2 · arm64
+Signed application on two physical displays, with synthetic test windows.
+No general pasteboard content was read. Counter deltas are relative to the start of each run.
+Key codes: 21 = Control-Option-4, 23 = Control-Shift-5, 20 = Control-Shift-3, 22 = Control-Shift-6.
+Times include event generation and polling, not a rendering benchmark. AX status press -25204
+is a menu messaging timeout. The open menu was subsequently found and operated successfully.
+
+Release settings and capture:
+status press -25204
+menu count 1
+choices ["Safe Shot", "区域截图", "窗口截图", "全屏截图", "滚动长截图", "", "打开图片…", "设置…", "", "退出 Safe Shot"]
+command press 0
+settings [(61856, (183.0, -917.0, 760.0, 560.0))] active true
+Capture live-general 0
+["AXApplication", "AXWindow", "AXGroup", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXOutline", "AXRow", "AXCell", "AXStaticText"]
+select shortcuts 0
+CONFIRMED new area binding on screen
+Capture live-shortcuts 0
+close 0
+General pasteboard unchanged true
+Shortcut to panel ms 533
+trigger 21 [(61861, (-397.0, -1080.0, 1920.0, 1080.0)), (61860, (0.0, 0.0, 1728.0, 1117.0))] active true
+area selection [(61860, (0.0, 0.0, 1728.0, 1117.0))] active true
+changeCount delta 0
+mask and tab [(61860, (0.0, 0.0, 1728.0, 1117.0))] active true
+pinned [(61862, (526.0, 344.0, 676.0, 462.0))] active true
+Capture live-pin 0
+zoom [(61862, (526.0, 344.0, 676.0, 462.0))] active true
+pin opacity 0.8349999785423279
+right click [] active true
+changeCount delta 0
+escape [] active true
+Shortcut to panel ms 151
+trigger 23 [(61865, (-397.0, -1080.0, 1920.0, 1080.0)), (61864, (0.0, 0.0, 1728.0, 1117.0))] active true
+window editor [(61866, (339.0, 154.0, 1050.0, 842.0))] active true
+shot title Safe Shot   ·   1352 × 924 px
+Capture live-window 0
+changeCount delta 0
+escape [] active true
+Shortcut to panel ms 182
+trigger 20 [(61867, (0.0, 0.0, 1728.0, 1117.0))] active true
+changeCount delta 0
+escape [] active true
+Shortcut to panel ms 323
+trigger 22 [(61869, (-397.0, -1080.0, 1920.0, 1080.0)), (61868, (0.0, 0.0, 1728.0, 1117.0))] active true
+scroll region [(61870, (284.0, 772.0, 476.0, 86.0)), (61871, (84.0, 95.0, 877.0, 675.0))] active true
+Capture live-progress 0
+scroll editor [(61872, (339.0, 154.0, 1050.0, 842.0))] active true
+shot title Safe Shot   ·   1746 × 2042 px
+Capture live-scroll 0
+changeCount delta 0
+escape [] active true
+Shortcut to panel ms 310
+trigger 21 [(61874, (-397.0, -1080.0, 1920.0, 1080.0)), (61873, (0.0, 0.0, 1728.0, 1117.0))] active true
+area selection [(61873, (0.0, 0.0, 1728.0, 1117.0))] active true
+changeCount delta 0
+mask and tab [(61873, (0.0, 0.0, 1728.0, 1117.0))] active true
+pinned [(61875, (526.0, 344.0, 676.0, 462.0))] active true
+Capture live-pin 0
+zoom [(61875, (526.0, 344.0, 676.0, 462.0))] active true
+pin opacity 0.8349999785423279
+right click [] active true
+changeCount delta 0
+escape [] active true
+external display [(61876, (-397.0, -1080.0, 1920.0, 1080.0))] active true
+changeCount delta 0
+external escape [] active true
+General pasteboard unchanged true
+
+Separate pin check with explicit wheel modifiers and a longer wait before measurement:
+Shortcut to panel ms 417
+trigger 21 [(61881, (-397.0, -1080.0, 1920.0, 1080.0)), (61880, (0.0, 0.0, 1728.0, 1117.0))] active true
+area selection [(61880, (0.0, 0.0, 1728.0, 1117.0))] active true
+changeCount delta 0
+mask and tab [(61880, (0.0, 0.0, 1728.0, 1117.0))] active true
+pinned [(61882, (526.0, 344.0, 676.0, 462.0))] active true
+Capture live-pin 0
+wheel inherited option false
+zoom [(61882, (489.0, 315.0, 755.0, 516.0))] active true
+pin opacity 0.8349999785423279
+right click [] active true
+changeCount delta 0
+escape [] active true
+Shortcut to panel ms 305
+trigger 21 [(61884, (-397.0, -1080.0, 1920.0, 1080.0)), (61883, (0.0, 0.0, 1728.0, 1117.0))] active true
+area selection [(61883, (0.0, 0.0, 1728.0, 1117.0))] active true
+changeCount delta 0
+mask and tab [(61883, (0.0, 0.0, 1728.0, 1117.0))] active true
+pinned [(61885, (526.0, 344.0, 676.0, 462.0))] active true
+Capture live-pin 0
+wheel inherited option false
+zoom [(61885, (489.0, 314.0, 755.0, 516.0))] active true
+pin opacity 0.8349999785423279
+right click [] active true
+changeCount delta 0
+escape [] active true
+General pasteboard unchanged true
+
+After all test windows were closed:
+The running process matched the dist/Safe Shot.app executable.
+Persistent area shortcut: CO4
+Independent exclusive registration returned -9878 for CO4, CS5, CS3 and CS6 while the app was running.
+Before relaunching Safe Shot the same registration checks succeeded with noErr.
+CPU 0.0% at sampling, RSS 420416 KiB.
+vmmap -summary reported physical footprint 140.2M, peak 334.5M.
+This is a short functional run, not a soak test.

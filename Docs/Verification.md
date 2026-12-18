@@ -1,12 +1,29 @@
-# Safe Shot 0.2.0 · 本机验收记录
+# Safe Shot 0.2.2 · 本机验收记录
 
-2026-12-18，MacBook Pro，Apple M1 Max，32 GB，macOS 26.6.2，Xcode 27.2，Swift 6.4.2，arm64。最低部署目标 macOS 14。本地开发签名，未公证。原始压缩包未改动，Git 起点为 `aa9df4f`。
+2026-12-18，MacBook Pro，Apple M1 Max，32 GB，macOS 26.6.2，Xcode 27.2，Swift 6.4.2，arm64。最低部署目标 macOS 14。Apple Development 本地开发签名，未公证。原始压缩包未改动，Git 起点为 `aa9df4f`。
+
+## 0.2.2 正式构建实测
+
+本次验收使用 build 7。[构建及归档校验](Verification/Build-0.2.2.txt) 中 18 项 XCTest 全部通过，包含双屏集成测试。用与发布包相同的本机 SDK 链接方式再跑 [17 项非采集测试](Verification/NativeSDK-0.2.2.txt)，全部通过。C 回归覆盖 10,000 组遮挡和 97 种滚动距离。另附[正式包实测日志](Verification/Live-0.2.2.txt)及[调试版界面与网页回归](Verification/Interface-0.2.2.txt)。
+
+- 系统设置曾显示已授权，但系统日志显示签名要求不匹配。经同意，切换到固定开发签名，仅重置过一次 Safe Shot 的屏幕录制授权。用户重新授权后，后续构建均保留访问权限，见[正式包通用页](Screenshots/release-general.png)。[签名复查记录](Verification/Signing.txt) 和 [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)。
+- 快捷键在本机使用 ⌃⌥4（区域）、⌃⇧5（窗口）、⌃⇧3（全屏）、⌃⇧6（长图）。[快捷键页](Screenshots/live-shortcuts.png) 可更改。旧组合 ⌃⇧4 在本机可唤起 Safe Shot，但曾多次出现首次拖动未生效，同时通用剪贴板变更计数增加。未读取其中内容，来源无法确定。退出 Safe Shot 后，系统允许独占注册这四组组合键，无法确定是否有程序同时响应。应用现使用 Carbon 独占注册，并拦截常见系统保留组合键。独占注册不能保证检测所有监听工具。
+- 通过菜单栏进入区域模式及更换本机快捷键后的整轮测试中，通用剪贴板计数均未变化。复制链路使用独立的命名剪贴板验证。没有把测试图片粘贴到其他应用。
+- 实测在两个显示器上放置虚构航班看板，向运行中的签名包发送快捷键与鼠标事件，使用系统窗口信息核对可见窗口、尺寸和退出结果。不保存用户桌面。长图通过更新测试窗口中的内容模拟向下滚动，实际采集由 Safe Shot 发起。WebKit 另做滚动匹配测试。
+
+| 项目 | 实测结果 |
+| --- | --- |
+| 区域与贴图 | 676 × 462 pt 区域，M 遮住首行航班与目的地，Tab 移动工具栏，点击悬浮贴图。检查[贴图](Screenshots/live-pin.png)、缩放及右键退出。 |
+| 窗口 | 原版选窗高亮区完全透明，单击会点击下层窗口。已增加微弱着色，只作用于选窗界面。单击截得 [1352 × 924 px](Screenshots/live-window.png)，编辑器在原屏居中。 |
+| 全屏 | 鼠标放在内屏和外屏各测试一次，单屏面板与鼠标所在显示器一致，Esc 后面板关闭。 |
+| 长图 | 选择 873 × 671 pt，按顺序滚动 160 pt、190 pt。[进度条](Screenshots/live-progress.png) 显示 3 段。[编辑器](Screenshots/live-scroll.png) 显示 1746 × 2042 px，高度等于 1342 + 320 + 380。 |
+| 重新编辑 | 调试版按 ⌘C，校验隔离剪贴板的 PNG。清空隔离剪贴板后通过预览再次复制，再次核对。通过预览动作[重新编辑](Screenshots/flattened.png)，确认标注和撤销历史为空，撤销和重做后导出 PNG 字节完全相同。 |
 
 ## 测试结论
 
 | 范围 | 结果与边界 |
 | --- | --- |
-| 原始回归 | [构建和测试原始记录](Verification/Release.txt) 中的 C 测试覆盖 10,000 组遮挡、97 个偏移、固定栏、边界及不匹配输入，12 项 XCTest 通过。以最终链接方式再跑 [11 项非采集测试](Verification/NativeSDK.txt)，全部通过。 |
+| 0.2.0 基线 | [构建和测试原始记录](Verification/Release.txt) 中的 C 测试覆盖 10,000 组遮挡、97 个偏移、固定栏、边界及不匹配输入，12 项 XCTest 通过。以本机 SDK 再跑 [11 项非采集测试](Verification/NativeSDK.txt)，全部通过。 |
 | PNG 独立性 | 五种样式、四种配色与 1、1.25、1.5、2 倍坐标测试。替换矩形内像素，保持参数和种子不变，比较 PNG 字节并逐像素检查解码后的 Alpha。另测透明输入、重叠遮挡和后加高亮。 |
 | 元数据和边缘 | 注入虚构 PNG 描述与 EXIF 注释，检查导出不含标记、非必要区块或尾随数据。检查裁剪、向外取整、非法范围、极端步长和内存上限。 |
 | 输出通道 | 独立 NSPasteboard 的 PNG 和落盘文件与安全输出逐字节相等。系统派生的 TIFF 解码后逐像素一致。拖拽提供器只声明 PNG，实际读取其数据验证相等。贴图使用同一已处理位图，有实窗截图。没有向第三方聊天应用发送文件。 |
@@ -23,19 +40,23 @@
 3. 小图原来位于编辑器左上角，已改为居中。文字工具重复请求焦点可能导致输入框消失，已改用既有的字段编辑器。
 4. 双屏测试曾观察到整屏与局部像素偏移 200 px。整屏也显式指定本地 sourceRect，复测通过。
 5. Xcode 27.2 的默认 SwiftPM 路径将二进制链接 SDK 记为 14.0，系统控件呈现旧版外观。增加链接 SDK 检查，必要时调用另一条 SwiftPM 构建路径。后者在当前工具链中已弃用，升级 Xcode 后要复查。
+6. 双屏快照改为同时发起，全部返回后再显示选区。快捷键无需等待菜单收起。之前在内屏截取的长图可能送到外屏，现在按发起时的显示器定位。
+7. 快速拖动结束时用抬起点补齐末段，避免打码漏掉尾部。选区在框选期间可用空格平移。按 Tab 移动工具栏时，[尺寸和遮挡计数自动避让](Screenshots/moved-bar.png)。
+8. 贴图以指针为中心缩放，保留浮点比例，减小滚动跳变。新增负坐标外屏锚点与保留快捷键测试。
 
 ## 已知限制和后续验证
 
 - 长图按用户手动向下滚动拼接，高度上限 32,000 px，总量上限 3,600 万像素。重复内容、动态布局和极端滚速仍可能导致拒绝或误匹配。对外分享前需人工复核。
 - 单次选区限单屏，未用 1× 外接屏进行混合实机测试。尚未覆盖 macOS 14 和 15 真机、降低透明度和减少动态效果的系统开关、持续高刷性能或长时间内存稳定性。
-- 预览拖出的是 PNG 数据。微信、钉钉、飞书等接收方是否接受该类型尚未逐个验证。登录项未实际打开，未经重启验收。
+- 预览拖出的是 PNG 数据。微信、钉钉、飞书等接收方是否接受该类型尚未逐个验证。尚未用其他应用实际接收通用剪贴板内容。登录项未实际打开，未经重启验收。
 - 先完善长图边界、签名公证和跨版本测试，再评估离线 OCR、仅存已处理结果的历史库和其他扩展。
 
 ## 性能和检查工具
 
 - 最终签名包链接 SDK 27.2，最低系统 14.0。检查使用 `xcrun vtool -show-build` 和 `codesign --verify --strict`，结果附在构建记录末尾。
 - AddressSanitizer 和 UndefinedBehaviorSanitizer 下执行 C 回归通过。单独在 M1 Max 上以 -O3 跑 1920 × 1080 的合成数据，五种遮挡各 12 次，单次平均值为 6.09 至 7.18 ms。12 对随机图像的匹配均值 2.90 ms。[原始数字](Verification/Timing.txt) 只计 C 计算，未计屏幕采样、GPU 显示、PNG 编码或界面延迟。
-- Release 进程在设置窗口打开时的一次快照为 105,232 KiB RSS 和 0.0% CPU。此为瞬时读数，不能用来推断长时间功耗或内存峰值。
+- [正式包实测](Verification/Live-0.2.2.txt) 后关闭所有测试窗口，CPU 采样 0.0%，vmmap 报告物理内存占用 140.2M，峰值 334.5M。一次滚轮测试未观察到缩放，明确指定合成滚轮事件的修饰键并延长观测时间后，两次均从 676 × 462 pt 放大到 755 × 516 pt，⌥ 滚轮后窗口不透明度均约为 83.5%。
+- 0.2.0 版 Release 进程在设置窗口打开时的一次快照为 105,232 KiB RSS 和 0.0% CPU。此为瞬时读数，不能用来推断长时间功耗或内存峰值。
 
 ```sh
 clang -std=c11 -O3 -I Sources/Pixels/include Sources/Pixels/Pixels.c Tests/Portable/timing.c -o .build/Timing
@@ -43,7 +64,3 @@ clang -std=c11 -O3 -I Sources/Pixels/include Sources/Pixels/Pixels.c Tests/Porta
 clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I Sources/Pixels/include Sources/Pixels/Pixels.c Tests/Portable/check.c -o .build/checkedPixels
 .build/checkedPixels
 ```
-
-## Release 实测进度
-
-已通过菜单栏图标检查四个截图入口、打开图片、设置和退出，未出现注册冲突提示。已发起系统权限请求并打开录屏设置页。最近一次检查时，[正式包的通用页](Screenshots/release-general.png) 仍提示需要权限。测试宿主的既有权限与 Safe Shot 的应用权限分开。待用户确认后，用虚构窗口复核四个全局快捷键、悬停窗口选择、滚动采集与编辑器衔接，不把测试宿主的结果当作此项已完成。
