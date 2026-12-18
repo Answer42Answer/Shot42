@@ -81,6 +81,10 @@ final class WindowPicker: NSView {
     c.fillPath(using: .evenOdd)
     guard let target else { return }
     let r = target.rect
+    // A fully transparent pixel of a borderless panel passes the click
+    // through to the underlying app. This tint is never part of the capture.
+    c.setFillColor(brandNS.withAlphaComponent(0.035).cgColor)
+    c.fill(r)
     c.setStrokeColor(brandNS.cgColor)
     c.setLineWidth(3)
     c.stroke(r.insetBy(dx: 1.5, dy: 1.5))
@@ -136,10 +140,11 @@ extension SafeShotApp {
         guard let self else { return }
         self.closeCapture()
         guard let id, let target = windows.first(where: { $0.windowID == id }) else { return }
+        let selectedScreen = screen
         self.busy = true
         Task { [self] in
           defer { self.busy = false }
-          do { try await self.takeWindow(target) } catch { self.report(error) }
+          do { try await self.takeWindow(target, on: selectedScreen) } catch { self.report(error) }
         }
       }
       panel.contentView = view

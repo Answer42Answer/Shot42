@@ -47,7 +47,7 @@ import SwiftUI
 final class ShotPanel: NSPanel {
   func reveal() {
     let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    alphaValue = animated ? 0 : 1
+    alphaValue = animated ? 0.12 : 1
     orderFrontRegardless()
     if animated {
       NSAnimationContext.runAnimationGroup { ctx in

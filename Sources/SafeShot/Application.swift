@@ -63,7 +63,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
     NSApp.mainMenu = main
-    keys.invoke = { [weak self] a in self?.begin(a) }
+    keys.invoke = { [weak self] a in self?.begin(a, fromShortcut: true) }
     #if DEBUG
       if CommandLine.arguments.contains("--ui-review") {
         Task { [self] in await review() }
@@ -216,7 +216,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       alert.runModal()
     }
   }
-  func begin(_ a: Action) {
+  func begin(_ a: Action, fromShortcut: Bool = false) {
     guard !busy, panels.isEmpty, scrolling == nil else { return }
     if let editor = editor {
       NSApp.activate(ignoringOtherApps: true)
@@ -231,7 +231,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     Task { [self] in
       defer { busy = false }
       do {
-        try await Task.sleep(nanoseconds: 85_000_000)
+        // Only menu actions have a system menu to wait for.
+        if !fromShortcut { try await Task.sleep(nanoseconds: 85_000_000) }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
           throw ShotError.permission
         }
@@ -241,11 +242,18 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           try chooseWindow(content)
           return
         }
+        let displays = try (a == .display ? [active] : NSScreen.screens).map {
+          try DisplayShot($0, content: content)
+        }
+        // Start every snapshot before waiting for the first one. Keep all
+        // overlays hidden until the last screen has finished capturing.
+        let jobs = displays.map { display in
+          Task { @MainActor in try await display.take() }
+        }
+        defer { for job in jobs { job.cancel() } }
         var shots: [(DisplayShot, CGImage)] = []
-        for screen in (a == .display ? [active] : NSScreen.screens) {
-          let display = try DisplayShot(screen, content: content)
-          let img = try await display.take()
-          shots.append((display, img))
+        for (display, job) in zip(displays, jobs) {
+          shots.append((display, try await job.value))
         }
         NSApp.activate(ignoringOtherApps: true)
         for (d, img) in shots {
@@ -279,7 +287,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
   }
-  func takeWindow(_ window: SCWindow) async throws {
+  func takeWindow(_ window: SCWindow, on screen: NSScreen) async throws {
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let config = SCStreamConfiguration()
     let density = CGFloat(filter.pointPixelScale)
@@ -289,7 +297,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     config.showsCursor = UserDefaults.standard.bool(forKey: "pointer")
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
-    edit(image)
+    edit(image, on: screen)
   }
   func closeCapture() {
     for p in panels { p.orderOut(nil) }
@@ -317,7 +325,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         self.scrolling = session
         session.onEnd = { [weak self] image in
           self?.scrolling = nil
-          if let image = image { self?.edit(image) }
+          if let image = image { self?.edit(image, on: d.screen) }
         }
         session.start()
         return
@@ -343,14 +351,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       } catch { self.report(error) }
     }
   }
-  func edit(_ image: CGImage) {
+  func edit(_ image: CGImage, on target: NSScreen? = nil) {
     guard panels.isEmpty, scrolling == nil, editor == nil else { return }
     guard image.height > 0, image.width <= Raster.limit / image.height else {
       report(ShotError.large)
       return
     }
     clearQuick()
-    let screen = currentScreen.visibleFrame
+    let display =
+      target.flatMap { screen in NSScreen.screens.first { $0 == screen } } ?? currentScreen
+    let screen = display.visibleFrame
     let size = CGSize(width: min(1050, screen.width - 48), height: min(810, screen.height - 48))
     let box = CGRect(origin: .zero, size: size)
     let w = NSWindow(
@@ -371,7 +381,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     scroller.maxMagnification = 16
     scroller.backgroundColor = .underPageBackgroundColor
     let canvas = CanvasView(
-      image, scale: currentScreen.backingScaleFactor,
+      image, scale: display.backingScaleFactor,
       fixed: true)
     scroller.documentView = canvas
     container.addSubview(scroller)
@@ -381,7 +391,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     w.contentMinSize = CGSize(width: 670, height: 380)
     editor = w
     NSApp.activate(ignoringOtherApps: true)
-    w.center()
+    w.setFrameOrigin(
+      CGPoint(
+        x: (screen.midX - w.frame.width / 2).rounded(),
+        y: (screen.midY - w.frame.height / 2).rounded()))
     w.makeKeyAndOrderFront(nil)
     w.makeFirstResponder(canvas)
     scroller.magnification = min(1, (scroller.contentSize.width - 48) / canvas.bounds.width)
