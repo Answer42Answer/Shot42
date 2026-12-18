@@ -36,24 +36,12 @@ enum ShotTheme: String, CaseIterable, Identifiable {
   }
 }
 
-enum ShotMaterial: String, CaseIterable, Identifiable {
+enum ShotMaterial {
   case glass, frost, solid
-  static let key = "controlMaterial"
-  var id: String { rawValue }
-  var title: String {
-    switch self {
-    case .glass: "液态玻璃"
-    case .frost: "磨砂玻璃"
-    case .solid: "不透明"
-    }
-  }
-  static var supportsGlass: Bool {
-    if #available(macOS 26, *) { return true }
-    return false
-  }
-  func resolved(reduce: Bool, supported: Bool = supportsGlass) -> Self {
+  static func resolve(reduce: Bool) -> Self {
     if reduce { return .solid }
-    return self == .glass && !supported ? .frost : self
+    if #available(macOS 26, *) { return .glass }
+    return .frost
   }
 }
 
@@ -71,14 +59,13 @@ let stageNS = NSColor(name: "Studio") { appearance in
 }
 
 private struct ControlSurface: ViewModifier {
-  @AppStorage(ShotMaterial.key) private var choice = ShotMaterial.glass
   @Environment(\.accessibilityReduceTransparency) private var reduce
   @Environment(\.colorSchemeContrast) private var contrast
   let radius: CGFloat
   let solid: Bool
   @ViewBuilder func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    let mode = choice.resolved(reduce: solid || reduce)
+    let mode = ShotMaterial.resolve(reduce: solid || reduce)
     let line = contrast == .increased ? 0.45 : 0.14
     if #available(macOS 26, *), mode == .glass {
       content.glassEffect(.regular, in: shape)
@@ -96,11 +83,10 @@ private struct ControlSurface: ViewModifier {
 // Edge-to-edge window chrome is the base layer. In Liquid Glass mode keep
 // this neutral so toolbar groups above it never have to sample other glass.
 private struct PanelSurface: ViewModifier {
-  @AppStorage(ShotMaterial.key) private var choice = ShotMaterial.glass
   @Environment(\.accessibilityReduceTransparency) private var reduce
   func body(content: Content) -> some View {
     content.background {
-      if choice.resolved(reduce: reduce) == .frost {
+      if ShotMaterial.resolve(reduce: reduce) == .frost {
         Rectangle().fill(.regularMaterial)
       } else {
         Color(nsColor: .windowBackgroundColor)
@@ -110,11 +96,10 @@ private struct PanelSurface: ViewModifier {
 }
 
 private struct ActionSurface: ViewModifier {
-  @AppStorage(ShotMaterial.key) private var choice = ShotMaterial.glass
   @Environment(\.accessibilityReduceTransparency) private var reduce
   let tint: Color
   @ViewBuilder func body(content: Content) -> some View {
-    if #available(macOS 26, *), choice.resolved(reduce: reduce) == .glass {
+    if #available(macOS 26, *), ShotMaterial.resolve(reduce: reduce) == .glass {
       content.buttonStyle(.glassProminent).tint(tint)
     } else {
       content.buttonStyle(.borderedProminent).tint(tint)

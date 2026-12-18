@@ -1,6 +1,25 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct CaptureDelivery {
+  let autoCopy: Bool
+  let preview: Bool
+  let corner: Int
+
+  init(_ defaults: UserDefaults = .standard) {
+    autoCopy = defaults.object(forKey: "autoCopy") as? Bool ?? true
+    // A capture always has an accessible destination, even with copying disabled.
+    preview = !autoCopy || (defaults.object(forKey: "preview") as? Bool ?? true)
+    let value = defaults.object(forKey: "corner") as? Int ?? 3
+    corner = (0...3).contains(value) ? value : 3
+  }
+
+  @MainActor func deliver(_ safe: SafeImage, to board: NSPasteboard) throws -> String {
+    if autoCopy { try safe.copy(to: board) }
+    return autoCopy ? "已复制" : "已截图"
+  }
+}
+
 struct SafeImage {
   let image: CGImage
   let png: Data
@@ -76,11 +95,36 @@ struct QuickView: View {
 }
 final class PinnedImage: NSImageView {
   var close: (() -> Void)?
+  private lazy var unpin: NSButton = {
+    let button = NSButton(
+      image: NSImage(systemSymbolName: "pin.slash.fill", accessibilityDescription: "取消贴图")!,
+      target: self, action: #selector(dismissPin))
+    button.toolTip = "取消贴图"
+    button.setAccessibilityLabel("取消贴图")
+    button.isBordered = false
+    button.imageScaling = .scaleProportionallyDown
+    button.contentTintColor = .white
+    button.wantsLayer = true
+    button.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+    addSubview(button)
+    return button
+  }()
+  @objc private func dismissPin() { close?() }
+  override func layout() {
+    super.layout()
+    let side = min(26, bounds.width, bounds.height)
+    let inset = min(6, (min(bounds.width, bounds.height) - side) / 2)
+    unpin.frame = CGRect(
+      x: bounds.maxX - inset - side, y: isFlipped ? inset : bounds.maxY - inset - side, width: side,
+      height: side)
+    unpin.layer?.cornerRadius = side / 2
+  }
   override var mouseDownCanMoveWindow: Bool { true }
   override func mouseDown(with event: NSEvent) {
-    if event.clickCount == 2 { close?() } else { window?.performDrag(with: event) }
+    guard !event.modifierFlags.contains(.control) else { return }
+    window?.performDrag(with: event)
   }
-  override func rightMouseDown(with event: NSEvent) { close?() }
+  override func rightMouseDown(with event: NSEvent) {}
   // Keep a continuous scale instead of repeatedly multiplying a frame
   // rounded by the window server. Small trackpad movements then accumulate.
   private var scale: CGFloat = 1
@@ -106,8 +150,8 @@ final class PinnedImage: NSImageView {
       let maxScale = max(1, 5000 / max(base.width, base.height))
       scale = min(maxScale, max(minScale, scale * exp(min(0.055, max(-0.055, delta)))))
       let size = CGSize(
-        width: max(1, (base.width * scale).rounded()),
-        height: max(1, (base.height * scale).rounded()))
+        width: max(28, (base.width * scale).rounded()),
+        height: max(28, (base.height * scale).rounded()))
       guard window.frame.size != size else { return }
       let point = window.convertPoint(toScreen: event.locationInWindow)
       window.setFrame(Self.zoomFrame(window.frame, size: size, anchor: point), display: true)

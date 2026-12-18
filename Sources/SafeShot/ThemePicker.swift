@@ -2,15 +2,6 @@ import SwiftUI
 
 struct ThemePicker: View {
   @AppStorage(ShotTheme.key) private var theme = ShotTheme.system
-  @AppStorage(ShotMaterial.key) private var material = ShotMaterial.glass
-  @Environment(\.accessibilityReduceTransparency) private var reduce
-  private var modes: [ShotMaterial] {
-    ShotMaterial.supportsGlass ? [.glass, .frost, .solid] : [.frost, .solid]
-  }
-  private var materialSelection: Binding<ShotMaterial> {
-    Binding(get: { material.resolved(reduce: false) }, set: { material = $0 })
-  }
-
   var body: some View {
     SettingsCard("外观", "circle.lefthalf.filled") {
       HStack(spacing: 16) {
@@ -18,19 +9,6 @@ struct ThemePicker: View {
           ThemeOption(theme: item, selected: item == theme) { item.select() }
         }
       }.padding(.horizontal, 4).padding(.vertical, 6)
-      VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          Text("界面材质")
-          Spacer()
-          Picker("界面材质", selection: materialSelection) {
-            ForEach(modes) { mode in Text(mode.title).tag(mode) }
-          }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(reduce)
-        }
-        if reduce {
-          Label("系统已启用「降低透明度」，界面使用不透明背景。", systemImage: "accessibility")
-            .font(.callout).foregroundStyle(.secondary)
-        }
-      }
     }
   }
 }

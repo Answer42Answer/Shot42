@@ -2,32 +2,20 @@
 
 在菜单栏选择「外观」，或进入「设置 → 通用」。默认跟随系统。浅色和深色只作用于 Safe Shot，不切换 macOS 的系统外观。选项保存在本机，打开新窗口和重新启动时沿用。
 
-| [浅色](Screenshots/Appearance/theme-light.png) | [深色](Screenshots/Appearance/theme-dark.png) |
-| --- | --- |
-| ![浅色](Screenshots/Appearance/theme-light.png) | ![深色](Screenshots/Appearance/theme-dark.png) |
+## 跟随系统的材质
 
-## 使用玻璃材质
+在 macOS 26 或更新的系统上，设置分组、截图工具栏、浮动预览和录屏控件使用原生 Liquid Glass。macOS 14、15 自动采用系统磨砂材质。系统启用「降低透明度」时优先满足辅助功能要求。旧版本保存的材质选项不再生效。设计参考 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 和 [自定义玻璃控件](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)。
 
-根据 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 和 [自定义玻璃控件](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views) 的建议，交互控件与内容分层。打开[跟随系统](Screenshots/Appearance/theme-system.png)可以预览当前环境下的效果。
+## 截图与录屏
 
-| 界面材质 | 呈现方式 |
-| --- | --- |
-| [液态玻璃](Screenshots/Appearance/editor-dark.png) | macOS 26 起，设置分组、截图工具栏和属性栏、录屏选项与剪辑播放控件使用 SwiftUI 原生 Liquid Glass。系统提供高光和阴影，窗口保留中性背景。 |
-| [磨砂玻璃](Screenshots/Appearance/editor-frost.png) | 使用原生常规材质，适合希望减少反光效果的用户。macOS 14 和 15 默认使用此项。 |
-| [不透明](Screenshots/Appearance/editor-solid.png) | 自定义浮栏与面板使用实色。系统启用「降低透明度」后优先采用此效果，并保留原来的材质选择。 |
-
-系统标题栏、菜单、侧栏和文件选择器继续采用 macOS 自身的样式。减少动态效果时，应用会跳过工具转换、弹簧和浮窗过渡。标注色使用固定的 sRGB 色值，界面主题不会更改打码纹理的深浅偏好。
-
-## 从截图到剪辑
-
-- **截图**　[悬停高亮](Screenshots/Appearance/hover-window.png)后单击截取窗口，拖动自由框选。[框选打码](Screenshots/Appearance/selection-mask.png)时，工具栏按绘制、输出和属性分组。复制保留文字，打码样式显示独立生成的纹理样本。可比较[浅色编辑器](Screenshots/Appearance/editor-light.png)、[深色编辑器](Screenshots/Appearance/editor-dark.png)和[快捷预览](Screenshots/Appearance/preview.png)。
-- **设置**　通用页切换主题、界面材质和 Dock 图标。关掉 Dock 图标后仍可从菜单栏进入。右上角工具栏提供截图、录屏、打开图片。可在[安全打码](Screenshots/Appearance/privacy.png)预览「跟随周围」配色。[快捷键](Screenshots/Appearance/shortcuts.png)的按键标签按深浅背景调整字色。选中项有边框和勾选标记。
-- **录屏**　[范围和遮挡预览](Screenshots/Appearance/film-masked.png)与声音、指针、帧率和倒计时分列。底部显示所选声音和开录延迟。浮条明确区分[倒计时](Screenshots/Appearance/film-countdown.png)、[录制中](Screenshots/Appearance/film-live.png)和[暂停](Screenshots/Appearance/film-paused.png)。
-- **剪辑**　顶部集中选择预览、固定和追踪，播放按钮居中。[拖动时间轴选段](Screenshots/Appearance/film-range.png)，[删除中段后补打码](Screenshots/Appearance/film-play.png)。橙线标记剪切位置。缩略图与画面都使用当前的遮挡结果。
-
-![深色录屏剪辑，使用虚构登机牌](Screenshots/Appearance/studio-dark.png)
+- 在「通用」可切换主题、Dock 图标和悬停高亮。标题栏右上角用于截图、录屏和打开图片。
+- 截图默认复制，右下角显示预览。需要先打码时，关闭「截图后自动复制」。点击缩略图或铅笔进入无边框编辑。
+- 工具栏位于图片下方。拖动普通标注即可移动，拖动控制点改变大小或方向。贴图右上角的按钮用于取消固定。
+- 开录前用浮动工具栏切换范围、声音、指针、倒计时、帧率和打码方式。只有选打码时才展示用于框选的静止画面。停止后进入轻剪辑。
 
 ## 0.4.1 本机检查
+
+本页所链接的截图是历次验收记录。构建 14 通过 41 项后台测试和 10,000 组遮挡回归。包含两种工具栏布局、独立剪贴板写入、拖动标注、取消贴图和合成追踪录像解码。此次跳过实屏采集测试，未运行桌面界面自动化。
 
 构建 13 在双屏下检查了设置窗口跟随指针、关闭和恢复 Dock 图标，以及菜单栏入口保留。
 

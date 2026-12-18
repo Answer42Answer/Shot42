@@ -45,7 +45,7 @@ import UniformTypeIdentifiers
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
   var notice: String {
     if !warning.isEmpty { return warning }
-    if edits.tracks.contains(where: { $0.lostAt != nil }) { return "目标已丢失，后续画面已全部遮挡。请检查声音和接缝。" }
+    if edits.tracks.contains(where: { $0.lostAt != nil }) { return "追踪中断，仅保留中断前的片段。可撤销后重新框选。" }
     return take.warnings.joined(separator: " ")
   }
   static func create(_ take: FilmTake) async throws -> StudioModel {
@@ -192,7 +192,11 @@ import UniformTypeIdentifiers
           ) { [weak self] p in
             Task { @MainActor in self?.progress = p }
           }
-          next.edits.tracks.append(path)
+          try next.edits.addTrack(path)
+          if next.edits.duration < proposed.edits.duration {
+            next.lower = 0
+            next.upper = next.edits.duration
+          }
         }
         let newMix = try await FilmMix.make(take, next.edits)
         try Task.checkCancellation()
@@ -542,7 +546,7 @@ struct StudioView: View {
   var hint: String {
     switch model.tool {
     case .fixed: return "拖动框选敏感信息。固定打码会覆盖整条时间线。"
-    case .follow: return "已定位到首帧。拖动框选有明显特征的目标，追踪丢失后会遮住全屏。"
+    case .follow: return "已定位到首帧。拖动框选有明显特征的目标，追踪中断时只保留此前的片段，可撤销。"
     case .watch:
       return model.edits.tracks.isEmpty
         ? "拖动两端选择片段，点击时间轴定位。关闭后清理临时录屏。" : "请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。"

@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Output { case copy, save, pin, cancel, scroll }
+enum Output { case capture, copy, save, pin, cancel, scroll }
 
 final class Controls: ObservableObject {
   @Published var tool: Tool = .select
@@ -69,7 +69,7 @@ struct KeyButton: View {
     Button(action: call) {
       HStack(spacing: 5) {
         Image(systemName: icon).font(.system(size: 14, weight: selected ? .semibold : .medium))
-        if showTitle { Text("复制").font(.callout.weight(.semibold)) }
+        if showTitle { Text(title.hasPrefix("完成") ? "完成" : "复制").font(.callout.weight(.semibold)) }
       }
       .frame(width: showTitle ? 68 : 31, height: 31)
       .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
@@ -108,6 +108,21 @@ private struct TextureSwatch: View {
   }
 }
 
+struct PanelGrip: NSViewRepresentable {
+  final class Handle: NSImageView {
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+  }
+  func makeNSView(context: Context) -> Handle {
+    let handle = Handle()
+    handle.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "移动工具栏")
+    handle.contentTintColor = .secondaryLabelColor
+    handle.toolTip = "拖动移动"
+    return handle
+  }
+  func updateNSView(_ nsView: Handle, context: Context) {}
+}
+
 struct Toolbar: View {
   @ObservedObject var c: Controls
   @AppStorage("mode") var mode = 0
@@ -121,10 +136,12 @@ struct Toolbar: View {
   var rule: some View { Divider().frame(height: 18).padding(.horizontal, 3) }
   var tools: some View {
     HStack(spacing: 2) {
+      if c.editor && !c.compact { PanelGrip().frame(width: 22, height: 30) }
       ForEach(Tool.allCases, id: \.self) { t in
         if t == .mask { rule }
-        KeyButton(icon: t.symbol, title: t.title + "  " + t.key.uppercased(), selected: c.tool == t)
-        {
+        KeyButton(
+          icon: t.symbol, title: t.title + "  " + t.key.uppercased(), selected: c.active == t
+        ) {
           c.select?(t)
         }
       }
@@ -154,7 +171,10 @@ struct Toolbar: View {
       KeyButton(icon: "pin", title: "悬浮贴图") { c.action?(.pin) }
       KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
       KeyButton(icon: "xmark", title: "取消  Esc") { c.action?(.cancel) }
-      KeyButton(icon: "doc.on.doc", title: "复制  ↩", primary: true, showTitle: !c.compact) {
+      KeyButton(
+        icon: "doc.on.doc", title: c.editor ? "完成并复制  ↩" : "复制  ↩", primary: true,
+        showTitle: !c.compact
+      ) {
         c.action?(.copy)
       }
     }
@@ -273,7 +293,8 @@ struct Toolbar: View {
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }
-    }.animation(animation, value: c.active).animation(animation, value: mode)
+    }.frame(maxHeight: c.editor ? .infinity : nil, alignment: .top).padding(.top, c.editor ? 10 : 0)
+      .animation(animation, value: c.active).animation(animation, value: mode)
       .onChange(of: palette) { _, _ in c.updateMask?() }
       .onChange(of: mode) { _, _ in c.updateMask?() }
       .onChange(of: pad) { _, _ in c.updateMask?() }

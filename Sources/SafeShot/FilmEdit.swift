@@ -105,6 +105,24 @@ struct FilmEdits {
     guard next.reduce(0, { $0 + $1.length }) >= 0.1 else { throw FilmError("请至少保留 0.1 秒画面。") }
     spans = next
   }
+  // Apply only fully verified content. Intersect with all previous edits,
+  // so a loss inside a removed interval cannot reintroduce discarded frames.
+  mutating func addTrack(_ path: ShieldPath) throws {
+    guard !path.samples.isEmpty else { throw FilmError("无法定位目标，请重新框选。") }
+    if let cutoff = path.lostAt, cutoff < (spans.last?.end ?? 0) {
+      let safe = spans.compactMap { part -> Span? in
+        let end = min(part.end, cutoff)
+        return end > part.start ? Span(start: part.start, end: end) : nil
+      }
+      guard safe.reduce(0.0, { $0 + $1.length }) >= 0.1 else {
+        throw FilmError("开头即失去目标，未应用追踪。请重新框选或用固定打码。")
+      }
+      spans = safe
+    }
+    var verified = path
+    if (verified.lostAt ?? .infinity) > (spans.last?.end ?? 0) { verified.lostAt = nil }
+    tracks.append(verified)
+  }
   func sourceTime(_ time: Double) -> Double {
     var offset = max(0, time)
     for segment in spans {
@@ -116,7 +134,17 @@ struct FilmEdits {
   func boxes(at time: Double) throws -> [CGRect] {
     guard masks.allSatisfy({ $0.valid && !$0.follows }) else { throw ShotError.render }
     let source = sourceTime(time)
-    return masks.map(\.rect) + tracks.map { $0.at(source) }
+    return masks.map(\.rect)
+      + tracks.map { track in
+        // The compositor asks for the neighbouring frame even at the exclusive
+        // end of a cut. Use the last confirmed box for this boundary sample.
+        if let cutoff = track.lostAt, let end = spans.last?.end, end <= cutoff,
+          let last = track.samples.last, source >= last.time
+        {
+          return last.box
+        }
+        return track.at(source)
+      }
   }
 }
 

@@ -33,6 +33,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var editor: NSWindow?
 
   var scrolling: ScrollSession?
+  private var returnToApp: NSRunningApplication?
   var quick: ShotPanel?
   var dismiss: Timer?
   var remaining: TimeInterval = 0
@@ -353,7 +354,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     clearQuick()
     settings?.orderOut(nil)
     let active = currentScreen
-    if Action.movies.contains(a) { movies.rememberApp() }
+    returnToApp = nil
+    if Action.movies.contains(a) {
+      movies.rememberApp()
+    } else if let app = NSWorkspace.shared.frontmostApplication,
+      app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    {
+      returnToApp = app
+    }
     Task { [self] in
       defer { busy = false }
       do {
@@ -374,9 +382,15 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           try chooseWindow(content, recording: a == .recordWindow)
           return
         }
+        if a == .display {
+          let shot = try DisplayShot(active, content: content)
+          let image = try await shot.take()
+          completeCapture(image, on: active)
+          return
+        }
         let snap = a == .area && UserDefaults.standard.bool(forKey: "snapWindows")
         let windows = snap ? orderedWindows(in: content) : []
-        let displays = try (a == .display ? [active] : NSScreen.screens).map {
+        let displays = try NSScreen.screens.map {
           try DisplayShot($0, content: content)
         }
         // Start every snapshot before waiting for the first one. Keep all
@@ -394,6 +408,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let panel = ShotPanel(d.screen.frame)
           let canvas = CanvasView(img, scale: d.scale)
           canvas.wantLong = a == .scroll
+          canvas.completeOnRelease = a == .area
           if !windows.isEmpty {
             enableWindowPicking(on: canvas, panel: panel, screen: d.screen, windows: windows)
           }
@@ -418,10 +433,6 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
           panels.append(panel)
           panel.reveal()
-          if a == .display {
-            canvas.crop = canvas.bounds
-            canvas.presentSelection()
-          }
           if d.screen == active {
             panel.makeKey()
             panel.makeFirstResponder(canvas)
@@ -448,7 +459,27 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     config.showsCursor = UserDefaults.standard.bool(forKey: "pointer")
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
-    edit(image, on: screen)
+    completeCapture(image, on: screen)
+  }
+
+  private func completeCapture(
+    _ image: CGImage, crop: CGRect? = nil, scale: CGFloat = 1, on screen: NSScreen
+  ) {
+    closeCapture()
+    let app = returnToApp
+    returnToApp = nil
+    if NSApp.isActive { app?.activate(options: []) }
+    let rect = crop ?? CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    let delivery = CaptureDelivery()
+    do {
+      let safe = try SafeImage(source: image, crop: rect, scale: scale, marks: [])
+      let title: String
+      do { title = try delivery.deliver(safe, to: clipboard) } catch {
+        preview(safe, "复制失败", on: screen)
+        return
+      }
+      if delivery.preview { preview(safe, title, on: screen) } else { feedback(title) }
+    } catch { report(error) }
   }
   func closeCapture() {
     for p in panels { p.orderOut(nil) }
@@ -464,6 +495,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         self.closeCapture()
         return
       }
+      if action == .capture {
+        guard let display, !c.crop.isEmpty else { return }
+        self.completeCapture(c.source, crop: c.crop, scale: c.scale, on: display.screen)
+        return
+      }
       if action == .scroll {
         guard let d = display, c.marks.isEmpty, c.crop.height * c.scale >= 100,
           c.crop.width * c.scale >= 64
@@ -476,7 +512,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         self.scrolling = session
         session.onEnd = { [weak self] image in
           self?.scrolling = nil
-          if let image = image { self?.edit(image, on: d.screen) }
+          if let image { self?.completeCapture(image, on: d.screen) }
         }
         session.start()
         return
@@ -495,14 +531,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if action == .pin {
           self.pin(safe)
         } else if UserDefaults.standard.bool(forKey: "preview") {
-          self.preview(safe, action == .copy ? "已复制" : "已保存")
+          self.preview(safe, action == .copy ? "已复制" : "已保存", layers: c.previewLayers)
         } else {
           self.feedback(action == .copy ? "已复制" : "已保存")
         }
       } catch { self.report(error) }
     }
   }
-  func edit(_ image: CGImage, on target: NSScreen? = nil) {
+  func edit(_ image: CGImage, on target: NSScreen? = nil, layers: PreviewLayers? = nil) {
     guard panels.isEmpty, scrolling == nil, editor == nil else { return }
     guard image.height > 0, image.width <= Raster.limit / image.height else {
       report(ShotError.large)
@@ -512,48 +548,41 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let display =
       target.flatMap { screen in NSScreen.screens.first { $0 == screen } } ?? currentScreen
     let screen = display.visibleFrame
-    let size = CGSize(width: min(1050, screen.width - 48), height: min(810, screen.height - 48))
-    let box = CGRect(origin: .zero, size: size)
-    let w = NSWindow(
-      contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-      backing: .buffered, defer: false)
-    w.title = "Safe Shot   ·   \(image.width) × \(image.height) px"
-    w.isReleasedWhenClosed = false
+    let scale = layers?.scale ?? display.backingScaleFactor
+    let canvas = CanvasView(layers?.image ?? image, scale: scale, fixed: true)
+    let layout = EditorLayout(image: canvas.bounds.size, available: screen)
+    let w = ShotPanel(layout.panel)
+    w.level = .floating
+    w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    w.title = "Safe Shot 编辑器"
+    w.hasShadow = true
     w.delegate = self
-    let container = NSView(frame: box)
-    let scroller = NSScrollView(
-      frame: CGRect(x: 0, y: 116, width: size.width, height: size.height - 116))
+    w.escape = { [weak self] in self?.closeCapture() }
+    let container = NSView(frame: CGRect(origin: .zero, size: layout.panel.size))
+    let scroller = NSScrollView(frame: layout.viewport)
     scroller.contentView = CenterClipView(frame: scroller.bounds)
     scroller.autoresizingMask = [.width, .height]
+    scroller.scrollerStyle = .overlay
+    scroller.autohidesScrollers = true
     scroller.hasVerticalScroller = true
     scroller.hasHorizontalScroller = true
     scroller.allowsMagnification = true
-    scroller.minMagnification = 0.02
+    scroller.minMagnification = min(0.02, layout.zoom)
     scroller.maxMagnification = 16
-    let mat = NSHostingView(rootView: StudioMat())
-    mat.frame = box
-    mat.autoresizingMask = [.width, .height]
-    container.addSubview(mat)
     scroller.drawsBackground = false
     scroller.contentView.drawsBackground = false
-    let canvas = CanvasView(
-      image, scale: display.backingScaleFactor,
-      fixed: true)
     scroller.documentView = canvas
     container.addSubview(scroller)
-    canvas.attachBar(to: container)
+    canvas.attachBar(to: container, height: layout.barHeight)
+    canvas.presentSelection()
+    if let layers { canvas.restore(layers.marks) }
     connect(canvas)
     w.contentView = container
-    w.contentMinSize = CGSize(width: 690, height: 380)
     editor = w
     NSApp.activate(ignoringOtherApps: true)
-    w.setFrameOrigin(
-      CGPoint(
-        x: (screen.midX - w.frame.width / 2).rounded(),
-        y: (screen.midY - w.frame.height / 2).rounded()))
     w.makeKeyAndOrderFront(nil)
     w.makeFirstResponder(canvas)
-    scroller.magnification = min(1, (scroller.contentSize.width - 48) / canvas.bounds.width)
+    scroller.magnification = layout.zoom
     let clip = scroller.contentView
     clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: .zero, size: clip.bounds.size)).origin)
     scroller.reflectScrolledClipView(scroller.contentView)
@@ -569,14 +598,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       currentScreen.backingScaleFactor)
     let w = CGFloat(safe.image.width) / factor
     let h = CGFloat(safe.image.height) / factor
-    let frame = CGRect(x: s.midX - w / 2, y: s.midY - h / 2, width: w, height: h)
+    let frame = CGRect(x: s.midX - w / 2, y: s.midY - h / 2, width: max(28, w), height: max(28, h))
     let panel = ShotPanel(frame)
     panel.level = .floating
     panel.hasShadow = true
     let view = PinnedImage(frame: CGRect(origin: .zero, size: frame.size))
-    view.image = NSImage(cgImage: safe.image, size: frame.size)
+    view.image = NSImage(cgImage: safe.image, size: CGSize(width: w, height: h))
     view.imageScaling = .scaleProportionallyUpOrDown
-    view.toolTip = "拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 双击或右键关闭"
+    view.toolTip = "拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 点击右上角取消贴图"
     view.close = { [weak self] in self?.pins.removeValue(forKey: id)?.orderOut(nil) }
     panel.escape = view.close
     panel.contentView = view
@@ -624,15 +653,19 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
   }
-  func preview(_ safe: SafeImage, _ title: String) {
+  func preview(
+    _ safe: SafeImage, _ title: String, on screen: NSScreen? = nil, layers: PreviewLayers? = nil
+  ) {
     clearQuick()
-    let s = currentScreen.visibleFrame
-    let corner = UserDefaults.standard.integer(forKey: "corner")
+    let display = screen ?? currentScreen
+    let s = display.visibleFrame
+    let corner = CaptureDelivery().corner
     let p = ShotPanel(
       CGRect(
         x: corner % 2 == 0 ? s.minX + 14 : s.maxX - 298,
         y: corner < 2 ? s.maxY - 222 : s.minY + 14, width: 284, height: 208))
     p.level = .floating
+    p.styleMask.insert(.nonactivatingPanel)
     p.contentView = NSHostingView(
       rootView: QuickView(
         safe: safe, title: title,
@@ -641,19 +674,23 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard let self else { return }
             do {
               try safe.copy(to: self.clipboard)
-              self.preview(safe, "已复制")
+              self.preview(safe, "已复制", on: display, layers: layers)
             } catch { self.report(error) }
             return
           }
           self?.clearQuick()
-          if act == "edit" { self?.edit(safe.image) }
+          if act == "edit" { self?.edit(safe.image, on: display, layers: layers) }
           if act == "pin" { self?.pin(safe) }
           if act == "save" {
             do {
-              if try safe.save() { self?.feedback("已保存") } else { self?.preview(safe, title) }
+              if try safe.save() {
+                self?.feedback("已保存")
+              } else {
+                self?.preview(safe, title, on: display, layers: layers)
+              }
             } catch {
               self?.report(error)
-              self?.preview(safe, title)
+              self?.preview(safe, title, on: display, layers: layers)
             }
           }
         },

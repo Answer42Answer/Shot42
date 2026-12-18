@@ -36,7 +36,12 @@ struct MaskDrawing: View {
         Color.clear
         ForEach(masks) { m in
           let r = m.rect.applying(.init(scaleX: w, y: h))
-          Rectangle().fill(Color(red: 0.09, green: 0.08, blue: 0.14))
+          Rectangle().fill(Color.gray)
+            .overlay {
+              if let tile = FilmMask.tile {
+                Image(decorative: tile, scale: 2).resizable(resizingMode: .tile)
+              }
+            }.clipped()
             .overlay(
               Rectangle().strokeBorder(
                 m.follows ? .mint : Color.white.opacity(0.48),
@@ -51,7 +56,7 @@ struct MaskDrawing: View {
             .frame(width: r.width, height: r.height).offset(x: r.minX, y: r.minY)
         }
         if let r = draft {
-          Rectangle().fill(Color.black.opacity(0.9)).overlay(
+          Rectangle().fill(Color.gray).overlay(
             Rectangle().strokeBorder(.white, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
           )
           .frame(width: r.width, height: r.height).offset(x: r.minX, y: r.minY)
@@ -146,7 +151,7 @@ struct RecordingPreferences: View {
       }
     }
     SettingsCard("本机隐私", "lock.shield") {
-      Text("开录前在预览上框选敏感区域。追踪丢失后画面将全部遮住，声音仍会继续录制。")
+      Text("在录屏工具栏选固定或追踪打码，直接在目标画面上框选。跟丢时停止录制，只保留已确认的片段。")
       Text("剪辑使用本机临时文件，关闭编辑器后清理。只有导出的视频会保留。").foregroundStyle(.secondary)
     }
   }
@@ -196,152 +201,145 @@ struct ShieldCount: View {
   }
 }
 
-struct RecordingSetup: View {
+enum RecordingLayout {
+  static func overlay(selected: CGRect, screen: CGRect) -> CGRect {
+    guard !screen.contains(selected) else { return selected }
+    // A window may straddle screens. Keep its complete image, never a clipped ROI.
+    let scale = min(1, screen.width / selected.width, screen.height / selected.height)
+    let w = selected.width * scale
+    let h = selected.height * scale
+    return CGRect(
+      x: max(screen.minX, min(selected.midX - w / 2, screen.maxX - w)),
+      y: max(screen.minY, min(selected.midY - h / 2, screen.maxY - h)), width: w, height: h)
+  }
+
+  static func toolbar(target: CGRect, visible: CGRect) -> CGRect {
+    let width = min(740, visible.width - 16)
+    let height: CGFloat = width < 730 ? 178 : 128
+    let x = max(visible.minX + 8, min(target.midX - width / 2, visible.maxX - width - 8))
+    var y = visible.minY + 12
+    if target.minY - visible.minY >= height + 12 {
+      y = target.minY - height - 6
+    } else if visible.maxY - target.maxY >= height + 12 {
+      y = target.maxY + 6
+    }
+    return CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
+  }
+}
+
+struct RecordingMaskPlane: View {
   @ObservedObject var model: MovieController
   let poster: CGImage
-  let name: String
-
   var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(name).font(.headline).lineLimit(1).truncationMode(.middle)
-          Text("\(poster.width) × \(poster.height)").font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+    Image(decorative: poster, scale: 1).resizable()
+      .overlay {
+        MaskDrawing(tool: model.tool, masks: model.options.masks) { mark in
+          guard model.phase == .setup, mark.valid else { return }
+          model.options.masks.append(mark)
         }
-        Spacer()
-        Menu {
-          ForEach(Action.movies) { a in
-            Button {
-              model.reselect(a)
-            } label: {
-              Label(a.title, systemImage: a.symbol)
-            }
-          }
-        } label: {
-          Label("重新选择", systemImage: "arrow.triangle.2.circlepath")
-        }.fixedSize()
-      }.padding(.leading, 94).padding(.trailing, 22).frame(height: 56).panelSurface()
-      Divider()
-      HStack(spacing: 0) {
-        preview
-        ScrollView { inspector.padding(18) }.frame(width: 270)
-          .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-          .shotGlass(22).padding(.trailing, 12).padding(.vertical, 12)
       }
-      Divider()
-      footer
-    }
-    .background { StudioMat() }
-    .disabled(model.phase != .setup)
-    .tint(irisInk)
   }
-  private var preview: some View {
-    VStack(spacing: 16) {
-      HStack(spacing: 12) {
-        ShieldPicker(selection: $model.tool)
-        Spacer()
-        if !model.options.masks.isEmpty {
-          ShieldCount(count: model.options.masks.count)
-        }
-        KeyButton(icon: "arrow.uturn.backward", title: "撤销遮挡  ⌘Z") {
-          if !model.options.masks.isEmpty { model.options.masks.removeLast() }
-        }.disabled(model.options.masks.isEmpty).keyboardShortcut("z", modifiers: .command)
-      }
-      ZStack {
-        Color.clear
-        Image(decorative: poster, scale: 1).resizable().scaledToFit()
-          .overlay {
-            MaskDrawing(tool: model.tool, masks: model.options.masks) { mark in
-              model.options.masks.append(mark)
-            }
-          }
-          .clipShape(Rectangle()).shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-      }
-      Label(
-        model.tool == .fixed ? "拖动框选要遮住的内容，固定框会保留到录制结束。" : "框住特征明显的目标。跟丢后，后续画面会全部遮挡，声音继续录制。",
-        systemImage: model.tool == .fixed ? "cursorarrow.motionlines" : "scope"
-      )
-      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }.padding(.horizontal, 24).padding(.vertical, 18)
-  }
+}
 
-  private var inspector: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      Text("声音").font(.headline)
-      audio(.microphone, $model.options.mic)
-      audio(.system, $model.options.system)
-      Text(model.options.system ? "录制窗口时也会收录其他应用和通知的声音。" : "两路声音可在剪辑时分别关闭。")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      if AVCaptureDevice.authorizationStatus(for: .audio) == .denied && model.options.mic {
-        Button("打开麦克风设置") {
-          NSWorkspace.shared.open(
-            URL(
-              string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
-          )
+struct RecordingSetup: View {
+  @ObservedObject var model: MovieController
+  let name: String
+  let compact: Bool
+
+  private var hint: String {
+    if !model.message.isEmpty { return model.message }
+    if model.phase == .authorizing { return "正在确认录制权限…" }
+    if model.tool == .follow { return "框选特征明显的目标，跟丢时会停止录制。可拖动浮条让出位置。" }
+    if model.tool == .fixed { return "拖动框选固定遮挡，点击「固定」返回实况。" }
+    if model.options.system { return "系统声音会包含其他应用和通知的声音。" }
+    return ""
+  }
+  var body: some View {
+    VStack(spacing: 5) {
+      Spacer(minLength: 0)
+      if !hint.isEmpty {
+        Text(hint).font(.callout.weight(.medium)).lineLimit(2)
+          .foregroundStyle(model.message.isEmpty ? Color.primary : Color.orange)
+          .padding(.horizontal, 14).padding(.vertical, 7).shotGlass(17)
+      }
+      let layout =
+        compact ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+      layout {
+        HStack(spacing: 5) {
+          PanelGrip().frame(width: 19, height: 30)
+          Menu {
+            ForEach(Action.movies) { a in
+              Button {
+                model.reselect(a)
+              } label: {
+                Label(a.title, systemImage: a.symbol)
+              }
+            }
+          } label: {
+            Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 100)
+          }.menuStyle(.borderlessButton).fixedSize().help("重新选择录制范围")
+          Divider().frame(height: 19)
+          toggle($model.options.mic, icon: "mic", name: "麦克风")
+          toggle($model.options.system, icon: "speaker.wave.2", name: "系统声音")
+          Menu {
+            Picker("倒计时", selection: $model.options.countdown) { delayChoices }
+              .pickerStyle(.inline)
+            Divider()
+            Picker("帧率", selection: $model.options.fps) {
+              Text("30 fps").tag(30)
+              Text("60 fps").tag(60)
+            }.pickerStyle(.inline)
+            Toggle("显示指针", isOn: $model.options.cursor)
+          } label: {
+            HStack(spacing: 4) {
+              Image(systemName: "timer")
+              Text(model.options.countdown == 0 ? "关" : "\(model.options.countdown)s")
+            }
+          }.menuStyle(.borderlessButton).fixedSize().help("倒计时、帧率和指针")
+        }
+        Divider().frame(width: compact ? 0 : 1, height: compact ? 0 : 19)
+        HStack(spacing: 6) {
+          forTool(.fixed, title: "固定")
+          forTool(.follow, title: "追踪")
+          if !model.options.masks.isEmpty {
+            Text("\(model.options.masks.count)").font(.callout.monospacedDigit())
+              .help("已添加的遮挡数量")
+          }
+          KeyButton(icon: "arrow.uturn.backward", title: "撤销遮挡  ⌘Z") {
+            if !model.options.masks.isEmpty { model.options.masks.removeLast() }
+          }.disabled(model.options.masks.isEmpty).keyboardShortcut("z", modifiers: .command)
+          Divider().frame(height: 19)
+          KeyButton(icon: "xmark", title: "取消录制  Esc") { model.dismissSetup() }
+            .keyboardShortcut(.cancelAction)
+          Button {
+            model.start()
+          } label: {
+            Label("录制", systemImage: "record.circle.fill").fontWeight(.semibold)
+              .padding(.horizontal, 3)
+          }.keyboardShortcut(.defaultAction).controlSize(.large).mainAction(.red)
         }
       }
-      Divider()
-      Text("画面").font(.headline)
-      Toggle(isOn: $model.options.cursor) {
-        Label("显示鼠标指针", systemImage: "cursorarrow").frame(maxWidth: .infinity, alignment: .leading)
-      }
-      HStack {
-        Label("帧率上限", systemImage: "speedometer")
-        Spacer()
-        Picker("帧率上限", selection: $model.options.fps) {
-          Text("30 fps").tag(30)
-          Text("60 fps").tag(60)
-        }.labelsHidden().pickerStyle(.segmented).tint(iris).fixedSize()
-      }
-      HStack {
-        Label("倒计时", systemImage: "timer")
-        Spacer()
-        Picker("倒计时", selection: $model.options.countdown) {
-          ForEach([0, 3, 5, 10], id: \.self) { n in Text(n == 0 ? "关" : "\(n)s").tag(n) }
-        }.labelsHidden().pickerStyle(.segmented).tint(iris).controlSize(.small).fixedSize()
-      }
-      Divider()
-      VStack(alignment: .leading, spacing: 8) {
-        Label("仅在本机处理", systemImage: "lock.shield").font(.subheadline.weight(.semibold))
-        Text("录前打码在编码前生效。其余画面和所选声音会写入临时文件，关闭剪辑后清理。")
-          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
-    }.toggleStyle(.switch)
+      .fixedSize().padding(.horizontal, 14).padding(.vertical, 10).shotGlass(28)
+      .disabled(model.phase != .setup)
+    }.padding(.horizontal, 8).padding(.bottom, 8)
   }
-  private var footer: some View {
-    HStack(spacing: 14) {
-      if !model.message.isEmpty {
-        Label(model.message, systemImage: "exclamationmark.triangle.fill")
-          .font(.callout).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled)
-      } else {
-        Label(
-          soundSummary, systemImage: model.options.sounds.isEmpty ? "speaker.slash" : "waveform"
-        )
-        .foregroundStyle(.secondary)
-        Divider().frame(height: 15)
-        Text(model.options.countdown == 0 ? "立即开始" : "\(model.options.countdown) 秒后开始")
-          .foregroundStyle(.secondary)
-      }
-      Spacer()
-      Button("取消") { model.dismissSetup() }.keyboardShortcut(.cancelAction).buttonStyle(.plain)
-      Button {
-        model.start()
-      } label: {
-        Label("开始录制", systemImage: "record.circle.fill").fontWeight(.semibold)
-          .padding(.horizontal, 6)
-      }.keyboardShortcut(.defaultAction).controlSize(.large).mainAction(
-        Color(red: 0.86, green: 0.16, blue: 0.22))
-    }.padding(.horizontal, 24).frame(height: 68).panelSurface()
+  private func toggle(_ value: Binding<Bool>, icon: String, name: String) -> some View {
+    KeyButton(
+      icon: value.wrappedValue ? icon + ".fill" : (icon == "mic" ? "mic.slash" : "speaker.slash"),
+      title: name + (value.wrappedValue ? "已开，点击关闭" : "已关，点击打开"),
+      selected: value.wrappedValue
+    ) { value.wrappedValue.toggle() }
   }
-  private var soundSummary: String {
-    model.options.sounds.isEmpty
-      ? "无声录制" : model.options.sounds.map(\.title).joined(separator: " + ")
-  }
-  private func audio(_ kind: SoundSource, _ binding: Binding<Bool>) -> some View {
-    Toggle(isOn: binding) {
-      Label(kind.title, systemImage: kind.symbol).frame(maxWidth: .infinity, alignment: .leading)
-    }
+  private func forTool(_ tool: ShieldTool, title: String) -> some View {
+    Button {
+      model.chooseShield(tool)
+    } label: {
+      Label(title, systemImage: tool.icon).font(.callout.weight(.medium))
+        .padding(.horizontal, 9).frame(height: 31)
+        .background(model.tool == tool ? Color.accentColor.opacity(0.18) : .clear, in: Capsule())
+        .contentShape(Capsule())
+    }.buttonStyle(PressFeedback()).help(tool.rawValue).accessibilityLabel(tool.rawValue)
+      .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
   }
 }
 
@@ -349,7 +347,6 @@ struct FilmControls: View {
   @ObservedObject var model: MovieController
   @Environment(\.accessibilityReduceTransparency) var solid
   private var stateLabel: String {
-    if model.blocked { return "已全屏遮挡" }
     if model.paused { return "已暂停" }
     return model.received.count < model.options.sounds.count ? "等待声音…" : "正在录制"
   }
@@ -374,7 +371,7 @@ struct FilmControls: View {
         VStack(alignment: .leading, spacing: 0) {
           Text(timeLabel(model.elapsed)).monospacedDigit().font(.headline)
           Text(stateLabel).font(.caption)
-            .foregroundStyle(model.blocked ? Color.orange : .secondary)
+            .foregroundStyle(.secondary)
         }.frame(minWidth: 70, alignment: .leading)
         Spacer(minLength: 2)
         ForEach(model.options.sounds) { kind in
@@ -384,8 +381,7 @@ struct FilmControls: View {
           .help(kind.title + (model.received.contains(kind) ? "已接收" : "等待音频"))
         }
         if !model.options.masks.isEmpty {
-          Image(systemName: model.blocked ? "exclamationmark.shield.fill" : "lock.shield.fill")
-            .foregroundStyle(model.blocked ? Color.orange : irisInk)
+          Image(systemName: "lock.shield.fill").foregroundStyle(irisInk)
         }
         Divider().frame(height: 19)
         KeyButton(

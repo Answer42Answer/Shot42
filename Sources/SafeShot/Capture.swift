@@ -68,8 +68,9 @@ final class ShotPanel: NSPanel {
       self.orderOut(nil)
     }
   }
-  override var canBecomeKey: Bool { true }
-  override var canBecomeMain: Bool { true }
+  var acceptsKeys = true
+  override var canBecomeKey: Bool { acceptsKeys }
+  override var canBecomeMain: Bool { acceptsKeys }
   var escape: (() -> Void)?
   override func cancelOperation(_ sender: Any?) { escape?() }
   override func keyDown(with event: NSEvent) {

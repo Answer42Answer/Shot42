@@ -31,12 +31,11 @@ final class AppearanceTests: XCTestCase {
   }
 
   func testMaterialResolution() {
-    for effect in ShotMaterial.allCases {
-      for supported in [true, false] {
-        XCTAssertEqual(effect.resolved(reduce: true, supported: supported), .solid)
-        let expected = supported || effect != .glass ? effect : .frost
-        XCTAssertEqual(effect.resolved(reduce: false, supported: supported), expected)
-      }
+    XCTAssertEqual(ShotMaterial.resolve(reduce: true), .solid)
+    if #available(macOS 26, *) {
+      XCTAssertEqual(ShotMaterial.resolve(reduce: false), .glass)
+    } else {
+      XCTAssertEqual(ShotMaterial.resolve(reduce: false), .frost)
     }
   }
 

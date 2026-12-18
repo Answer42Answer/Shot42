@@ -110,6 +110,69 @@ import XCTest
     }
   }
 
+  func testAreaReleaseFinishesWithoutSelectingAnEditingTool() async throws {
+    try exercise { canvas, pointer, _ in
+      canvas.completeOnRelease = true
+      var events = [Output]()
+      canvas.output = { events.append($0) }
+      pointer(.leftMouseDown, 16, 24)
+      pointer(.leftMouseUp, 17, 24)
+      XCTAssertTrue(events.isEmpty)
+      pointer(.leftMouseDown, 110, 180)
+      pointer(.leftMouseUp, 10, 20)
+      XCTAssertEqual(events, [.capture])
+      XCTAssertEqual(try canvas.result().image.width, 200)
+    }
+  }
+
+  func testDragResizeStyleUndoAndDeleteWithoutSwitchingTools() async throws {
+    try exercise { c, pointer, key in
+      c.crop = c.bounds
+      c.controls.tool = .rect
+      func drag(_ x: CGFloat, _ y: CGFloat, _ endX: CGFloat, _ endY: CGFloat) {
+        pointer(.leftMouseDown, x, y)
+        pointer(.leftMouseUp, endX, endY)
+      }
+      drag(40, 50, 160, 130)
+      XCTAssertEqual(c.controls.selection, .rect)
+      drag(100, 90, 130, 100)
+      XCTAssertEqual(c.marks.count, 1)
+      XCTAssertEqual(c.marks[0].box.origin, CGPoint(x: 70, y: 60))
+      drag(190, 140, 200, 190)
+      XCTAssertEqual(c.marks[0].box.size, CGSize(width: 130, height: 130))
+      c.controls.color = 3
+      c.controls.change?()
+      XCTAssertEqual(c.marks[0].color, c.controls.inks[3])
+      c.history(false)
+      c.history(false)
+      XCTAssertEqual(c.marks[0].box.size, CGSize(width: 120, height: 80))
+      c.choose(.arrow)
+      drag(260, 50, 360, 150)
+      drag(310, 100, 340, 130)
+      XCTAssertEqual(c.marks.last?.points.first, CGPoint(x: 290, y: 80))
+      drag(390, 180, 410, 160)
+      XCTAssertEqual(c.marks.last?.points.last, CGPoint(x: 410, y: 160))
+      drag(100, 60, 125, 85)
+      XCTAssertEqual(c.controls.selection, .rect)
+      XCTAssertEqual(c.marks.count, 2)
+      key(51, "", true)
+      XCTAssertEqual(c.marks.map(\.tool), [.arrow])
+    }
+  }
+
+  func testPreviewLayersStayEditableButNeverRetainAMaskedSource() async throws {
+    let c = try CanvasView(Raster(800, 600).image(), scale: 2, fixed: true)
+    let points = [CGPoint(x: 5, y: 7), CGPoint(x: 105, y: 90)]
+    c.commit(Mark(tool: .rect, points: points, width: 3, color: .red))
+    let layers = try XCTUnwrap(c.previewLayers)
+    let reopened = CanvasView(layers.image, scale: layers.scale, fixed: true)
+    reopened.restore(layers.marks)
+    XCTAssertEqual(reopened.marks, c.marks)
+    XCTAssertFalse(reopened.controls.undo)
+    c.commit(Mark(tool: .mask, points: points, width: 3, color: .red))
+    XCTAssertNil(c.previewLayers)
+  }
+
   func testSpaceRepositionsDraftAndKeepsResizing() async throws {
     try exercise { canvas, pointer, key in
       pointer(.leftMouseDown, 30, 40)

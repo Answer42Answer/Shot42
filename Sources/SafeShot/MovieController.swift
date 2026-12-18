@@ -27,9 +27,8 @@ private final class MovieWindow: NSWindow {
   unowned let owner: SafeShotApp
   @Published private(set) var phase = Phase.idle
   @Published var options = RecordOptions()
-  @Published var tool = ShieldTool.fixed
+  @Published var tool = ShieldTool.watch
   @Published var remaining = 0
-  @Published var blocked = false
   @Published var received = Set<SoundSource>()
   @Published var elapsed = 0.0
   @Published var message = ""
@@ -38,6 +37,8 @@ private final class MovieWindow: NSWindow {
   private var window: NSWindow?
   private var control: ShotPanel?
   private var outline: ShotPanel?
+  private var maskPlane: ShotPanel?
+  private var selectionFrame = CGRect.zero
   private var session: FilmCapture?
   private var launch: Task<Void, Never>?
   private var timer: Timer?
@@ -82,6 +83,9 @@ private final class MovieWindow: NSWindow {
     let filter: SCContentFilter
     let size: CGSize
     var name = action.title
+    let selected: CGRect
+    let space = ScreenSpace(
+      frame: screen.frame, primaryHeight: NSScreen.screens.first!.frame.height)
     if let source {
       guard
         let live = content.windows.first(where: { $0.windowID == source.windowID && $0.isOnScreen })
@@ -89,7 +93,9 @@ private final class MovieWindow: NSWindow {
       filter = SCContentFilter(desktopIndependentWindow: live)
       size = try CaptureTarget.dimensions(live.frame.size, scale: CGFloat(filter.pointPixelScale))
       name = "窗口 · " + (live.owningApplication?.applicationName ?? "已选择")
+      selected = space.global(space.local(live.frame))
     } else if let area {
+      selected = space.global(area)
       filter = display.filter
       size = try CaptureTarget.dimensions(area.size, scale: display.scale)
       if action == .recordScreen { name = "全屏 · " + screen.localizedName }
@@ -102,7 +108,7 @@ private final class MovieWindow: NSWindow {
     let image = try await value.poster()
     target = value
     poster = image
-    tool = .fixed
+    tool = .watch
     let d = UserDefaults.standard
     let delay = d.object(forKey: "filmDelay") as? Int ?? 3
     options = RecordOptions(
@@ -112,10 +118,74 @@ private final class MovieWindow: NSWindow {
       fps: d.integer(forKey: "filmRate") == 60 ? 60 : 30)
     phase = .setup
     message = ""
-    show(
-      RecordingSetup(model: self, poster: image, name: value.name), title: "新建录屏", screen: screen,
-      preferred: CGSize(width: 1010, height: 680), minimum: CGSize(width: 812, height: 532))
+    showSetup(name: name, screen: screen, selected: selected)
   }
+
+  private func showSetup(name: String, screen: NSScreen, selected: CGRect) {
+    let visible = screen.visibleFrame
+    selectionFrame = RecordingLayout.overlay(selected: selected, screen: screen.frame)
+    let frame = RecordingLayout.toolbar(target: selectionFrame, visible: visible)
+    let bar = ShotPanel(frame)
+    bar.title = "录屏工具栏"
+    bar.isMovableByWindowBackground = true
+    bar.escape = { [weak self] in
+      guard let self else { return }
+      if self.tool == .watch { self.dismissSetup() } else { self.chooseShield(.watch) }
+    }
+    let host = NSHostingView(
+      rootView: RecordingSetup(model: self, name: name, compact: frame.width < 730))
+    host.sizingOptions = []
+    bar.contentView = host
+    window = bar
+    showSelection()
+    NSApp.activate(ignoringOtherApps: true)
+    bar.makeKeyAndOrderFront(nil)
+  }
+
+  private func showSelection() {
+    if selectionFrame != target?.screen.frame {
+      let border = ShotPanel(selectionFrame.insetBy(dx: -2, dy: -2))
+      border.ignoresMouseEvents = true
+      let line = NSView(frame: CGRect(origin: .zero, size: border.frame.size))
+      line.wantsLayer = true
+      line.layer?.borderWidth = 2
+      line.layer?.borderColor = NSColor.controlAccentColor.cgColor
+      border.contentView = line
+      outline = border
+      border.orderFrontRegardless()
+    }
+    updatePlane()
+  }
+
+  func chooseShield(_ mode: ShieldTool) {
+    guard phase == .setup else { return }
+    tool = tool == mode ? .watch : mode
+    message = ""
+    updatePlane()
+  }
+
+  private func updatePlane() {
+    removePlane()
+    guard tool != .watch, let poster else { return }
+    // Only the mask gesture needs a frozen image. It exactly fills the chosen
+    // region, so normalized coordinates never include a toolbar or letterbox.
+    let panel = ShotPanel(selectionFrame)
+    panel.acceptsKeys = false
+    let host = NSHostingView(rootView: RecordingMaskPlane(model: self, poster: poster))
+    host.sizingOptions = []
+    panel.contentView = host
+    panel.escape = { [weak self] in self?.chooseShield(.watch) }
+    maskPlane = panel
+    panel.orderFrontRegardless()
+    window?.orderFrontRegardless()
+  }
+
+  private func removePlane() {
+    maskPlane?.orderOut(nil)
+    maskPlane?.contentView = nil
+    maskPlane = nil
+  }
+
   private func show<V: View>(
     _ content: V, title: String, screen: NSScreen, preferred: CGSize, minimum: CGSize
   ) {
@@ -155,7 +225,8 @@ private final class MovieWindow: NSWindow {
   func bringForward() {
     if let window, phase == .review || phase == .setup || phase == .authorizing {
       NSApp.activate(ignoringOtherApps: true)
-      window.deminiaturize(nil)
+      if window.isMiniaturized { window.deminiaturize(nil) }
+      maskPlane?.orderFrontRegardless()
       window.makeKeyAndOrderFront(nil)
     } else {
       control?.orderFrontRegardless()
@@ -200,6 +271,7 @@ private final class MovieWindow: NSWindow {
     window?.orderOut(nil)
     window?.contentView = nil
     window = nil
+    removePlane()
     hideControls()
     phase = .idle
     session = nil
@@ -207,7 +279,6 @@ private final class MovieWindow: NSWindow {
     poster = nil
     elapsed = 0
     received = []
-    blocked = false
     closing = false
     message = ""
     updateStatus()
@@ -253,6 +324,8 @@ private final class MovieWindow: NSWindow {
       d.set(options.countdown, forKey: "filmDelay")
       remaining = options.countdown
       window?.orderOut(nil)
+      removePlane()
+      hideControls()
       previousApp?.activate(options: [])
       phase = .countdown
       showControls(target)
@@ -314,11 +387,6 @@ private final class MovieWindow: NSWindow {
             if let self, let sink, self.session === sink { self.received.insert(kind) }
           }
         }
-        sink.onBlocked = { [weak self, weak sink] in
-          Task { @MainActor in
-            if let self, let sink, self.session === sink { self.blocked = true }
-          }
-        }
         try await sink.start(target: capture)
         if closing {
           await finish(sink, discard: phase == .starting && message.isEmpty)
@@ -343,6 +411,7 @@ private final class MovieWindow: NSWindow {
         hideControls()
         closing = false
         phase = .setup
+        showSelection()
         message = error.localizedDescription
         updateStatus()
         bringForward()
@@ -355,10 +424,9 @@ private final class MovieWindow: NSWindow {
       phase = .setup
       options = RecordOptions(mic: true, system: true)
       options.masks = [FilmMask(rect: CGRect(x: 0.075, y: 0.46, width: 0.245, height: 0.092))]
-      show(
-        RecordingSetup(model: self, poster: image, name: "区域录屏"), title: "新建录屏",
-        screen: owner.currentScreen, preferred: CGSize(width: 1010, height: 680),
-        minimum: CGSize(width: 812, height: 532))
+      poster = image
+      let screen = owner.currentScreen
+      showSetup(name: "区域录屏", screen: screen, selected: screen.frame)
       return window
     }
     func reviewMovie(_ model: StudioModel) -> NSWindow? {
@@ -433,6 +501,7 @@ private final class MovieWindow: NSWindow {
       launch?.cancel()
       hideControls()
       phase = .setup
+      showSelection()
       updateStatus()
       bringForward()
     } else if (phase == .starting || canPause) && window != nil && session != nil {

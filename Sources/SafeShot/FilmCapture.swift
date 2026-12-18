@@ -176,7 +176,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   private let dimensions: CGSize
   var onInterruption: ((String) -> Void)?
   var onFirstFrame: (() -> Void)?
-  var onBlocked: (() -> Void)?
+  private var trackingCutoff: Double?
   var onAudio: ((SoundSource) -> Void)?
 
   init(size: CGSize, options: RecordOptions, reference: CGImage?) throws {
@@ -323,7 +323,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
     }
   }
   func push(_ image: CVPixelBuffer, hostTime: Double) throws {
-    guard !ended, hostTime.isFinite, clock.pausedAt == nil else { return }
+    guard !ended, failure == nil, hostTime.isFinite, clock.pausedAt == nil else { return }
     guard writer.status == .writing else { throw writer.error ?? FilmError("录制已中断。") }
     guard input.isReadyForMoreMediaData else { return }
     guard CVPixelBufferGetWidth(image) == Int(dimensions.width),
@@ -337,10 +337,19 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       guard let pool = adaptor.pixelBufferPool,
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &next) == kCVReturnSuccess, let next
       else { throw FilmError("遮挡缓存不足，录制已停止。") }
-      let blocked = guardLayer.blocked
-      try guardLayer.render(image, into: next)
+      do {
+        try guardLayer.render(image, into: next)
+      } catch {
+        guard guardLayer.blocked else { throw error }
+        trackingCutoff = time
+        let reason =
+          lastFrame == nil
+          ? "第一帧未能定位追踪目标，未录制。请重新框选特征明显的区域，或使用固定打码。"
+          : error.localizedDescription
+        interrupt(reason)
+        throw FilmError(reason)
+      }
       frame = next
-      if !blocked && guardLayer.blocked { onBlocked?() }
     }
     guard adaptor.append(frame, withPresentationTime: filmTime(time)) else {
       throw writer.error ?? FilmError("写入画面失败。")
@@ -371,7 +380,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       if discard { return nil }
       throw failure ?? FilmError("没有收到有效画面，请检查窗口是否仍可见。")
     }
-    let finalTime = max(lastTime + 1 / Double(options.fps), end)
+    let finalTime = trackingCutoff ?? max(lastTime + 1 / Double(options.fps), end)
     if let lastFrame, finalTime - lastTime > 0.10, input.isReadyForMoreMediaData {
       _ = adaptor.append(
         lastFrame, withPresentationTime: filmTime(finalTime - 1 / Double(options.fps)))
@@ -393,7 +402,6 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       }
       warnings.append("没有收到" + kind.title + "，请检查音频设备和权限。")
     }
-    if guardLayer.blocked { warnings.append("追踪中断后的画面已全屏遮挡。音频仍可能包含敏感信息。") }
     if let failure { warnings.append(failure.localizedDescription) }
     return FilmTake(
       workspace: workspace, audio: tracks, warnings: warnings, fps: options.fps,

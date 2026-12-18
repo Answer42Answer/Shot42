@@ -1,12 +1,11 @@
 import SwiftUI
 
 struct SettingsPane<Content: View>: View {
-  @AppStorage(ShotMaterial.key) private var choice = ShotMaterial.glass
   @Environment(\.accessibilityReduceTransparency) private var reduce
   @ViewBuilder let content: () -> Content
   var body: some View {
     ScrollView {
-      if #available(macOS 26, *), choice.resolved(reduce: reduce) == .glass {
+      if #available(macOS 26, *), !reduce {
         GlassEffectContainer(spacing: 8) { sections }
       } else {
         sections

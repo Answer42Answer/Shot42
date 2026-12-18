@@ -64,7 +64,7 @@ final class FilmTests: XCTestCase {
     }
     for y in 40..<102 {
       for x in 48..<152 {
-        XCTAssertLessThan(ptr[y * row + 4 * x + 2], 55)
+        XCTAssertTrue((85...216).contains(ptr[y * row + 4 * x + 2]))
         XCTAssertEqual(ptr[y * row + 4 * x + 3], 255)
       }
     }
@@ -82,19 +82,90 @@ final class FilmTests: XCTestCase {
       CVPixelBufferLockBaseAddress(out, .readOnly)
       let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self)
       let row = CVPixelBufferGetBytesPerRow(out)
-      XCTAssertLessThan(p[row * 60 + 4 * (150 + 3 * i) + 2], 55)
+      XCTAssertTrue((85...216).contains(p[row * 60 + 4 * (150 + 3 * i) + 2]))
       XCTAssertEqual(p[row * 200], 255)
       CVPixelBufferUnlockBaseAddress(out, .readOnly)
     }
-    try filter.render(Self.buffer(show: false), into: out)
+    XCTAssertThrowsError(try filter.render(Self.buffer(show: false), into: out))
     XCTAssertTrue(filter.blocked)
-    try filter.render(Self.buffer(), into: out)
+    XCTAssertThrowsError(try filter.render(Self.buffer(), into: out))
     XCTAssertTrue(filter.blocked)
-    CVPixelBufferLockBaseAddress(out, .readOnly)
-    let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self)
-    XCTAssertEqual(p[120 * CVPixelBufferGetBytesPerRow(out) + 400], 0)
-    CVPixelBufferUnlockBaseAddress(out, .readOnly)
   }
+  func testTrackingLossPreservesVerifiedMovieWithoutBlackTail() async throws {
+    let ci = CIImage(cvPixelBuffer: try Self.buffer())
+    let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
+    let opts = RecordOptions(masks: [FilmMask(rect: Self.box, follows: true)])
+    let capture = try FilmCapture(size: ci.extent.size, options: opts, reference: ref)
+    let t = hostSeconds()
+    var issue = ""
+    capture.onInterruption = { issue = $0 }
+    for i in 0..<24 {
+      try capture.push(Self.buffer(x: 48 + max(0, i - 12) * 2), hostTime: t + Double(i) / 30)
+      try await Task.sleep(for: .milliseconds(8))
+    }
+    XCTAssertThrowsError(try capture.push(Self.buffer(show: false), hostTime: t + 0.8))
+    XCTAssertTrue(issue.contains("追踪"))
+    try capture.push(Self.buffer(), hostTime: t + 1.5)
+    let finished = try await capture.finish(now: t + 6)
+    let take = try XCTUnwrap(finished)
+    XCTAssertTrue(take.warnings.contains(issue))
+    let asset = AVURLAsset(url: take.workspace.source)
+    let tracks = try await asset.loadTracks(withMediaType: .video)
+    let track = try XCTUnwrap(tracks.first)
+    let range = try await track.load(.timeRange)
+    XCTAssertEqual(range.duration.seconds, 0.8, accuracy: 0.01)
+    let reader = try AVAssetReader(asset: asset)
+    let decoder = AVAssetReaderTrackOutput(
+      track: track,
+      outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+      ])
+    reader.add(decoder)
+    XCTAssertTrue(reader.startReading())
+    var count = 0
+    while let sample = decoder.copyNextSampleBuffer(), let frame = sample.imageBuffer {
+      CVPixelBufferLockBaseAddress(frame, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+      let p = CVPixelBufferGetBaseAddress(frame)!.assumingMemoryBound(to: UInt8.self)
+      let row = CVPixelBufferGetBytesPerRow(frame)
+      let x = 48 + max(0, Int((sample.presentationTimeStamp.seconds * 30).rounded()) - 12) * 2
+      XCTAssertGreaterThan(p[row * 225 + 4 * 300], 220)
+      XCTAssertTrue((70...235).contains(p[row * 60 + 4 * (x + 99) + 2]))
+      count += 1
+    }
+    XCTAssertEqual(reader.status, .completed)
+    XCTAssertGreaterThan(count, 12)
+    print("TRACK decoded \(count) verified frames, no black tail")
+  }
+
+  func testMissingFirstTargetDoesNotCreateBlackMovie() async throws {
+    let ci = CIImage(cvPixelBuffer: try Self.buffer())
+    let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
+    let capture = try FilmCapture(
+      size: ci.extent.size,
+      options: .init(masks: [
+        FilmMask(rect: Self.box, follows: true)
+      ]), reference: ref)
+    XCTAssertThrowsError(try capture.push(Self.buffer(show: false), hostTime: hostSeconds()))
+    do {
+      _ = try await capture.finish()
+      XCTFail("No verified frame was captured")
+    } catch { XCTAssertTrue(error.localizedDescription.contains("第一帧")) }
+  }
+
+  func testPostTrackingCutoffRespectsEarlierEdits() throws {
+    var edits = FilmEdits(duration: 8, audio: [])
+    try edits.apply(2, 4, keep: false)
+    var path = ShieldPath(samples: [.init(time: 0, box: Self.box)], lostAt: 5)
+    try edits.addTrack(path)
+    XCTAssertEqual(edits.duration, 3)
+    XCTAssertEqual(edits.sourceTime(2.5), 4.5)
+    XCTAssertEqual(try edits.boxes(at: edits.duration), [Self.box])
+    path.lostAt = 0.01
+    XCTAssertThrowsError(try edits.addTrack(path))
+    XCTAssertEqual(edits.duration, 3)
+  }
+
   static func sample(_ start: Double, frequency: Double) throws -> CMSampleBuffer {
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
     let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
@@ -270,8 +341,10 @@ final class FilmTests: XCTestCase {
           let rect = CGRect(
             x: Int(Double(image.width) * 0.8), y: image.height / 4, width: 1, height: 1)
           ci.render(
-            frame, toBitmap: &pixel, rowBytes: 4, bounds: rect, format: .RGBA8, colorSpace: nil)
-          XCTAssertLessThan(pixel[0], 65)
+            frame, toBitmap: &pixel, rowBytes: 4, bounds: rect, format: .RGBA8,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+          XCTAssertTrue((55...240).contains(pixel[0]), "thumbnail sRGB \(pixel)")
+          XCTAssertGreaterThan(pixel[2], pixel[0])
           XCTAssertEqual(pixel[3], 255)
         }
         let video = try await asset.loadTracks(withMediaType: .video)
@@ -287,8 +360,8 @@ final class FilmTests: XCTestCase {
           let p = CVPixelBufferGetBaseAddress(frame)!.assumingMemoryBound(to: UInt8.self)
           let row = CVPixelBufferGetBytesPerRow(frame)
           let x = Int(edits.sourceTime(sample.presentationTimeStamp.seconds) * 30) + 48
-          for i in [x + 2, x + 100] { XCTAssertLessThan(p[row * 60 + 4 * i + 2], 60) }
-          XCTAssertLessThan(p[row * 205 + 4 * 360 + 2], 60)
+          for i in [x + 2, x + 100] { XCTAssertTrue((65...235).contains(p[row * 60 + 4 * i + 2])) }
+          XCTAssertTrue((65...235).contains(p[row * 205 + 4 * 360 + 2]))
           XCTAssertGreaterThan(p[row * 250 + 4 * 30], 220)
           CVPixelBufferUnlockBaseAddress(frame, .readOnly)
           frames += 1

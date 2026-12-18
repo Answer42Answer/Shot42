@@ -1,5 +1,37 @@
 import AppKit
 
+struct EditorLayout {
+  static let fullBarWidth: CGFloat = 708
+  let panel: CGRect
+  let viewport: CGRect
+  let barHeight: CGFloat
+  let zoom: CGFloat
+
+  init(image: CGSize, available: CGRect) {
+    let width = max(1, available.width - 32)
+    barHeight = width < Self.fullBarWidth ? 178 : 132
+    let height = max(1, available.height - barHeight - 26)
+    // Long captures stay readable and scroll vertically.
+    let fitWidth = min(1, width / image.width)
+    zoom = image.height > 3 * image.width ? fitWidth : min(fitWidth, height / image.height)
+    let w = ceil(image.width * zoom)
+    let h = min(ceil(image.height * zoom), height)
+    let total = max(min(width, Self.fullBarWidth), w)
+    viewport = CGRect(x: floor((total - w) / 2), y: barHeight, width: w, height: h)
+    panel = CGRect(
+      x: floor(available.midX - total / 2),
+      y: floor(available.midY - (h + barHeight) / 2), width: total, height: h + barHeight)
+  }
+}
+
+// Only unredacted annotations can round-trip through a preview. Once a mask
+// is applied, the card owns just the flattened pixels, never the original.
+struct PreviewLayers {
+  let image: CGImage
+  let scale: CGFloat
+  let marks: [Mark]
+}
+
 extension Mark {
   var extent: CGRect {
     switch tool {
@@ -85,7 +117,8 @@ extension Mark {
 struct EditHistory {
   private var past = [[Mark]]()
   private var future = [[Mark]]()
-  private(set) var marks = [Mark]()
+  private(set) var marks: [Mark]
+  init(marks: [Mark] = []) { self.marks = marks }
   var canUndo: Bool { !past.isEmpty }
   var canRedo: Bool { !future.isEmpty }
   mutating func replace(_ new: [Mark]) {

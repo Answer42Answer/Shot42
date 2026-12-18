@@ -44,18 +44,27 @@ if ! mv "$candidate" "$app"; then
 fi
 codesign --verify --strict "$app"
 echo "$app"
+# Keep rollback available until the new bundle has passed validation. Never
+# leave an installable copy of every past build in Launch Services' search path.
+cleanup_previous() {
+  if [[ -d "$work/previous.bundle" ]]; then
+    rm -rf "$work/previous.bundle"
+  fi
+  rmdir "$work"
+}
 case "$mode" in
-  --build-only) exit 0 ;;
-  --debug) exec xcrun lldb -- "$app/Contents/MacOS/SafeShot" ;;
+  --build-only) cleanup_previous; exit 0 ;;
+  --debug) cleanup_previous; exec xcrun lldb -- "$app/Contents/MacOS/SafeShot" ;;
   --settings|--request-access) open -n "$app" --args "$mode" ;;
   *) open -n "$app" ;;
 esac
-if [[ "$mode" == --logs ]]; then
-  exec /usr/bin/log stream --info --style compact --predicate 'process == "SafeShot"'
-fi
 sleep 1
 ps -axo comm= | grep -Fx "$app/Contents/MacOS/SafeShot" >/dev/null || {
   echo "Safe Shot 启动验证未通过" >&2
   exit 1
 }
-echo "Safe Shot 已在菜单栏运行。"
+cleanup_previous
+echo "Safe Shot 已启动。"
+if [[ "$mode" == --logs ]]; then
+  exec /usr/bin/log stream --info --style compact --predicate 'process == "SafeShot"'
+fi

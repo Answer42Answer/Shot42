@@ -35,7 +35,6 @@
       }
       do {
         ShotTheme.light.select()
-        UserDefaults.standard.set(ShotMaterial.glass.rawValue, forKey: ShotMaterial.key)
         NSApp.activate(ignoringOtherApps: true)
         showSettings()
         guard let settings else { throw ShotError.render }
@@ -68,11 +67,6 @@
         guard settings.isVisible else { throw FilmError("重新打开未显示设置") }
         line("Reopen brings settings to front")
         await snap(settings, "general")
-        UserDefaults.standard.set(ShotMaterial.frost.rawValue, forKey: ShotMaterial.key)
-        await snap(settings, "general-frost")
-        UserDefaults.standard.set(ShotMaterial.solid.rawValue, forKey: ShotMaterial.key)
-        await snap(settings, "general-solid")
-        UserDefaults.standard.set(ShotMaterial.glass.rawValue, forKey: ShotMaterial.key)
         ShotTheme.dark.select()
         await snap(settings, "general-dark")
         guard ShotTheme.current() == .dark,
@@ -164,15 +158,10 @@
         key(canvas, 46, "m")
         await snap(editor, "editor-dark")
         let darkPNG = try canvas.result().png
-        UserDefaults.standard.set(ShotMaterial.frost.rawValue, forKey: ShotMaterial.key)
-        await snap(editor, "editor-frost")
-        UserDefaults.standard.set(ShotMaterial.solid.rawValue, forKey: ShotMaterial.key)
-        await snap(editor, "editor-solid")
         ShotTheme.light.select()
-        UserDefaults.standard.set(ShotMaterial.glass.rawValue, forKey: ShotMaterial.key)
         await snap(editor, "editor-light")
         guard try canvas.result().png == darkPNG else { throw ShotError.render }
-        line("Dark to light and glass to opaque: identical PNG")
+        line("Dark to light: identical PNG")
         ShotTheme.light.select()
         key(canvas, 15, "r")
         await snap(editor, "editor")
@@ -303,14 +292,10 @@
       guard let setup = movies.reviewSetup(image) else { throw ShotError.render }
       await snap(setup, "setup")
       ShotTheme.dark.select()
-      movies.tool = .follow
       await snap(setup, "setup-dark")
-      setup.setFrame(
-        CGRect(origin: setup.frame.origin, size: CGSize(width: 812, height: 532)), display: true)
-      guard setup.minSize.width >= 812, setup.minSize.height >= 532 else {
-        throw FilmError("setup minimum \(setup.minSize) / \(setup.contentMinSize)")
+      guard setup.styleMask.contains(.titled) == false, setup.frame.height <= 190 else {
+        throw FilmError("开录前应只显示浮动工具栏")
       }
-      await snap(setup, "setup-small")
       movies.endReview()
 
       let size = CGSize(width: image.width, height: image.height)
@@ -367,7 +352,7 @@
       }
       await snap(edit, "studio-small")
       guard !model.thumbnails.isEmpty else { throw ShotError.render }
-      guard edit.frame.width >= 856, setup.frame.width >= 812 else { throw ShotError.render }
+      guard edit.frame.width >= 856 else { throw ShotError.render }
       func waitForPreview() async throws {
         let deadline = Date().addingTimeInterval(8)
         try await Task.sleep(for: .milliseconds(100))

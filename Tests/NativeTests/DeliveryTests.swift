@@ -1,0 +1,116 @@
+import AppKit
+import SwiftUI
+import XCTest
+
+@testable import SafeShot
+
+final class DeliveryTests: XCTestCase {
+  @MainActor func testAutomaticCopyAndPrivatePreview() async throws {
+    let suite = "studio.safeshot.test." + UUID().uuidString
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    let board = NSPasteboard.withUniqueName()
+    defer {
+      prefs.removePersistentDomain(forName: suite)
+      board.releaseGlobally()
+    }
+    let image = try SafeImage(
+      source: Raster(240, 120).image(),
+      crop: CGRect(x: 11, y: 18, width: 83, height: 36), scale: 2, marks: [])
+    let delivery = CaptureDelivery(prefs)
+    XCTAssertEqual(delivery.corner, 3)
+    XCTAssertTrue(delivery.preview)
+    XCTAssertEqual(try delivery.deliver(image, to: board), "已复制")
+    XCTAssertEqual(board.data(forType: .png), image.png)
+    prefs.set(false, forKey: "preview")
+    XCTAssertFalse(CaptureDelivery(prefs).preview)
+    prefs.set(false, forKey: "autoCopy")
+    let privateMode = CaptureDelivery(prefs)
+    XCTAssertTrue(privateMode.preview)
+    let count = board.changeCount
+    XCTAssertEqual(try privateMode.deliver(image, to: board), "已截图")
+    XCTAssertEqual(board.changeCount, count)
+  }
+
+  func testBorderlessLayoutOnOffsetScreenAndLongCapture() {
+    let screen = CGRect(x: -1300, y: -440, width: 1280, height: 720)
+    for size in [
+      CGSize(width: 80, height: 60), CGSize(width: 4800, height: 3700),
+      CGSize(width: 500, height: 15000),
+    ] {
+      let layout = EditorLayout(image: size, available: screen)
+      XCTAssertTrue(screen.contains(layout.panel))
+      XCTAssertEqual(layout.viewport.minY, layout.barHeight)
+      XCTAssertEqual(layout.viewport.maxY, layout.panel.height)
+      XCTAssertEqual(layout.viewport.width, ceil(layout.zoom * size.width))
+      XCTAssertLessThanOrEqual(layout.viewport.height, ceil(layout.zoom * size.height))
+    }
+    let region = CGRect(x: -1200, y: 15, width: 320, height: 160)
+    let bar = RecordingLayout.toolbar(target: region, visible: screen)
+    XCTAssertLessThan(bar.height, 150)
+    XCTAssertTrue(screen.contains(bar))
+    XCTAssertFalse(region.intersects(bar))
+    let wide = CGRect(x: -1400, y: -100, width: 1920, height: 1080)
+    let fit = RecordingLayout.overlay(selected: wide, screen: screen)
+    XCTAssertTrue(screen.contains(fit))
+    XCTAssertEqual(fit.width / fit.height, wide.width / wide.height, accuracy: 0.01)
+  }
+
+  @MainActor func testPinnedImageNeedsAnExplicitUnpin() async throws {
+    _ = NSApplication.shared
+    let view = PinnedImage(frame: CGRect(x: 0, y: 0, width: 140, height: 90))
+    var closed = false
+    view.close = { closed = true }
+    view.layoutSubtreeIfNeeded()
+    view.rightMouseDown(
+      with: try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: .rightMouseDown,
+          location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+          eventNumber: 1, clickCount: 1, pressure: 1)))
+    XCTAssertFalse(closed)
+    let button = try XCTUnwrap(view.subviews.compactMap { $0 as? NSButton }.first)
+    XCTAssertTrue(view.bounds.contains(button.frame))
+    XCTAssertTrue(view.hitTest(CGPoint(x: button.frame.midX, y: button.frame.midY)) === button)
+    button.performClick(nil)
+    XCTAssertTrue(closed)
+  }
+
+  @MainActor func testEditorToolsFitWithoutShowingTheEditor() async {
+    _ = NSApplication.shared
+    for width in [600.0, 704.0, 1280.0] {
+      let layout = EditorLayout(
+        image: CGSize(width: 120, height: 100),
+        available: CGRect(x: 0, y: 0, width: width, height: 720))
+      for tool in [Tool.select, .mask, .arrow, .text] {
+        let controls = Controls()
+        controls.editor = true
+        controls.compact = layout.panel.width < EditorLayout.fullBarWidth
+        controls.tool = tool
+        if tool == .arrow || tool == .text { controls.selection = tool }
+        let host = NSHostingView(rootView: Toolbar(c: controls))
+        let size = host.fittingSize
+        XCTAssertLessThanOrEqual(size.width, layout.panel.width, tool.title)
+        XCTAssertLessThanOrEqual(size.height, layout.barHeight, tool.title)
+      }
+    }
+  }
+
+  @MainActor func testRecordingBarFitsWithoutOpeningAnyWindows() async {
+    _ = NSApplication.shared
+    let owner = SafeShotApp()
+    let model = owner.movies
+    model.options.masks = [.init(rect: FilmMask.unit)]
+    for width in [600.0, 740.0, 1280.0] {
+      let display = CGRect(x: 0, y: 0, width: width, height: 680)
+      let bar = RecordingLayout.toolbar(target: display, visible: display)
+      let view = NSHostingView(
+        rootView: RecordingSetup(
+          model: model,
+          name: "窗口 · Safe Shot 测试窗口", compact: bar.width < 730))
+      let size = view.fittingSize
+      print("Recording toolbar \(size) inside \(bar.size)")
+      XCTAssertLessThanOrEqual(size.width, bar.width)
+      XCTAssertLessThanOrEqual(size.height, bar.height)
+    }
+  }
+}

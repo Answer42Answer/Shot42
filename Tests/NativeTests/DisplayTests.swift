@@ -1,6 +1,7 @@
 #if DEBUG
   import AppKit
   import ScreenCaptureKit
+  import SwiftUI
   import XCTest
   @testable import SafeShot
 
@@ -102,6 +103,9 @@
         // Use the same region canvas, target mapping and window-only capture
         // path as the live shortcut. Allow only the synthetic test window.
         let app = SafeShotApp()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        app.reviewClipboard = pasteboard
         let panel = ShotPanel(screen.frame)
         let canvas = CanvasView(full, scale: d.scale)
         panel.contentView = canvas
@@ -139,14 +143,15 @@
         try click(.leftMouseUp)
         let waitUntil = Date().addingTimeInterval(4)
         while app.busy && Date() < waitUntil { try await Task.sleep(for: .milliseconds(30)) }
-        let editor = try XCTUnwrap(app.editor)
-        XCTAssertEqual(editor.screen, screen)
-        let contentView = try XCTUnwrap(editor.contentView)
-        let scroll = try XCTUnwrap(contentView.subviews.compactMap { $0 as? NSScrollView }.first)
-        let captured = try XCTUnwrap(scroll.documentView as? CanvasView)
-        XCTAssertEqual(captured.source.width, one.width)
-        XCTAssertEqual(captured.source.height, one.height)
-        let actual = try Raster(captured.source)
+        XCTAssertNil(app.editor)
+        let card = try XCTUnwrap(app.quick?.contentView as? NSHostingView<QuickView>)
+        let captured = card.rootView.safe
+        XCTAssertEqual(app.quick?.screen, screen)
+        XCTAssertEqual(pasteboard.data(forType: .png), captured.png)
+        XCTAssertEqual(captured.image.width, one.width)
+        XCTAssertEqual(captured.image.height, one.height)
+        let actual = try Raster(captured.image)
+        app.clearQuick()
         if actual.w == sample.w && actual.h == sample.h {
           XCTAssertEqual(memcmp(actual.bytes, sample.bytes, sample.w * sample.h * 4), 0)
         }

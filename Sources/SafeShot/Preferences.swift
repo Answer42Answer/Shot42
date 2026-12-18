@@ -186,7 +186,7 @@ struct Preferences: View {
   @AppStorage(DockIcon.key) private var showDock = true
   @State private var dockError = false
   @AppStorage("preview") var preview = true
-  @AppStorage("quick") var quick = false
+  @AppStorage("autoCopy") var autoCopy = true
   @AppStorage("pointer") var pointer = false
   @AppStorage("loupe") var loupe = true
   @AppStorage("snapWindows") var snapWindows = true
@@ -385,7 +385,9 @@ struct Preferences: View {
       Divider()
       SettingSwitch("显示像素放大镜", isOn: $loupe)
       SettingSwitch("包含鼠标指针", isOn: $pointer)
-      SettingSwitch("双击选区直接复制", isOn: $quick)
+      SettingSwitch("截图后自动复制", isOn: $autoCopy)
+      Text(autoCopy ? "截图会在打码前进入剪贴板。处理敏感内容时，可关闭此选项，编辑后再复制。" : "截图只显示预览，点击编辑完成打码后再复制。")
+        .font(.callout).foregroundStyle(.secondary)
     }
     SettingsCard("开始截图", "camera") {
       ForEach(Action.shots) { a in
@@ -418,7 +420,7 @@ struct Preferences: View {
       SettingStepper(title: "字号", unit: "pt", value: $fontSize, range: 10...120)
     }
     SettingsCard("编辑提示", "keyboard") {
-      Text("按 V 选中标注，拖动控制点调整大小，按 Delete 删除。双击文字可修改内容。")
+      Text("直接拖动标注，拖动控制点调整大小，双击文字修改内容。按 Delete 删除，按住 ⌥ 可在标注上新绘制。")
       Text("安全遮挡无法拖移或直接删除。如需重画，请使用 ⌘Z 撤销。").foregroundStyle(.secondary)
     }
   }
@@ -447,13 +449,17 @@ struct Preferences: View {
   }
   @ViewBuilder var previewPage: some View {
     SettingsCard("浮窗", "rectangle.on.rectangle") {
-      SettingSwitch("复制或保存后显示快捷预览", isOn: $preview)
+      SettingSwitch(
+        "截图后显示快捷预览", isOn: Binding(get: { preview || !autoCopy }, set: { preview = $0 })
+      ).disabled(!autoCopy)
+      if !autoCopy { Text("未自动复制时，保留预览以便编辑或保存。").font(.callout).foregroundStyle(.secondary) }
       SettingRow("屏幕位置") {
         Picker("屏幕位置", selection: $corner) {
           ForEach(0..<4, id: \.self) { i in Text(["左上角", "右上角", "左下角", "右下角"][i]).tag(i) }
-        }.pickerStyle(.segmented).disabled(!preview)
+        }.pickerStyle(.segmented).disabled(!preview && autoCopy)
       }
-      SettingStepper(title: "停留时间", unit: "秒", value: $seconds, range: 2...60).disabled(!preview)
+      SettingStepper(title: "停留时间", unit: "秒", value: $seconds, range: 2...60).disabled(
+        !preview && autoCopy)
       Divider()
       Text("指针悬停时暂停计时。点击图片继续编辑，或把已处理的 PNG 拖入其他应用。")
         .font(.callout).foregroundStyle(.secondary)

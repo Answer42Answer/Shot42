@@ -33,13 +33,28 @@ struct FilmMask: Equatable, Identifiable {
     guard !box.isEmpty else { throw FilmError("无法生成遮挡区域。") }
     return box
   }
+  // A stable opaque tile, generated independently of the recorded content.
+  // Anchoring it to the frame avoids flicker as the tracking bounds change.
+  static let tile: CGImage? = {
+    guard let bitmap = try? Raster(240, 240) else { return nil }
+    let mask = Mask(mode: .pixel, step: 12, pad: 0, light: false, seed: 121, palette: .graphite)
+    do {
+      try bitmap.cover(
+        CGRect(x: 0, y: 0, width: 240, height: 240), mask,
+        tones: MaskTones(low: 0x596678, mid: 0x96A5B8, high: 0xD5DFEC))
+      return try bitmap.image()
+    } catch { return nil }
+  }()
+  private static let texture: CIImage = {
+    if let tile { return CIImage(cgImage: tile).applyingFilter("CIAffineTile") }
+    return CIImage(color: CIColor(red: 0.48, green: 0.54, blue: 0.63, alpha: 1))
+  }()
+
   static func cover(_ image: CIImage, boxes: [CGRect]) throws -> CIImage {
     var result = image
     for rect in boxes {
       let area = try pixels(rect, in: image.extent)
-      let solid = CIImage(color: CIColor(red: 0.09, green: 0.08, blue: 0.14, alpha: 1)).cropped(
-        to: area)
-      result = solid.composited(over: result)
+      result = texture.cropped(to: area).composited(over: result)
     }
     return result.cropped(to: image.extent)
   }
@@ -56,6 +71,7 @@ final class FilmTracker {
   private var velocity = CGPoint.zero
   private var reference = [Int]()
   private(set) var lost = false
+  private var contrast = 0
 
   init(box: CGRect, referenceImage: CGImage, context: CIContext) throws {
     guard FilmMask(rect: box).valid else { throw FilmError("追踪框无效。") }
@@ -66,6 +82,8 @@ final class FilmTracker {
       detectedObjectObservation: VNDetectedObjectObservation(boundingBox: FilmMask.flip(box)))
     request.trackingLevel = .accurate
     reference = try signature(CIImage(cgImage: referenceImage), box)
+    let mean = reference.reduce(0, +) / reference.count
+    contrast = reference.reduce(0) { $0 + abs($1 - mean) }
     guard (reference.max() ?? 0) - (reference.min() ?? 0) >= 28 else {
       throw FilmError("追踪目标缺少明显特征，请扩大选框或改用固定遮挡。")
     }
@@ -93,10 +111,29 @@ final class FilmTracker {
       return (r + g * 2 + b) / 4
     }
   }
+  private func matches(_ image: CIImage, _ box: CGRect, precise: Bool) throws -> Bool {
+    guard FilmMask(rect: box).valid else { return false }
+    let values = try signature(image, box)
+    let difference = zip(reference, values).reduce(0) { $0 + abs($1.0 - $1.1) }
+    // Keep flat areas from matching a mostly white field after the text has gone.
+    let variation = (values.max() ?? 0) - (values.min() ?? 0)
+    guard variation >= 20 else { return false }
+    if precise { return difference <= min(reference.count * 6, contrast / 4) }
+    return difference <= min(reference.count * 32, max(reference.count * 4, contrast))
+  }
+
   func next(_ buffer: CVPixelBuffer) -> CGRect? {
     guard !lost else { return nil }
     lost = true
+    let frame = CIImage(cvPixelBuffer: buffer)
     do {
+      // Screen content often stays still for minutes. In particular, a screenshot
+      // followed by an identical stream frame need not produce a Vision motion result.
+      if try matches(frame, previous, precise: true) {
+        lost = false
+        return previous.insetBy(dx: -original.width * 0.12, dy: -original.height * 0.15)
+          .intersection(FilmMask.unit)
+      }
       try sequence.perform([request], on: buffer)
       guard let result = request.results?.first as? VNDetectedObjectObservation,
         result.confidence >= 0.65
@@ -108,24 +145,16 @@ final class FilmTracker {
         abs(next.midX - previous.midX) <= max(0.045, previous.width * 0.85),
         abs(next.midY - previous.midY) <= max(0.045, previous.height * 0.85)
       else { return nil }
-      let frame = CIImage(cvPixelBuffer: buffer)
-      func matches(_ candidate: CGRect) throws -> Bool {
-        guard FilmMask.unit.contains(candidate) else { return false }
-        let values = try signature(frame, candidate)
-        let difference = zip(reference, values).reduce(0) { $0 + abs($1.0 - $1.1) }
-        return difference <= reference.count * 32
-      }
-      // Vision's scale estimate jitters on scrolling text. Verify a second
-      // original-size patch inside the expanded cover, without relaxing the threshold.
       let predicted = CGRect(
         x: next.midX + velocity.x - original.width / 2,
         y: next.midY + velocity.y - original.height / 2, width: original.width,
         height: original.height)
       let span = previous.union(next).insetBy(
         dx: -original.width * 0.12, dy: -original.height * 0.15)
-      guard try matches(next) || (span.contains(predicted) && matches(predicted)) else {
-        return nil
-      }
+      guard
+        try matches(frame, next, precise: false)
+          || (span.contains(predicted) && matches(frame, predicted, precise: false))
+      else { return nil }
       velocity = CGPoint(x: next.midX - previous.midX, y: next.midY - previous.midY)
       request.inputObservation = result
       previous = next
@@ -149,20 +178,19 @@ final class VideoGuard {
     }
   }
   func render(_ input: CVPixelBuffer, into output: CVPixelBuffer) throws {
+    // Never hand an unverified frame to the writer, even if a caller retries.
+    let failure = FilmError("追踪中断，已停在最后一帧可确认的画面。")
+    guard !blocked else { throw failure }
     var boxes = fixed
-    if !blocked {
-      for tracker in followers {
-        guard let r = tracker.next(input) else {
-          blocked = true
-          break
-        }
-        boxes.append(r)
+    for tracker in followers {
+      guard let r = tracker.next(input) else {
+        blocked = true
+        throw failure
       }
+      boxes.append(r)
     }
     let source = CIImage(cvPixelBuffer: input)
-    let frame =
-      blocked
-      ? CIImage(color: .black).cropped(to: source.extent) : try FilmMask.cover(source, boxes: boxes)
+    let frame = try FilmMask.cover(source, boxes: boxes)
     guard CVPixelBufferGetWidth(output) == CVPixelBufferGetWidth(input),
       CVPixelBufferGetHeight(output) == CVPixelBufferGetHeight(input)
     else { throw FilmError("录屏大小发生变化。") }

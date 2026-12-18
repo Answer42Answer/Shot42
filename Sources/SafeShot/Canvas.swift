@@ -39,6 +39,7 @@ final class CanvasView: NSView {
   var output: ((Output) -> Void)?
   var focusScreen: (() -> Void)?
   var wantLong = false
+  var completeOnRelease = false
   var windowTargets: [WindowPicker.Candidate] = []
   var pickWindow: ((CGWindowID) -> Void)?
   var broadcastHover: ((CGWindowID?) -> Void)?
@@ -104,10 +105,19 @@ final class CanvasView: NSView {
     if fixed { crop = bounds }
   }
   required init?(coder: NSCoder) { fatalError() }
-  func attachBar(to container: NSView) {
+  var previewLayers: PreviewLayers? {
+    guard fixed, !marks.isEmpty, !marks.contains(where: { $0.tool == .mask }) else { return nil }
+    return PreviewLayers(image: source, scale: scale, marks: marks)
+  }
+  func restore(_ layers: [Mark]) {
+    guard fixed, marks.isEmpty, !layers.contains(where: { $0.tool == .mask }) else { return }
+    edits = EditHistory(marks: layers)
+    refresh()
+  }
+  func attachBar(to container: NSView, height: CGFloat) {
     container.addSubview(toolbar)
-    controls.compact = container.bounds.width < 660
-    toolbar.frame = CGRect(x: 0, y: 0, width: container.bounds.width, height: 116)
+    controls.compact = container.bounds.width < EditorLayout.fullBarWidth
+    toolbar.frame = CGRect(x: 0, y: 0, width: container.bounds.width, height: height)
     toolbar.autoresizingMask = [.width, .maxYMargin]
     toolbar.isHidden = false
   }
@@ -208,7 +218,7 @@ final class CanvasView: NSView {
     if m.tool == .mask { prepared = nil }
     touchingStyle = m.tool == .mask
     edits.replace(marks + [m])
-    refresh()
+    selectObject(m.tool == .mask ? nil : marks.count - 1)
   }
   private func selectObject(_ i: Int?) {
     selected = i
@@ -523,6 +533,24 @@ final class CanvasView: NSView {
         rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited],
         owner: self))
   }
+  private func grip(at p: CGPoint) -> Int? {
+    selection?.grips.firstIndex { hypot($0.x - p.x, $0.y - p.y) <= 8 / zoom }
+  }
+  private func object(at p: CGPoint) -> Int? {
+    let order = marks.indices.reversed()
+    if let stroke = order.first(where: { marks[$0].hit(p, slop: 5 / zoom) }) { return stroke }
+    return order.first { index in
+      let m = marks[index]
+      guard controls.tool == .select || controls.tool == m.tool || selected == index else {
+        return false
+      }
+      if m.tool == .rect { return m.box.contains(p) }
+      return m.tool == .oval && CGPath(ellipseIn: m.box, transform: nil).contains(p)
+    }
+  }
+  private func canSelect(_ event: NSEvent) -> Bool {
+    !space && !marks.isEmpty && controls.tool != .mask && !event.modifierFlags.contains(.option)
+  }
   override func mouseMoved(with e: NSEvent) {
     invalidateLoupe(cursor)
     let cursor = point(e)
@@ -535,6 +563,12 @@ final class CanvasView: NSView {
       trackWindow(at: cursor)
       NSCursor.crosshair.set()
       invalidateLoupe(cursor)
+    } else if fixed && space {
+      NSCursor.openHand.set()
+    } else if canSelect(e), grip(at: cursor) != nil {
+      NSCursor.crosshair.set()
+    } else if canSelect(e), object(at: cursor) != nil {
+      NSCursor.openHand.set()
     } else if !locked && !space,
       let i = handles.firstIndex(where: { hypot($0.x - cursor.x, $0.y - cursor.y) < 7 })
     {
@@ -570,22 +604,27 @@ final class CanvasView: NSView {
     if pendingWindow == nil { focusScreen?() }
     cursor = anchor
     old = crop
-    if controls.tool == .select, !space, !marks.isEmpty {
-      let grip = selection?.grips.firstIndex { hypot($0.x - anchor.x, $0.y - anchor.y) < 7 / zoom }
-      let hit =
-        grip == nil
-        ? marks.indices.reversed().first { marks[$0].hit(anchor, slop: 5 / zoom) } : selected
+    if fixed && space {
+      window?.performDrag(with: e)
+      space = false
+      return
+    }
+    if canSelect(e) {
+      let grip = grip(at: anchor)
+      let hit = grip == nil ? object(at: anchor) : selected
       selectObject(hit)
       if let i = hit {
         if e.clickCount == 2 && marks[i].tool == .text {
           input(marks[i], index: i)
           return
         }
+        NSCursor.closedHand.set()
         manipulation = (i, grip, marks[i])
         return
       }
     }
     if !crop.isEmpty, crop.contains(anchor), controls.tool != .select, !space {
+      if selected != nil { selectObject(nil) }
       let t = controls.tool
       var mark = Mark(
         tool: t, points: [anchor], width: CGFloat(controls.weight),
@@ -599,12 +638,6 @@ final class CanvasView: NSView {
       } else {
         draft = mark
       }
-      return
-    }
-    if !crop.isEmpty, crop.contains(anchor),
-      e.clickCount == 2 && UserDefaults.standard.bool(forKey: "quick")
-    {
-      output?(.copy)
       return
     }
     guard !locked else { return }
@@ -696,6 +729,7 @@ final class CanvasView: NSView {
       return
     }
     if manipulation != nil {
+      NSCursor.openHand.set()
       manipulation = nil
       if let m = moving {
         moving = nil
@@ -734,10 +768,12 @@ final class CanvasView: NSView {
       recordRegion(crop)
       return
     }
-    presentSelection()
     if wantLong {
-      wantLong = false
       output?(.scroll)
+    } else if completeOnRelease {
+      output?(.capture)
+    } else {
+      presentSelection()
     }
   }
   override func performKeyEquivalent(with e: NSEvent) -> Bool {
@@ -789,7 +825,9 @@ final class CanvasView: NSView {
       return
     }
     if recordRegion != nil { return }
-    if crop.isEmpty && !fixed, let t = Tool.allCases.first(where: { $0.key == k }) {
+    if crop.isEmpty && !fixed && !completeOnRelease,
+      let t = Tool.allCases.first(where: { $0.key == k })
+    {
       choose(t)
       return
     }
