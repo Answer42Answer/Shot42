@@ -36,7 +36,7 @@ struct SafeImage {
   }
   func provider() -> NSItemProvider {
     let item = NSItemProvider()
-    item.suggestedName = "Safe Shot.png"
+    item.suggestedName = ShotBrand.name + ".png"
     item.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) {
       [png] done in
       done(png, nil)
@@ -240,8 +240,8 @@ enum ExportSettings {
     let path = UserDefaults.standard.string(forKey: "directory") ?? ""
     return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
   }
-  static func filename(at date: Date = .now) -> String {
-    let raw = UserDefaults.standard.string(forKey: "prefix") ?? ""
+  static func filename(at date: Date = .now, defaults: UserDefaults = .standard) -> String {
+    let raw = defaults.string(forKey: "prefix") ?? ""
     let clean = raw.components(
       separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters)
     )
@@ -250,6 +250,6 @@ enum ExportSettings {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
     f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-    return "\(clean.isEmpty ? "Safe Shot" : String(clean.prefix(40))) \(f.string(from:date)).png"
+    return "\(clean.isEmpty ? ShotBrand.name : String(clean.prefix(40))) \(f.string(from:date)).png"
   }
 }

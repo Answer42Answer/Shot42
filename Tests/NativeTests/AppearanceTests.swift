@@ -4,6 +4,26 @@ import XCTest
 @testable import SafeShot
 
 final class AppearanceTests: XCTestCase {
+  func testShot42BrandRetainsBundleIdentityAndCustomExportPrefix() throws {
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Resources", isDirectory: true)
+    let info =
+      try PropertyListSerialization.propertyList(
+        from: Data(contentsOf: resources.appendingPathComponent("Info.plist")), format: nil)
+      as? [String: Any]
+    XCTAssertEqual(info?["CFBundleIdentifier"] as? String, "studio.safeshot.mac")
+    for key in ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable", "CFBundleIconFile"] {
+      XCTAssertEqual(info?[key] as? String, ShotBrand.name)
+    }
+    let suite = "studio.safeshot.test." + UUID().uuidString
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    XCTAssertTrue(ExportSettings.filename(defaults: prefs).hasPrefix("Shot42 "))
+    prefs.set("调研截图", forKey: "prefix")
+    XCTAssertTrue(ExportSettings.filename(defaults: prefs).hasPrefix("调研截图 "))
+  }
+
   func testAppThemeIsIndependentOfRedactionTexture() throws {
     let suite = "studio.safeshot.test." + UUID().uuidString
     let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))

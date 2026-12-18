@@ -3,6 +3,20 @@ import ScreenCaptureKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ShotBrand {
+  static let name = "Shot42"
+
+  // The menu bar uses a single-colour drawing with wider gaps at 18 pt.
+  static let menuIcon: NSImage? = {
+    guard let url = Bundle.main.url(forResource: "Shot42Template", withExtension: "svg"),
+      let image = NSImage(contentsOf: url)
+    else { return NSImage(systemSymbolName: "viewfinder", accessibilityDescription: name) }
+    image.isTemplate = true
+    image.accessibilityDescription = name
+    return image
+  }()
+}
+
 enum DockIcon {
   static let key = "showDockIcon"
 
@@ -74,9 +88,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     ShotTheme.current().apply()
     MovieWorkspace.purgeAbandoned()
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    item.button?.image = NSImage(
-      systemSymbolName: "viewfinder", accessibilityDescription: "Safe Shot")
-    item.button?.toolTip = "Safe Shot"
+    item.button?.image = ShotBrand.menuIcon
+    item.button?.toolTip = ShotBrand.name
     let menu = NSMenu()
     menu.delegate = self
     item.menu = menu
@@ -85,8 +98,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     appMenu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target =
       self
     appMenu.addItem(
-      withTitle: "退出 Safe Shot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    main.addItem(withTitle: "Safe Shot", action: nil, keyEquivalent: "").submenu = appMenu
+      withTitle: "退出 Shot42", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    main.addItem(withTitle: ShotBrand.name, action: nil, keyEquivalent: "").submenu = appMenu
     let file = NSMenu()
     file.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o").target = self
     file.addItem(
@@ -159,7 +172,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       return .terminateNow
     }
     let alert = NSAlert()
-    alert.messageText = "退出 Safe Shot？"
+    alert.messageText = "退出 Shot42？"
     alert.informativeText = "当前截图、未保存的标注和悬浮贴图都将关闭。"
     alert.window.level = .popUpMenu
     alert.addButton(withTitle: "继续使用")
@@ -217,7 +230,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     prefs.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
     menu.addItem(.separator())
     menu.addItem(
-      withTitle: "退出 Safe Shot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: "退出 Shot42", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
   }
   @objc private func selectTheme(_ sender: NSMenuItem) {
     guard let value = sender.representedObject as? String else { return }
@@ -335,7 +348,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   func report(_ error: Error) {
     NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
-    alert.messageText = "Safe Shot"
+    alert.messageText = ShotBrand.name
     alert.informativeText = error.localizedDescription
     alert.window.level = .popUpMenu
     if case ShotError.permission = error {

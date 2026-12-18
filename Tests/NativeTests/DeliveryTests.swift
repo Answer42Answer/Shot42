@@ -170,7 +170,7 @@ final class DeliveryTests: XCTestCase {
       let view = NSHostingView(
         rootView: RecordingSetup(
           model: model,
-          name: "窗口 · Safe Shot 测试窗口", compact: bar.width < 730))
+          name: "窗口 · Shot42 测试窗口", compact: bar.width < 730))
       let size = view.fittingSize
       print("Recording toolbar \(size) inside \(bar.size)")
       XCTAssertLessThanOrEqual(size.width, bar.width)

@@ -10,7 +10,7 @@ if (( $# != 0 )); then
   fi
   folder=$(cd "$2" && pwd)
 fi
-app="$folder/Safe Shot.app"
+app="$folder/Shot42.app"
 info="$app/Contents/Info.plist"
 if [[ ! -f "$info" ]]; then
   echo '请先运行 ./script/build_and_run.sh --verify 生成发行构建。' >&2
@@ -20,14 +20,14 @@ cmp Resources/Info.plist "$info"
 version=$(plutil -extract CFBundleShortVersionString raw "$info")
 build=$(plutil -extract CFBundleVersion raw "$info")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ ]]
-arch=$(lipo -archs "$app/Contents/MacOS/SafeShot")
+arch=$(lipo -archs "$app/Contents/MacOS/Shot42")
 case "$arch" in
   arm64|x86_64) ;;
   "arm64 x86_64"|"x86_64 arm64") arch=universal ;;
   *) echo "不支持的架构 $arch" >&2; exit 1 ;;
 esac
 
-name="Safe-Shot-$version-macOS-$arch.dmg"
+name="Shot42-$version-macOS-$arch.dmg"
 out="$folder/$name"
 if [[ -e "$out" || -L "$out" ]]; then
   echo "已存在 $out，未覆盖。" >&2
@@ -48,24 +48,24 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-ditto "$app" "$tmp/root/Safe Shot.app"
+ditto "$app" "$tmp/root/Shot42.app"
 ln -s /Applications "$tmp/root/Applications"
-hdiutil create -quiet -volname "Safe Shot $version" -fs HFS+ -format UDZO \
+hdiutil create -quiet -volname "Shot42 $version" -fs HFS+ -format UDZO \
   -srcfolder "$tmp/root" "$tmp/$name"
 hdiutil verify -quiet "$tmp/$name"
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "$tmp/$name"
 attached=true
 [[ -L "$mount/Applications" && "$(readlink "$mount/Applications")" == /Applications ]]
-codesign --verify --strict --deep "$mount/Safe Shot.app"
+codesign --verify --strict --deep "$mount/Shot42.app"
 
 # Check the exact copy a drag install would create, without touching /Applications.
-copy="$tmp/install/Safe Shot.app"
-ditto "$mount/Safe Shot.app" "$copy"
+copy="$tmp/install/Shot42.app"
+ditto "$mount/Shot42.app" "$copy"
 hdiutil detach "$mount" -quiet
 attached=false
 codesign --verify --strict --deep "$copy"
 diff -qr "$app/Contents" "$copy/Contents"
-echo "已验证 Safe Shot $version ($build) $arch 的磁盘映像、应用程序快捷方式、签名与复制结果。"
+echo "已验证 Shot42 $version ($build) $arch 的磁盘映像、应用程序快捷方式、签名与复制结果。"
 mv "$tmp/$name" "$out"
 if [[ "$folder" == "$PWD/dist" ]]; then
   (cd dist && shasum -a 256 "$name")

@@ -95,7 +95,7 @@ struct EditorLayout {
     let w = ShotPanel(panel)
     w.level = .floating
     w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    w.title = "Safe Shot 编辑器"
+    w.title = "Shot42 编辑器"
     w.hasShadow = false  // The transparent window also spans the space around the toolbar.
     w.animationBehavior = .none
     let container = NSView(frame: CGRect(origin: .zero, size: panel.size))

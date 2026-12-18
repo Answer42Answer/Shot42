@@ -1,4 +1,4 @@
-# Safe Shot · 录屏、追踪打码和轻剪辑
+# Shot42 · 录屏、追踪打码和轻剪辑
 
 2026 年 12 月 18 日 · Apple M1 Max · macOS 26.6.2 · Xcode 27.2 · [本机界面](Screenshots/about-0.3.0.png)
 
@@ -36,9 +36,9 @@
 
 ## 产品设计参照
 
-[CleanShot 录屏介绍](https://cleanshot.com/screen-recording)把快速录制与 Studio 精修分开，包含麦克风、系统声音、裁剪、缩放、指针效果、MP4 和 GIF。[更新记录](https://cleanshot.com/changelog)也提到倒计时和暂停恢复。Safe Shot 采用短路径，开录前即可检查取景和敏感范围，录制中只显示状态与控制，停止后自动打开可撤销的剪辑。只需直接保存时按 ⌘S 即可。
+[CleanShot 录屏介绍](https://cleanshot.com/screen-recording)把快速录制与 Studio 精修分开，包含麦克风、系统声音、裁剪、缩放、指针效果、MP4 和 GIF。[更新记录](https://cleanshot.com/changelog)也提到倒计时和暂停恢复。Shot42 采用短路径，开录前即可检查取景和敏感范围，录制中只显示状态与控制，停止后自动打开可撤销的剪辑。只需直接保存时按 ⌘S 即可。
 
-[CleanShot 截图页](https://cleanshot.com/screenshots)介绍了静态遮挡。在上述公开材料中未确认其录屏能自动追踪敏感目标。Safe Shot 采用用户指定目标、在本机逐帧跟随、检测失败时停止写入未确认画面的方案。本版聚焦 MP4、剪切和隐私保护，未实现摄像头画中画、自动缩放、GIF、云分享或多轨工程。
+[CleanShot 截图页](https://cleanshot.com/screenshots)介绍了静态遮挡。在上述公开材料中未确认其录屏能自动追踪敏感目标。Shot42 采用用户指定目标、在本机逐帧跟随、检测失败时停止写入未确认画面的方案。本版聚焦 MP4、剪切和隐私保护，未实现摄像头画中画、自动缩放、GIF、云分享或多轨工程。
 
 ## 隐私边界和实现
 

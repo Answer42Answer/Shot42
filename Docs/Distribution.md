@@ -1,4 +1,4 @@
-# Safe Shot 的 macOS 发行流程
+# Shot42 的 macOS 发行流程
 
 日常开发沿用 `./script/build_and_run.sh --verify` 和本地开发签名。发行脚本从源代码另建应用，不覆盖正在使用的开发包，不修改屏幕或麦克风的系统授权。
 

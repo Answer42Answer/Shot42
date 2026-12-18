@@ -642,12 +642,16 @@ private final class MovieWindow: NSWindow {
     func endReview() { reset() }
   #endif
   private func updateStatus() {
-    let symbol =
-      canPause || phase == .countdown || phase == .starting
-      ? (paused ? "pause.circle.fill" : "record.circle.fill") : "viewfinder"
-    owner.item?.button?.image = NSImage(
-      systemSymbolName: symbol, accessibilityDescription: "Safe Shot")
-    owner.item?.button?.contentTintColor = symbol == "viewfinder" ? nil : .systemRed
+    guard let button = owner.item?.button else { return }
+    let active = canPause || phase == .countdown || phase == .starting
+    if active {
+      button.image = NSImage(
+        systemSymbolName: paused ? "pause.circle.fill" : "record.circle.fill",
+        accessibilityDescription: paused ? "Shot42 已暂停录制" : "Shot42 录屏")
+    } else {
+      button.image = ShotBrand.menuIcon
+    }
+    button.contentTintColor = active ? .systemRed : nil
   }
   private func showControls(_ target: CaptureTarget) {
     showLiveSelection()

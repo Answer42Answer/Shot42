@@ -3,14 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . script/compile.sh
 compile_shot debug
-app="$PWD/.build/Safe Shot Review.app"
+app="$PWD/.build/Shot42 Review.app"
 dir=$(mktemp -d "$PWD/.build/review-XXXXXX")
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 "$bin/SafeShot" "$app/Contents/MacOS/SafeShot"
-cp Resources/Info.plist "$app/Contents/Info.plist"
+assemble_shot "$app"
 plutil -replace CFBundleIdentifier -string studio.safeshot.review "$app/Contents/Info.plist"
 plutil -remove CFBundleDocumentTypes "$app/Contents/Info.plist"
-iconutil -c icns Resources/SafeShot.iconset -o "$app/Contents/Resources/SafeShot.icns"
 codesign --force --sign - "$app"
 echo "$dir"
 open -n "$app" --env SHOT_REVIEW="$dir" --args --ui-review "$@"

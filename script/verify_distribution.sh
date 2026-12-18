@@ -22,8 +22,8 @@ trap cleanup EXIT
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "$dmg"
 attached=true
 [[ -L "$mount/Applications" && "$(readlink "$mount/Applications")" == /Applications ]]
-app="$work/Safe Shot.app"
-ditto "$mount/Safe Shot.app" "$app"
+app="$work/Shot42.app"
+ditto "$mount/Shot42.app" "$app"
 hdiutil detach -quiet "$mount"
 attached=false
 cmp Resources/Info.plist "$app/Contents/Info.plist"

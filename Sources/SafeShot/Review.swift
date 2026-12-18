@@ -244,7 +244,7 @@
         c.windowTargets = [
           .init(
             id: 42, rect: CGRect(x: 40, y: 28, width: 745, height: 410),
-            name: "Safe Shot")
+            name: "Shot42")
         ]
         c.pickWindow = { _ in line("FAIL drag captured window") }
         c.mouseMoved(with: hover)

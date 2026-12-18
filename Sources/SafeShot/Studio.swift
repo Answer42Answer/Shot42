@@ -279,7 +279,7 @@ import UniformTypeIdentifiers
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.mpeg4Movie]
     panel.nameFieldStringValue =
-      "Safe Shot "
+      ShotBrand.name + " "
       + Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
       .replacingOccurrences(of: ":", with: "-") + ".mp4"
     panel.directoryURL = ExportSettings.directory

@@ -44,7 +44,7 @@ else
   work="$PWD/.build/notary-$version-$build-$(git rev-parse HEAD)-$signer"
   mkdir -p "$work"
 fi
-app="$work/Safe Shot.app"
+app="$work/Shot42.app"
 if [[ ! -f "$work/app-signed" ]]; then
   ./script/check.sh
   xcrun swift test
@@ -52,12 +52,12 @@ if [[ ! -f "$work/app-signed" ]]; then
   SAFE_SHOT_NATIVE=1 compile_shot release
   assemble_shot "$app"
   codesign --force --sign "$signer" --identifier studio.safeshot.mac --options runtime \
-    "$timestamp" --entitlements Resources/SafeShot.entitlements "$app"
+    "$timestamp" --entitlements Resources/Shot42.entitlements "$app"
   touch "$work/app-signed"
 fi
 codesign --verify --strict --deep -R '=anchor apple generic and identifier "studio.safeshot.mac"' "$app"
 xcrun swift script/verify_signature.swift "$app"
-echo "已验证 Safe Shot $version ($build) 强化运行时与音频输入授权。"
+echo "已验证 Shot42 $version ($build) 强化运行时与音频输入授权。"
 if [[ "$mode" == --rehearse ]]; then
   ./script/package_dmg.sh --from "$work"
   echo "仅供演练，未调用 Apple 公证服务，不可发布。$work"
@@ -89,15 +89,15 @@ notarize() {
 }
 codesign --verify --strict -R '=certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
 codesign -dvv "$app" 2>&1 | grep '^Timestamp=' >/dev/null || fail '缺少 Apple 可信时间戳。'
-arch=$(lipo -archs "$app/Contents/MacOS/SafeShot")
+arch=$(lipo -archs "$app/Contents/MacOS/Shot42")
 if [[ "$arch" == *" "* ]]; then arch=universal; fi
-name="Safe-Shot-$version-macOS-$arch.dmg"
+name="Shot42-$version-macOS-$arch.dmg"
 dmg="$work/$name"
 [[ ! -e "dist/$name" && ! -L "dist/$name" ]] || fail "dist/$name 已存在，未覆盖。"
 if [[ ! -f "$work/app.submit.json" ]]; then
-  ditto -c -k --keepParent "$app" "$work/SafeShot.zip"
+  ditto -c -k --keepParent "$app" "$work/Shot42.zip"
 fi
-notarize app "$work/SafeShot.zip"
+notarize app "$work/Shot42.zip"
 if ! xcrun stapler validate "$app" >/dev/null 2>&1; then xcrun stapler staple "$app"; fi
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose "$app"

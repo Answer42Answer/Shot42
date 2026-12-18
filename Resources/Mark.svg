@@ -1,16 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-<defs>
-<linearGradient id="p" x2=".42" y2="1"><stop stop-color="#ad9bff"/><stop offset=".55" stop-color="#7055ed"/><stop offset="1" stop-color="#3f24c2"/></linearGradient>
-<linearGradient id="g" x2=".6" y2="1"><stop stop-color="white" stop-opacity=".76"/><stop offset=".65" stop-color="white" stop-opacity=".1"/><stop offset="1" stop-color="white" stop-opacity=".46"/></linearGradient>
-</defs>
-<rect x="10" y="10" width="108" height="108" rx="27" fill="url(#p)"/>
-<rect x="12" y="12" width="104" height="104" rx="25" fill="none" stroke="url(#g)" stroke-width="2"/>
-<g stroke="#fff" stroke-width="7" stroke-linecap="round" fill="none">
-<path d="M32 48v-6q0-10 10-10h6M80 32h6q10 0 10 10v6M96 80v6q0 10-10 10h-6M48 96h-6q-10 0-10-10v-6"/>
-</g>
-<g fill="white">
-<rect x="44" y="44" width="18" height="18" rx="5" opacity=".68"/>
-<rect x="66" y="44" width="18" height="18" rx="5"/>
-<rect x="44" y="66" width="18" height="18" rx="5"/>
-<rect x="66" y="66" width="18" height="18" rx="5" opacity=".4"/>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Shot42</title>
+  <defs>
+    <linearGradient id="iris" x1=".19" y1="0" x2=".72" y2="1">
+      <stop stop-color="#897BFB"/><stop offset=".35" stop-color="#7455FA"/>
+      <stop offset=".68" stop-color="#5835DB"/><stop offset="1" stop-color="#35169D"/>
+    </linearGradient>
+    <radialGradient id="pool" cx=".9" cy=".88" r=".76">
+      <stop stop-color="#5369FF"/><stop offset=".83" stop-color="#684AFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1=".28" x2=".68" y2="1">
+      <stop stop-color="#FFF" stop-opacity=".9"/><stop offset=".48" stop-color="#C7D5FF" stop-opacity=".18"/>
+      <stop offset=".88" stop-color="#4A2CC5" stop-opacity=".1"/><stop offset="1" stop-color="#C3C1FF" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="crystal" x1=".19" x2=".67" y2="1">
+      <stop stop-color="#FFF"/><stop offset=".5" stop-color="#DFDFFF"/><stop offset="1" stop-color="#A5B9FF"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1=".2" x2=".8" y2=".57">
+      <stop stop-color="#B4EDFF" stop-opacity=".02"/><stop offset=".6" stop-color="#D2DCFF" stop-opacity=".10"/><stop offset="1" stop-color="#DEDAFF" stop-opacity=".26"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".05" cy=".43" r=".7">
+      <stop stop-color="#AAAFFF" stop-opacity=".39"/><stop offset="1" stop-color="#8383FF" stop-opacity="0"/>
+    </radialGradient>
+    <path id="surface" d="M387 100H637C734 100 787 107 834 139C887 175 924 228 924 387V637C924 796 887 849 834 885C787 917 734 924 637 924H387C290 924 237 917 190 885C137 849 100 796 100 637V387C100 228 137 175 190 139C237 107 290 100 387 100Z"/>
+    <path id="brackets" d="M352 235H288C239 235 208 266 208 315V342 M672 235H736C785 235 816 266 816 315V342 M816 682V709C816 758 785 789 736 789H672 M352 789H288C239 789 208 758 208 709V682"/>
+    <!-- Outlined 4 and 2 from DingTalk JinBuTi Regular, 1000 UPM. -->
+    <path id="digits" d="M210 -715L325 -715L179 -258L387 -258L443 -715L561 -715L505 -258L592 -258L579 -148L492 -148L469 36L351 36L374 -148L36 -148L47 -236ZM1076 -498Q1081 -549 1050.5 -577Q1020 -605 953 -605Q857 -605 771 -590L785 -703Q881 -715 966 -715Q1082 -715 1138.5 -661Q1195 -607 1195 -524Q1195 -508 1194 -500Q1186 -437 1160 -395Q1134 -353 1091 -323.5Q1048 -294 977 -262Q926 -239 892.5 -217Q859 -195 836 -160Q813 -125 806 -74L1137 -74L1124 36L676 36L691 -74Q707 -176 770.5 -242.5Q834 -309 920 -346Q978 -372 1005.5 -387.5Q1033 -403 1052 -429Q1071 -455 1076 -498Z"/>
+  </defs>
+  <use xlink:href="#surface" fill="url(#iris)"/>
+  <use xlink:href="#surface" fill="url(#pool)"/>
+  <use xlink:href="#surface" fill="url(#glow)"/>
+  <path d="M102 650V387Q102 196 209 132Q250 104 387 102H637C757 102 829 111 877 185C716 177 513 288 407 421C313 538 209 620 102 650Z" fill="url(#light)"/>
+  <use xlink:href="#surface" transform="translate(5.12 5.12) scale(.99)" fill="none" stroke="url(#rim)" stroke-width="8"/>
+  <g id="finder" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <use xlink:href="#brackets" stroke="url(#crystal)" stroke-width="44"/>
+    <use xlink:href="#brackets" stroke="#FFF" opacity=".38" stroke-width="38"/>
+  </g>
+  <use id="monogram" xlink:href="#digits" transform="translate(241.18 661.38) scale(.44)" fill="#FFF" stroke="#FFF" stroke-width="20" stroke-linejoin="round"/>
+</svg>

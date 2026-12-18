@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-echo 'Safe Shot · Apple 公证设置'
+echo 'Shot42 · Apple 公证设置'
 echo '凭据由 Apple 的 notarytool 验证后存入本机钥匙串。可用 Control-C 取消。'
 echo '使用 Apple 账户时，若询问 API 密钥文件路径，请直接按回车。'
 echo '请到 https://account.apple.com 的「登录和安全 → App 专用密码」生成专用密码。'

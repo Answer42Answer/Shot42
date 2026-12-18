@@ -213,7 +213,7 @@ struct Preferences: View {
   @AppStorage("corner") var corner = 3
   @AppStorage("palette") var palette = Palette.surround.rawValue
   @AppStorage("directory") var directory = ""
-  @AppStorage("prefix") var prefix = "Safe Shot"
+  @AppStorage("prefix") var prefix = ShotBrand.name
   @State var allowed = false
   @State var login = SMAppService.mainApp.status
   @State var loginError = ""
@@ -237,7 +237,7 @@ struct Preferences: View {
         HStack(spacing: 9) {
           Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
           VStack(alignment: .leading, spacing: 2) {
-            Text("Safe Shot").font(.system(size: 15, weight: .semibold))
+            Text(ShotBrand.name).font(.system(size: 15, weight: .semibold))
             Text(
               Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                 ?? ""
@@ -339,14 +339,14 @@ struct Preferences: View {
         }
       }
       if !allowed {
-        Text("授权后请重新打开 Safe Shot。编辑本地图片无需屏幕权限。")
+        Text("授权后请重新打开 Shot42。编辑本地图片无需屏幕权限。")
           .foregroundStyle(.secondary).font(.callout)
       }
     }
     SettingsCard("常用选项", "slider.horizontal.3") {
       SettingSwitch("截图时悬停高亮窗口", isOn: $snapWindows)
       SettingSwitch(
-        "在 Dock 中显示 Safe Shot",
+        "在 Dock 中显示 Shot42",
         isOn: Binding(
           get: { showDock },
           set: { enabled in
@@ -356,11 +356,11 @@ struct Preferences: View {
       if dockError {
         Text("无法更改 Dock 图标，已保留原设置。").foregroundStyle(.secondary)
       } else if !showDock {
-        Text("仍可从菜单栏打开。若图标被隐藏，再次打开 Safe Shot 即可回到当前任务或设置。")
+        Text("仍可从菜单栏打开。若图标被隐藏，再次打开 Shot42 即可回到当前任务或设置。")
           .font(.callout).foregroundStyle(.secondary)
       }
       SettingSwitch(
-        "登录时启动 Safe Shot",
+        "登录时启动 Shot42",
         isOn: Binding(
           get: { login == .enabled || login == .requiresApproval },
           set: { value in
@@ -514,13 +514,15 @@ struct Preferences: View {
     SettingsCard("", "") {
       VStack(spacing: 12) {
         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 100, height: 100)
-        Text("Safe Shot").font(.title.bold())
-        Text("Capture anything. Reveal only what you want.")
-        Text(
-          "版本 "
-            + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-              ?? "")
-        ).font(.callout).foregroundStyle(.secondary)
+        Text(ShotBrand.name).font(.title.bold())
+        Text("随心截取，只分享你想分享的。")
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+          as? String,
+          let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        {
+          Text("版本 \(version)（\(build)）").font(.callout).foregroundStyle(.secondary)
+        }
+        Text("Answer42 · 答案42").font(.caption.weight(.medium)).foregroundStyle(.secondary)
       }.padding(24).frame(maxWidth: .infinity)
     }
   }

@@ -1,9 +1,9 @@
 // swift-tools-version: 5.10
 import PackageDescription
 let package = Package(
-    name: "SafeShot",
+    name: "Shot42",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "SafeShot", targets: ["SafeShot"])],
+    products: [.executable(name: "Shot42", targets: ["SafeShot"])],
     targets: [
         .target(name: "Pixels"),
         .executableTarget(name: "SafeShot", dependencies: ["Pixels"]),

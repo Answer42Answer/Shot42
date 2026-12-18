@@ -1,6 +1,6 @@
 <!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; img-src data: blob:">
-<title>Safe Shot · 本地打码</title>
+<title>Shot42 · 本地打码</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#25243b;font:14px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;min-height:100svh;background:#cdc6f3 radial-gradient(ellipse at 8% 91%,#ab9dfd,transparent 58%),linear-gradient(126deg,#e9eaff,#ccc8ff 45%,#9da8ec);overflow-x:hidden}
 body{background:radial-gradient(ellipse at 90% 120%,#a4adfb,transparent 63%),radial-gradient(ellipse at 9% 25%,#fff6eb,transparent 60%),linear-gradient(125deg,#f1dcfe,#c2b9ec 56%,#e4e7ff)}
@@ -21,7 +21,7 @@ nav{padding:6px;gap:3px;margin-top:26px;z-index:1}nav button{padding:10px 16px;j
 @media(max-width:680px){header{padding:15px 12px}.brand{font-size:17px;gap:2px}.brand img{width:32px}header button{font-size:12px;padding:9px 10px}nav{flex-wrap:wrap;justify-content:center;max-width:95vw}nav button{font-size:12px;padding:9px 8px}nav i{display:none}canvas{max-width:94vw;border-radius:7px}#opt{gap:6px;flex-wrap:wrap;justify-content:center;max-width:94vw}input{width:48px}#opt{padding:5px 10px;font-size:11px;gap:4px}#light{padding:9px 5px}main{min-height:calc(100svh - 128px)}}
 @media(prefers-reduced-motion:reduce){button{transition:none!important;transform:none!important}}
 </style>
-<header><div class=brand><img src="data:image/png;base64,ICON">Safe Shot</div><div class=row>
+<header><div class=brand><img src="data:image/png;base64,ICON">Shot42</div><div class=row>
 <input id=file type=file accept="image/png,image/jpeg,image/webp" hidden>
 <button class=glass id=load><svg viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v11H3z"/></svg>打开图片</button>
 <button class=main id=save><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>导出 PNG</button></div></header>
@@ -95,6 +95,6 @@ $('file').onchange=async e=>{let f=e.target.files[0];if(!f)return;e.target.value
 try{let im=await createImageBitmap(f)
 if(im.width*im.height>24000000||Math.max(im.width,im.height)>16000)throw Error()
 canvas.style.borderRadius='0';source.width=im.width;source.height=im.height;source.getContext('2d').drawImage(im,0,0);im.close();historyList=[];forward=[];draft=start=null;paint();$('notice').textContent='拖动添加遮挡，至少一处才可导出。'}catch{$('notice').textContent='无法打开，请使用 2400 万像素以内的 PNG 或 JPEG。'}}
-$('save').onclick=()=>{paint();if($('save').disabled)return;canvas.toBlob(blob=>{if(!blob)return;let a=document.createElement('a');a.download='Safe-Shot.png';a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)},'image/png')}
+$('save').onclick=()=>{paint();if($('save').disabled)return;canvas.toBlob(blob=>{if(!blob)return;let a=document.createElement('a');a.download='Shot42.png';a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)},'image/png')}
 try{engine=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob('WASMCODE'),c=>c.charCodeAt(0)))).exports;sample();paint()}catch{$('save').disabled=$('load').disabled=true;$('notice').textContent='请使用支持 WebAssembly 的浏览器打开。'}
 </script></html>
