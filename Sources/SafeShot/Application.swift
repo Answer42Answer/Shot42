@@ -16,6 +16,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   var item: NSStatusItem!
+  lazy var movies = MovieController(owner: self)
   let keys = HotKeys()
   var settings: NSWindow?
   var panels: [ShotPanel] = []
@@ -46,6 +47,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       "corner": 3, "weight": 3, "fontSize": 20, "step": 12, "pad": 4, "preview": true, "seconds": 6,
       "loupe": true,
     ])
+    MovieWorkspace.purgeAbandoned()
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = NSImage(
       systemSymbolName: "viewfinder", accessibilityDescription: "Safe Shot")
@@ -97,6 +99,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
   }
   @objc func screenChanged() {
+    movies.screenChanged()
     if !panels.isEmpty {
       closeCapture()
       feedback("显示器已改变")
@@ -104,6 +107,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if let scrolling { scrolling.end(scrolling.status.ready) }
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if movies.engaged {
+      movies.bringForward()
+      return .terminateCancel
+    }
     guard busy || !panels.isEmpty || editor != nil || scrolling != nil || !pins.isEmpty else {
       return .terminateNow
     }
@@ -119,7 +126,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     menu.removeAllItems()
     let header = menu.addItem(withTitle: "Safe Shot", action: nil, keyEquivalent: "")
     header.isEnabled = false
-    for a in Action.allCases {
+    let commands = movies.engaged ? Action.controls : Action.shots + Action.movies
+    for a in commands {
+      if a == .recordArea { menu.addItem(.separator()) }
       let key = BindingKey(value: a.shortcut)
       let conflict = keys.failed.contains(a)
       let m = menu.addItem(
@@ -127,9 +136,18 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         keyEquivalent: conflict ? "" : String(key.value.suffix(1)).lowercased())
       m.keyEquivalentModifierMask = key.flags
       m.image = NSImage(systemSymbolName: a.symbol, accessibilityDescription: nil)
+      if a == .recordArea {
+        m.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
+      }
+      if a == .pauseFilm {
+        m.title = movies.paused ? "继续录制" : "暂停录制"
+        m.isEnabled = movies.canPause
+      }
+      if a == .stopFilm { m.title = movies.menuTitle }
       m.tag = a.id
       m.target = self
     }
+    if movies.engaged { return }
     menu.addItem(.separator())
     menu.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o").target = self
     menu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target =
@@ -140,6 +158,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
   @objc func trigger(_ sender: NSMenuItem) { if let a = Action(rawValue: sender.tag) { begin(a) } }
   @objc func showSettings() {
+    if movies.engaged {
+      movies.bringForward()
+      return
+    }
     if settings == nil {
       let view = Preferences(keys: keys, openImage: { [weak self] in self?.openImage() }) {
         [weak self] a in self?.begin(a)
@@ -159,6 +181,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     settings?.makeKeyAndOrderFront(nil)
   }
   @objc func openImage() {
+    if movies.engaged {
+      movies.bringForward()
+      return
+    }
     guard panels.isEmpty, scrolling == nil, !busy else { return }
     if let editor = editor {
       editor.makeKeyAndOrderFront(nil)
@@ -174,7 +200,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if let url = urls.first { loadImage(url) }
   }
   func loadImage(_ url: URL) {
-    guard editor == nil, panels.isEmpty, !busy, scrolling == nil else {
+    guard !movies.engaged, editor == nil, panels.isEmpty, !busy, scrolling == nil else {
       editor?.makeKeyAndOrderFront(nil)
       return
     }
@@ -226,6 +252,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
   }
   func begin(_ a: Action, fromShortcut: Bool = false) {
+    if Action.controls.contains(a) {
+      if a == .pauseFilm { movies.togglePause() } else { movies.stopOrShow() }
+      return
+    }
+    if movies.engaged {
+      movies.bringForward()
+      return
+    }
     guard !busy, panels.isEmpty, scrolling == nil else { return }
     if let editor = editor {
       NSApp.activate(ignoringOtherApps: true)
@@ -237,6 +271,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     clearQuick()
     settings?.orderOut(nil)
     let active = currentScreen
+    if Action.movies.contains(a) { movies.rememberApp() }
     Task { [self] in
       defer { busy = false }
       do {
@@ -247,8 +282,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         let content = try await SCShareableContent.excludingDesktopWindows(
           true, onScreenWindowsOnly: true)
-        if a == .window {
-          try chooseWindow(content)
+        if a == .recordScreen {
+          try await movies.prepare(
+            screen: active, area: CGRect(origin: .zero, size: active.frame.size), window: nil,
+            action: a)
+          return
+        }
+        if a == .window || a == .recordWindow {
+          try chooseWindow(content, recording: a == .recordWindow)
           return
         }
         let displays = try (a == .display ? [active] : NSScreen.screens).map {
@@ -275,7 +316,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self.panels = [panel]
 
           }
-          connect(canvas, display: d)
+          if a == .recordArea {
+            canvas.recordRegion = { [weak self] rect in
+              guard let self else { return }
+              self.closeCapture()
+              self.movies.select(screen: d.screen, area: rect, window: nil, action: a)
+            }
+            canvas.output = { [weak self] _ in self?.closeCapture() }
+          } else {
+            connect(canvas, display: d)
+          }
           panel.contentView = canvas
           panel.escape = { [weak self] in self?.closeCapture() }
 

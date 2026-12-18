@@ -8,8 +8,8 @@
 <key>CFBundleIconFile</key><string>SafeShot</string>
 <key>CFBundleIdentifier</key><string>studio.safeshot.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.2</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>图片</string>
@@ -20,5 +20,7 @@
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>仅在你主动截图或拼接长图时读取屏幕，图像在本机处理。</string>
+<key>NSScreenCaptureUsageDescription</key><string>仅在你主动截图、拼接长图或录屏时采集画面和所选声音，内容在本机处理。</string>
+<key>NSMicrophoneUsageDescription</key><string>仅当录屏时开启麦克风，才采集你的讲解声音。可在剪辑时单独移除。</string>
+<key>NSAudioCaptureUsageDescription</key><string>仅在你开启系统声音录制时采集应用播放的声音。</string>
 </dict></plist>

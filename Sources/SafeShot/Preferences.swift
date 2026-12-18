@@ -4,11 +4,22 @@ import SwiftUI
 
 enum Action: Int, CaseIterable, Identifiable {
   case area, window, display, scroll
+  case recordArea, recordWindow, recordScreen, pauseFilm, stopFilm
+  static let shots: [Action] = [.area, .window, .display, .scroll]
+  static let movies: [Action] = [.recordArea, .recordWindow, .recordScreen]
+  static let controls: [Action] = [.pauseFilm, .stopFilm]
   var id: Int { rawValue }
-  var title: String { ["区域截图", "窗口截图", "全屏截图", "滚动长截图"][id] }
-  var symbol: String { ["viewfinder", "macwindow", "display", "arrow.up.and.down.square"][id] }
+  var title: String {
+    ["区域截图", "窗口截图", "全屏截图", "滚动长截图", "区域录屏", "窗口录屏", "全屏录制", "暂停或继续录制", "停止录制"][id]
+  }
+  var symbol: String {
+    [
+      "viewfinder", "macwindow", "display", "arrow.up.and.down.square",
+      "rectangle.dashed.badge.record", "macwindow", "record.circle", "pause.circle", "stop.circle",
+    ][id]
+  }
   var pref: String { "shortcut.\(id)" }
-  var suggested: String { ["CS4", "CS5", "CS3", "CS6"][id] }
+  var suggested: String { ["CS4", "CS5", "CS3", "CS6", "CS7", "CS8", "CS9", "COSP", "COSR"][id] }
   var shortcut: String { UserDefaults.standard.string(forKey: pref) ?? suggested }
 }
 struct BindingKey {
@@ -184,10 +195,10 @@ struct Preferences: View {
   @State var allowed = false
   @State var login = SMAppService.mainApp.status
   @State var loginError = ""
-  let pages = ["通用", "截图", "标注", "安全打码", "快捷键", "快捷预览", "保存与导出", "关于"]
+  let pages = ["通用", "截图", "标注", "安全打码", "快捷键", "快捷预览", "保存与导出", "关于", "录屏"]
   let symbols = [
     "gearshape", "viewfinder", "pencil.tip", "lock.shield", "command", "rectangle.on.rectangle",
-    "square.and.arrow.down", "info.circle",
+    "square.and.arrow.down", "info.circle", "record.circle",
   ]
   var body: some View {
     NavigationSplitView {
@@ -201,7 +212,7 @@ struct Preferences: View {
             }
           })
       ) {
-        ForEach(pages.indices, id: \.self) { i in
+        ForEach([0, 1, 8, 2, 3, 4, 5, 6, 7], id: \.self) { i in
           Label(pages[i], systemImage: symbols[i]).tag(i).padding(.vertical, 4)
         }
       }.listStyle(.sidebar).navigationSplitViewColumnWidth(min: 174, ideal: 182, max: 195)
@@ -215,6 +226,7 @@ struct Preferences: View {
         case 4: shortcutPage
         case 5: previewPage
         case 6: exportPage
+        case 8: recordingPage
         default: aboutPage
         }
       }.formStyle(.grouped).scrollContentBackground(.automatic)
@@ -317,7 +329,7 @@ struct Preferences: View {
       Toggle("双击选区直接复制", isOn: $quick)
     }
     Section("开始截图") {
-      ForEach(Action.allCases) { a in
+      ForEach(Action.shots) { a in
         Button {
           launch(a)
         } label: {
@@ -417,28 +429,35 @@ struct Preferences: View {
       }.padding(24).frame(maxWidth: .infinity)
     }
   }
+  @ViewBuilder var recordingPage: some View {
+    RecordingPreferences(launch: launch)
+  }
   @ViewBuilder var shortcutPage: some View {
-    Section {
-      ForEach(Action.allCases) { a in
-        HStack {
-          Text(a.title)
-          Spacer()
-          if keys.failed.contains(a) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+    ForEach([Action.shots, Action.movies + Action.controls], id: \.self) { items in
+      Section(items == Action.shots ? "截图" : "录屏") {
+        ForEach(items) { a in
+          HStack {
+            Text(a.title)
+            Spacer()
+            if keys.failed.contains(a) {
+              Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            Button(listening == a ? "按下组合键…" : BindingKey(value: a.shortcut).name) {
+              record(a)
+            }.frame(width: 115)
+            Button {
+              stop()
+              keys.set(a, "")
+            } label: {
+              Image(systemName: "xmark.circle")
+            }.buttonStyle(.plain).help("停用")
           }
-          Button(listening == a ? "按下组合键…" : BindingKey(value: a.shortcut).name) {
-            record(a)
-          }.frame(width: 115)
-          Button {
-            stop()
-            keys.set(a, "")
-          } label: {
-            Image(systemName: "xmark.circle")
-          }.buttonStyle(.plain).help("停用")
         }
       }
-    } footer: {
-      Text("点击快捷键后，按下含 ⌘、⌥ 或 ⌃ 的字母或数字组合。Esc 取消。若其他工具同时响应，请更换组合键。")
+    }
+    Section {
+      Text("点击快捷键后，按下含 ⌘、⌥ 或 ⌃ 的字母或数字组合。Esc 取消。若其他工具同时响应，请更换组合键。").font(.callout).foregroundStyle(
+        .secondary)
     }
     if !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
     Button("恢复默认快捷键") {

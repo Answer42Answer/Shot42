@@ -64,7 +64,9 @@ final class WorkflowTests: XCTestCase {
   }
 
   func testShortcutKeyMapping() {
-    XCTAssertEqual(Action.allCases.map { BindingKey(value: $0.suggested).code }, [21, 23, 20, 22])
+    XCTAssertEqual(
+      Action.allCases.map { BindingKey(value: $0.suggested).code },
+      [21, 23, 20, 22, 26, 28, 25, 35, 15])
     XCTAssertEqual(BindingKey(value: "CS4").name, "⌃⇧4")
     XCTAssertNil(BindingKey(value: "").code)
     let codes = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ").compactMap {

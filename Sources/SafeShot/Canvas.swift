@@ -38,6 +38,7 @@ final class CanvasView: NSView {
   var output: ((Output) -> Void)?
   var focusScreen: (() -> Void)?
   var wantLong = false
+  var recordRegion: ((CGRect) -> Void)?
   var locked: Bool { fixed || !marks.isEmpty }
   var handles: [CGPoint] {
     let a = crop.minX
@@ -363,7 +364,9 @@ final class CanvasView: NSView {
       }
     } else if !fixed {
       badge(
-        wantLong ? "框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出" : "拖动框选    M 打码    Tab 移动工具栏    Esc 退出",
+        recordRegion != nil
+          ? "拖动选择录屏区域    松开预览    Esc 取消"
+          : wantLong ? "框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出" : "拖动框选    M 打码    Tab 移动工具栏    Esc 退出",
         at: CGPoint(x: bounds.midX - 147, y: 42))
     }
     if crop.isEmpty || drag == -2 || drag >= 0, !fixed, UserDefaults.standard.bool(forKey: "loupe"),
@@ -632,6 +635,16 @@ final class CanvasView: NSView {
     crop = crop.applying(.init(scaleX: scale, y: scale)).integral.applying(
       .init(scaleX: 1 / scale, y: 1 / scale)
     ).intersection(bounds)
+    if let recordRegion {
+      guard min(crop.width, crop.height) >= 32 else {
+        crop = .zero
+        needsDisplay = true
+        NSSound.beep()
+        return
+      }
+      recordRegion(crop)
+      return
+    }
     presentSelection()
     if wantLong {
       wantLong = false
@@ -676,6 +689,7 @@ final class CanvasView: NSView {
       }
       return
     }
+    if recordRegion != nil { return }
     if crop.isEmpty && !fixed, let t = Tool.allCases.first(where: { $0.key == k }) {
       choose(t)
       return

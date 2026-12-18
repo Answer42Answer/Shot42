@@ -25,6 +25,7 @@ final class WindowPicker: NSView {
   override var isFlipped: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   var windows: [Candidate] = []
+  var recording = false
   var select: ((CGWindowID?) -> Void)?
   var hover: ((CGWindowID?) -> Void)?
   var active: CGWindowID? { didSet { if oldValue != active { needsDisplay = true } } }
@@ -88,7 +89,7 @@ final class WindowPicker: NSView {
     c.setStrokeColor(brandNS.cgColor)
     c.setLineWidth(3)
     c.stroke(r.insetBy(dx: 1.5, dy: 1.5))
-    let text = "\(target.name)   ·   单击截取   Tab 切换   Esc 取消" as NSString
+    let text = "\(target.name)   ·   单击\(recording ? "预览录屏" : "截取")   Tab 切换   Esc 取消" as NSString
     let attrs: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white,
     ]
@@ -107,7 +108,7 @@ final class WindowPicker: NSView {
 }
 
 extension SafeShotApp {
-  func chooseWindow(_ content: SCShareableContent) throws {
+  func chooseWindow(_ content: SCShareableContent, recording: Bool = false) throws {
     guard let main = NSScreen.screens.first else { throw ShotError.lost }
     let ordered =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -128,6 +129,7 @@ extension SafeShotApp {
       let coordinates = ScreenSpace(frame: screen.frame, primaryHeight: main.frame.height)
       let panel = ShotPanel(screen.frame)
       let view = WindowPicker(frame: CGRect(origin: .zero, size: screen.frame.size))
+      view.recording = recording
       view.windows = windows.map {
         .init(
           id: $0.windowID, rect: coordinates.local($0.frame),
@@ -140,6 +142,10 @@ extension SafeShotApp {
         guard let self else { return }
         self.closeCapture()
         guard let id, let target = windows.first(where: { $0.windowID == id }) else { return }
+        if recording {
+          self.movies.select(screen: screen, area: nil, window: target, action: .recordWindow)
+          return
+        }
         let selectedScreen = screen
         self.busy = true
         Task { [self] in
