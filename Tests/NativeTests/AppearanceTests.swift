@@ -19,6 +19,17 @@ final class AppearanceTests: XCTestCase {
     XCTAssertEqual(ShotTheme.current(in: prefs), .system)
   }
 
+  func testDockIsVisibleUntilExplicitlyDisabled() throws {
+    let suite = "studio.safeshot.test." + UUID().uuidString
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    XCTAssertEqual(DockIcon.policy(in: prefs), .regular)
+    prefs.set(false, forKey: DockIcon.key)
+    XCTAssertEqual(DockIcon.policy(in: prefs), .accessory)
+    prefs.set(true, forKey: DockIcon.key)
+    XCTAssertEqual(DockIcon.policy(in: prefs), .regular)
+  }
+
   func testMaterialResolution() {
     for effect in ShotMaterial.allCases {
       for supported in [true, false] {

@@ -45,8 +45,26 @@
           line("DONE")
           return
         }
+        guard settings.screen == currentScreen else { throw FilmError("设置窗口打开到其他屏幕") }
+        for visible in [false, true] {
+          guard setDockVisible(visible) else { throw FilmError("切换 Dock 失败") }
+          try await Task.sleep(for: .milliseconds(400))
+          guard NSApp.activationPolicy() == (visible ? .regular : .accessory),
+            settings.isVisible, item.isVisible, item.menu != nil
+          else { throw FilmError("切换 Dock 后丢失设置或菜单入口") }
+        }
+        line("Dock off and on, settings and menu still available")
+        if let other = NSScreen.screens.first(where: { $0 != currentScreen }) {
+          settings.setFrameOrigin(
+            CGPoint(
+              x: other.visibleFrame.midX - settings.frame.width / 2,
+              y: other.visibleFrame.midY - settings.frame.height / 2))
+          guard settings.screen == other else { throw FilmError("无法将设置移到外接屏") }
+        }
         settings.orderOut(nil)
         _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        guard settings.screen == currentScreen else { throw FilmError("设置未回到指针所在屏幕") }
+        line("Settings follow pointer on reopen")
         guard settings.isVisible else { throw FilmError("重新打开未显示设置") }
         line("Reopen brings settings to front")
         await snap(settings, "general")

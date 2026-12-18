@@ -3,11 +3,21 @@ import ScreenCaptureKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum DockIcon {
+  static let key = "showDockIcon"
+
+  static func policy(in defaults: UserDefaults = .standard) -> NSApplication.ActivationPolicy {
+    (defaults.object(forKey: key) as? Bool ?? true) ? .regular : .accessory
+  }
+}
+
 @main enum SafeShotMain {
   @MainActor static func main() {
     let app = NSApplication.shared
     let owner = SafeShotApp()
-    app.setActivationPolicy(.accessory)
+    // Launch as an agent to avoid flashing an icon for menu-bar-only users.
+    // The status item stays registered independently of the activation policy.
+    app.setActivationPolicy(DockIcon.policy())
     app.delegate = owner
     withExtendedLifetime(owner) { app.run() }
   }
@@ -196,15 +206,35 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     ShotTheme(rawValue: value)?.select()
   }
   @objc func trigger(_ sender: NSMenuItem) { if let a = Action(rawValue: sender.tag) { begin(a) } }
+  func setDockVisible(_ visible: Bool) -> Bool {
+    let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
+    guard NSApp.activationPolicy() != policy else { return true }
+    let restoreFocus = settings?.isKeyWindow == true
+    guard NSApp.setActivationPolicy(policy) else { return false }
+    // Demoting a foreground app can hide its windows on the next run loop.
+    if restoreFocus {
+      DispatchQueue.main.async { [weak self] in
+        guard let window = self?.settings, window.isVisible || NSApp.isHidden else { return }
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+      }
+    }
+    return true
+  }
+
   @objc func showSettings() {
     if movies.engaged {
       movies.bringForward()
       return
     }
-    if settings == nil {
-      let view = Preferences(keys: keys, openImage: { [weak self] in self?.openImage() }) {
-        [weak self] a in self?.begin(a)
-      }
+    let target = currentScreen
+    let creating = settings == nil
+    if creating {
+      let view = Preferences(
+        keys: keys, openImage: { [weak self] in self?.openImage() },
+        updateDock: { [weak self] in self?.setDockVisible($0) ?? false }
+      ) { [weak self] a in self?.begin(a) }
       let w = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 840, height: 650),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -212,15 +242,25 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       w.toolbarStyle = .unified
       w.title = "通用"
       w.contentViewController = NSHostingController(rootView: view)
-      w.setContentSize(CGSize(width: 840, height: min(650, currentScreen.visibleFrame.height - 90)))
+      w.setContentSize(CGSize(width: 840, height: min(650, target.visibleFrame.height - 90)))
+      w.collectionBehavior.insert(.moveToActiveSpace)
       w.contentMinSize = CGSize(width: 762, height: 500)
       w.isReleasedWhenClosed = false
-      w.center()
       settings = w
     }
+    guard let window = settings else { return }
     NSApp.activate(ignoringOtherApps: true)
-    if settings?.isMiniaturized == true { settings?.deminiaturize(nil) }
-    settings?.makeKeyAndOrderFront(nil)
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    if !window.styleMask.contains(.fullScreen), creating || window.screen != target {
+      let space = target.visibleFrame
+      var frame = window.frame
+      frame.size.width = min(frame.width, space.width)
+      frame.size.height = min(frame.height, space.height)
+      frame.origin = CGPoint(
+        x: (space.midX - frame.width / 2).rounded(), y: (space.midY - frame.height / 2).rounded())
+      window.setFrame(window.constrainFrameRect(frame, to: target), display: true)
+    }
+    window.makeKeyAndOrderFront(nil)
   }
   @objc func openImage() {
     if movies.engaged {

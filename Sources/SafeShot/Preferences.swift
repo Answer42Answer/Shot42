@@ -181,7 +181,10 @@ final class HotKeys: ObservableObject {
 struct Preferences: View {
   @ObservedObject var keys: HotKeys
   let openImage: () -> Void
+  let updateDock: (Bool) -> Bool
   let launch: (Action) -> Void
+  @AppStorage(DockIcon.key) private var showDock = true
+  @State private var dockError = false
   @AppStorage("preview") var preview = true
   @AppStorage("quick") var quick = false
   @AppStorage("pointer") var pointer = false
@@ -337,6 +340,20 @@ struct Preferences: View {
     }
     SettingsCard("常用选项", "slider.horizontal.3") {
       SettingSwitch("截图时悬停高亮窗口", isOn: $snapWindows)
+      SettingSwitch(
+        "在 Dock 中显示 Safe Shot",
+        isOn: Binding(
+          get: { showDock },
+          set: { enabled in
+            dockError = !updateDock(enabled)
+            if !dockError { showDock = enabled }
+          }))
+      if dockError {
+        Text("无法更改 Dock 图标，已保留原设置。").foregroundStyle(.secondary)
+      } else if !showDock {
+        Text("仍可从菜单栏打开。若图标被隐藏，再次打开 Safe Shot 即可回到当前任务或设置。")
+          .font(.callout).foregroundStyle(.secondary)
+      }
       SettingSwitch(
         "登录时启动 Safe Shot",
         isOn: Binding(

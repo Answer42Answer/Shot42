@@ -21,13 +21,15 @@
 ## 从截图到剪辑
 
 - **截图**　[悬停高亮](Screenshots/Appearance/hover-window.png)后单击截取窗口，拖动自由框选。[框选打码](Screenshots/Appearance/selection-mask.png)时，工具栏按绘制、输出和属性分组。复制保留文字，打码样式显示独立生成的纹理样本。可比较[浅色编辑器](Screenshots/Appearance/editor-light.png)、[深色编辑器](Screenshots/Appearance/editor-dark.png)和[快捷预览](Screenshots/Appearance/preview.png)。
-- **设置**　通用页切换主题和界面材质。右上角工具栏提供截图、录屏、打开图片。可在[安全打码](Screenshots/Appearance/privacy.png)预览「跟随周围」配色。[快捷键](Screenshots/Appearance/shortcuts.png)的按键标签按深浅背景调整字色。选中项有边框和勾选标记。
+- **设置**　通用页切换主题、界面材质和 Dock 图标。关掉 Dock 图标后仍可从菜单栏进入。右上角工具栏提供截图、录屏、打开图片。可在[安全打码](Screenshots/Appearance/privacy.png)预览「跟随周围」配色。[快捷键](Screenshots/Appearance/shortcuts.png)的按键标签按深浅背景调整字色。选中项有边框和勾选标记。
 - **录屏**　[范围和遮挡预览](Screenshots/Appearance/film-masked.png)与声音、指针、帧率和倒计时分列。底部显示所选声音和开录延迟。浮条明确区分[倒计时](Screenshots/Appearance/film-countdown.png)、[录制中](Screenshots/Appearance/film-live.png)和[暂停](Screenshots/Appearance/film-paused.png)。
 - **剪辑**　顶部集中选择预览、固定和追踪，播放按钮居中。[拖动时间轴选段](Screenshots/Appearance/film-range.png)，[删除中段后补打码](Screenshots/Appearance/film-play.png)。橙线标记剪切位置。缩略图与画面都使用当前的遮挡结果。
 
 ![深色录屏剪辑，使用虚构登机牌](Screenshots/Appearance/studio-dark.png)
 
 ## 0.4.1 本机检查
+
+构建 13 在双屏下检查了设置窗口跟随指针、关闭和恢复 Dock 图标，以及菜单栏入口保留。
 
 构建 12 已通过 30 项 XCTest 和 10,000 组遮挡回归。界面截图来自独立调试应用。它使用单独的权限和偏好，因此通用页显示的屏幕权限状态可能与本机开发版不同。虚构登机牌用于核对箭头、马赛克、窗口高亮与选区。双屏测试只捕获自建测试窗口，分别比较单击取窗与直接抓取的像素，并验证从同一位置拖动的输出尺寸。
 
