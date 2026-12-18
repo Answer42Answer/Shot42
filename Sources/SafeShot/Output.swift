@@ -77,18 +77,36 @@ final class PinnedImage: NSImageView {
     if event.clickCount == 2 { close?() } else { window?.performDrag(with: event) }
   }
   override func rightMouseDown(with event: NSEvent) { close?() }
+  // Keep a continuous scale instead of repeatedly multiplying a frame
+  // rounded by the window server. Small trackpad movements then accumulate.
+  private var scale: CGFloat = 1
+  static func zoomFrame(_ frame: CGRect, size: CGSize, anchor: CGPoint) -> CGRect {
+    let x = min(1, max(0, (anchor.x - frame.minX) / frame.width))
+    let y = min(1, max(0, (anchor.y - frame.minY) / frame.height))
+    return CGRect(
+      x: (frame.minX + x * (frame.width - size.width)).rounded(),
+      y: (frame.minY + y * (frame.height - size.height)).rounded(),
+      width: size.width, height: size.height)
+  }
   override func scrollWheel(with event: NSEvent) {
-    guard let window = window else { return }
+    guard let window, let image, event.momentumPhase.isEmpty else { return }
+    let precise = event.hasPreciseScrollingDeltas
+    let amount = event.scrollingDeltaY
     if event.modifierFlags.contains(.option) {
-      window.alphaValue = min(1, max(0.2, window.alphaValue + event.scrollingDeltaY * 0.01))
+      let delta = amount * (precise ? 0.003 : 0.025)
+      window.alphaValue = min(1, max(0.2, window.alphaValue + min(0.08, max(-0.08, delta))))
     } else {
-      let old = window.frame
-      let f = exp(min(0.14, max(-0.14, event.scrollingDeltaY * 0.01)))
-      let w = old.width * f
-      let h = old.height * f
-      guard min(w, h) > 20, max(w, h) < 5000 else { return }
-      window.setFrame(
-        CGRect(x: old.midX - w / 2, y: old.midY - h / 2, width: w, height: h), display: true)
+      let delta = amount * (precise ? 0.002 : 0.016)
+      let base = image.size
+      let minScale = min(1, 24 / min(base.width, base.height))
+      let maxScale = max(1, 5000 / max(base.width, base.height))
+      scale = min(maxScale, max(minScale, scale * exp(min(0.055, max(-0.055, delta)))))
+      let size = CGSize(
+        width: max(1, (base.width * scale).rounded()),
+        height: max(1, (base.height * scale).rounded()))
+      guard window.frame.size != size else { return }
+      let point = window.convertPoint(toScreen: event.locationInWindow)
+      window.setFrame(Self.zoomFrame(window.frame, size: size, anchor: point), display: true)
     }
   }
 }

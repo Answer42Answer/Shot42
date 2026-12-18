@@ -59,6 +59,22 @@ import XCTest
     }
   }
 
+  func testSizeBadgeAvoidsToolbarAfterTab() async throws {
+    try exercise { canvas, pointer, key in
+      pointer(.leftMouseDown, 46, 36)
+      pointer(.leftMouseUp, 750, 322)
+      canvas.choose(.mask)
+      let original = CGRect(x: 46, y: 4, width: 190, height: 25)
+      XCTAssertEqual(canvas.badgeFrame(original), original)
+      key(48, "\t", true)
+      let moved = canvas.badgeFrame(original)
+      XCTAssertGreaterThan(moved.minY, canvas.crop.maxY)
+      XCTAssertTrue(canvas.bounds.contains(moved))
+      key(48, "\t", true)
+      XCTAssertEqual(canvas.badgeFrame(original), original)
+    }
+  }
+
   func testSpaceRepositionsDraftAndKeepsResizing() async throws {
     try exercise { canvas, pointer, key in
       pointer(.leftMouseDown, 30, 40)

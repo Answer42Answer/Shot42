@@ -31,6 +31,7 @@ final class CanvasView: NSView {
   private var drag = -3  // -3 idle, -2 new, -1 move, 0..7 handle
   private var space = false
   private var flipBar = false
+  private var barDestination = CGRect.zero
   private var touchingStyle = false
   private var toolbar: NSHostingView<Toolbar>!
   private var cache: [UInt32: (mask: Mask, image: CGImage)] = [:]
@@ -131,6 +132,10 @@ final class CanvasView: NSView {
     if flipBar { y = y > bounds.midY ? 8 : bounds.height - h - 8 }
     let x = max(0, min(bounds.width - w, crop.midX - w / 2))
     let rect = CGRect(x: x, y: y, width: w, height: h)
+    if rect != barDestination {
+      barDestination = rect
+      needsDisplay = true
+    }
     let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil
     if toolbar.isHidden || !animate || isEditing {
       toolbar.frame = rect
@@ -399,13 +404,31 @@ final class CanvasView: NSView {
     c.draw(image, in: CGRect(origin: .zero, size: r.size))
     c.restoreGState()
   }
+  func badgeFrame(_ preferred: CGRect) -> CGRect {
+    guard !fixed, !crop.isEmpty, !toolbar.isHidden, preferred.intersects(barDestination) else {
+      return preferred
+    }
+    // Use the destination during the toolbar animation, otherwise the
+    // badge can be hidden behind the glass until the next canvas redraw.
+    let gap: CGFloat = 7
+    let positions = [
+      crop.maxY + gap, crop.minY + gap, crop.maxY - preferred.height - gap,
+      barDestination.maxY + gap, barDestination.minY - preferred.height - gap,
+    ]
+    for y in positions {
+      let candidate = preferred.offsetBy(dx: 0, dy: y - preferred.minY)
+      if bounds.contains(candidate), !candidate.intersects(barDestination) { return candidate }
+    }
+    return preferred
+  }
   func badge(_ s: String, at p: CGPoint) {
     let attrs: [NSAttributedString.Key: Any] = [
       .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
       .foregroundColor: NSColor.white,
     ]
     let w = (s as NSString).size(withAttributes: attrs).width + 20
-    let rect = CGRect(x: max(2, min(bounds.width - w - 2, p.x)), y: p.y, width: w, height: 25)
+    let rect = badgeFrame(
+      CGRect(x: max(2, min(bounds.width - w - 2, p.x)), y: p.y, width: w, height: 25))
     NSColor.black.withAlphaComponent(0.78).setFill()
     NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
     (s as NSString).draw(at: CGPoint(x: rect.minX + 10, y: rect.minY + 5), withAttributes: attrs)

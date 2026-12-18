@@ -29,6 +29,15 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var toast: ShotPanel?
   var pins: [UUID: ShotPanel] = [:]
   var busy = false
+  #if DEBUG
+    var reviewClipboard: NSPasteboard?
+  #endif
+  private var clipboard: NSPasteboard {
+    #if DEBUG
+      if let reviewClipboard { return reviewClipboard }
+    #endif
+    return .general
+  }
   var currentScreen: NSScreen {
     NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main!
   }
@@ -338,7 +347,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return
           }
         } else if action == .copy {
-          try safe.copy()
+          try safe.copy(to: self.clipboard)
         }
         self.closeCapture()
         if action == .pin {
@@ -482,10 +491,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         safe: safe, title: title,
         perform: { [weak self] act in
           if act == "copy" {
+            guard let self else { return }
             do {
-              try safe.copy()
-              self?.preview(safe, "已复制")
-            } catch { self?.report(error) }
+              try safe.copy(to: self.clipboard)
+              self.preview(safe, "已复制")
+            } catch { self.report(error) }
             return
           }
           self?.clearQuick()

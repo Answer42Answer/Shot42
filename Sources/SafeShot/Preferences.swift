@@ -45,6 +45,13 @@ struct BindingKey {
     if mods.contains("D") { result |= UInt32(cmdKey) }
     return result
   }
+  var reserved: Bool {
+    let prefix = value.dropLast()
+    if prefix == "SD" || prefix == "CSD", let key = value.last, "3456".contains(key) { return true }
+    return [
+      "DQ", "DS", "DC", "DV", "DZ", "DX", "DA", "DW", "DO", "SDZ", "DH", "DM", "DP", "DN", "DT",
+    ].contains(value)
+  }
   static func read(_ event: NSEvent) -> String? {
     let flags = event.modifierFlags
     var mods = ""
@@ -102,12 +109,12 @@ final class HotKeys: ObservableObject {
     if !value.isEmpty {
       let key = BindingKey(value: value)
       guard let code = key.code, handler != nil,
-        !["SD3", "SD4", "SD5", "SD6", "DQ", "DS", "DC", "DV", "DZ", "DX", "DA", "DW", "DO"]
-          .contains(value),
+        !key.reserved,
         !Action.allCases.contains(where: { $0 != action && $0.shortcut == value }),
         RegisterEventHotKey(
           UInt32(code), key.modifiers, EventHotKeyID(signature: 0x5353_4854, id: UInt32(action.id)),
-          GetApplicationEventTarget(), 0, &ref) == noErr
+          // Nonexclusive registration can notify two screenshot tools at once.
+          GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &ref) == noErr
       else {
         if refs[action] == nil { failed.insert(action) }
         return false
@@ -234,6 +241,11 @@ struct Preferences: View {
     allowed = CGPreflightScreenCaptureAccess()
     login = SMAppService.mainApp.status
   }
+  var areaHint: String {
+    if keys.failed.contains(.area) { return "区域截图快捷键冲突，请从菜单栏截图，或在「快捷键」中更换组合键。" }
+    if Action.area.shortcut.isEmpty { return "在菜单栏选择「区域截图」后拖动框选。" }
+    return "在菜单栏选择截图方式，或按 " + BindingKey(value: Action.area.shortcut).name + " 框选区域。"
+  }
   @ViewBuilder var generalPage: some View {
     Section {
       HStack(spacing: 14) {
@@ -270,7 +282,7 @@ struct Preferences: View {
       }
       Text(
         allowed
-          ? "在菜单栏选择截图方式，或按 " + BindingKey(value: Action.area.shortcut).name + " 框选区域。"
+          ? areaHint
           : "允许后请重新打开 Safe Shot。若开关已打开仍无效，请从录屏列表移除旧条目，再添加当前应用。编辑本地图片无需授权。"
       ).foregroundStyle(.secondary).font(.callout)
     }
@@ -426,7 +438,7 @@ struct Preferences: View {
         }
       }
     } footer: {
-      Text("点击快捷键后，按下含 ⌘、⌥ 或 ⌃ 的字母或数字组合。Esc 取消。")
+      Text("点击快捷键后，按下含 ⌘、⌥ 或 ⌃ 的字母或数字组合。Esc 取消。若其他工具同时响应，请更换组合键。")
     }
     if !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
     Button("恢复默认快捷键") {

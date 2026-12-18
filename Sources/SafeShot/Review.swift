@@ -8,6 +8,10 @@
       guard Bundle.main.bundleIdentifier == "studio.safeshot.review",
         let path = ProcessInfo.processInfo.environment["SHOT_REVIEW"]
       else { return }
+      let board = NSPasteboard.withUniqueName()
+      reviewClipboard = board
+      defer { board.releaseGlobally() }
+      UserDefaults.standard.set(true, forKey: "preview")
       let dir = URL(fileURLWithPath: path, isDirectory: true)
       let log = dir.appendingPathComponent("review.log")
       func line(_ message: String) {
@@ -140,16 +144,37 @@
         line("Tool shortcuts and inline text OK")
         key(canvas, 6, "z", .command)
         let safe = try canvas.result()
+        // Exercise the real keyboard route, preview actions, and fresh session.
+        guard reviewClipboard === board else { throw ShotError.paste }
+        key(canvas, 8, "c", .command)
+        guard self.editor == nil, board.data(forType: .png) == safe.png,
+          let previewPanel = quick,
+          let card = previewPanel.contentView as? NSHostingView<QuickView>
+        else { throw ShotError.paste }
+        countdown(true)
+        guard dismiss?.isValid != true else { throw ShotError.render }
+        await snap(previewPanel, "preview")
+        countdown(false)
+        guard dismiss?.isValid == true else { throw ShotError.render }
+        board.clearContents()
+        card.rootView.perform("copy")
+        guard board.data(forType: .png) == safe.png,
+          let next = quick?.contentView as? NSHostingView<QuickView>
+        else { throw ShotError.paste }
+        next.rootView.perform("edit")
+        guard let reopened = self.editor,
+          let scroller = reopened.contentView?.subviews.compactMap({ $0 as? NSScrollView }).first,
+          let copy = scroller.documentView as? CanvasView,
+          copy.marks.isEmpty, !copy.controls.undo, !copy.controls.redo
+        else { throw ShotError.render }
+        key(copy, 6, "z", .command)
+        key(copy, 6, "z", [.shift, .command])
+        guard try copy.result().png == safe.png else { throw ShotError.render }
+        await snap(reopened, "flattened")
+        line(
+          "Isolated Cmd-C, quick copy and re-edit: identical PNG after undo and redo, empty history"
+        )
         closeCapture()
-        preview(safe, "已复制")
-        if let quick {
-          countdown(true)
-          guard dismiss?.isValid != true else { throw ShotError.render }
-          await snap(quick, "preview")
-          countdown(false)
-          guard dismiss?.isValid == true else { throw ShotError.render }
-        }
-        clearQuick()
         pin(first)
         if let pin = pins.values.first {
           await snap(pin, "pin")

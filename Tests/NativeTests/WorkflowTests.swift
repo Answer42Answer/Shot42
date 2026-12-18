@@ -42,6 +42,27 @@ final class WorkflowTests: XCTestCase {
     edits.resetCrop()
     XCTAssertEqual(edits.marks, [mark])
   }
+  @MainActor func testPinZoomFollowsPointerOnNegativeDisplay() async {
+    let frame = CGRect(x: -700, y: 1400, width: 400, height: 200)
+    let zoomed = PinnedImage.zoomFrame(
+      frame, size: CGSize(width: 600, height: 300),
+      anchor: CGPoint(x: -600, y: 1550))
+    XCTAssertEqual(zoomed, CGRect(x: -750, y: 1325, width: 600, height: 300))
+    XCTAssertEqual(
+      PinnedImage.zoomFrame(
+        zoomed, size: frame.size,
+        anchor: CGPoint(x: -600, y: 1550)), frame)
+  }
+
+  func testReservedCaptureAndEditingShortcuts() {
+    for key in ["SD4", "CSD4", "CSD3", "CSD6", "DC", "SDZ"] {
+      XCTAssertTrue(BindingKey(value: key).reserved)
+    }
+    for key in ["CS4", "CS5", "CS6", "CO4", "CO5"] {
+      XCTAssertFalse(BindingKey(value: key).reserved)
+    }
+  }
+
   func testShortcutKeyMapping() {
     XCTAssertEqual(Action.allCases.map { BindingKey(value: $0.suggested).code }, [21, 23, 20, 22])
     XCTAssertEqual(BindingKey(value: "CS4").name, "⌃⇧4")
