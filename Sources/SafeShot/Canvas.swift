@@ -69,6 +69,10 @@ final class CanvasView: NSView {
   }
   var recordRegion: ((CGRect) -> Void)?
   var locked: Bool { fixed || !marks.isEmpty }
+  var canStartScroll: Bool {
+    !isEditing && textField == nil && marks.isEmpty
+      && ScrollSource.supports(CGSize(width: crop.width * scale, height: crop.height * scale))
+  }
   var handles: [CGPoint] {
     let a = crop.minX
     let b = crop.midX
@@ -162,7 +166,7 @@ final class CanvasView: NSView {
   }
   func positionBar() {
     guard !fixed else { return }
-    controls.scroll = marks.isEmpty && crop.height * scale >= 100 && crop.width * scale >= 64
+    controls.scroll = canStartScroll
     controls.compact = bounds.width < 686
     let w: CGFloat = controls.compact ? 380 : 680
     let h: CGFloat =
@@ -201,6 +205,7 @@ final class CanvasView: NSView {
     toolbar.isHidden = crop.isEmpty
   }
   func refresh() {
+    controls.hasMarks = !marks.isEmpty
     controls.undo = edits.canUndo
     controls.redo = edits.canRedo
     controls.masks = marks.filter { $0.tool == .mask }.count
@@ -434,7 +439,7 @@ final class CanvasView: NSView {
       } else {
         message =
           windowTargets.isEmpty
-          ? "拖动框选    M 打码    Tab 移动工具栏    Esc 退出"
+          ? "拖动框选    松开后可标注或截长图    Esc 退出"
           : "悬停选择窗口    拖动框选    Esc 退出"
       }
       let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)

@@ -44,6 +44,42 @@ import SwiftUI
   }
 }
 
+// Keep the original capture coordinates separate from the draggable editing panel.
+@MainActor struct ScrollSource {
+  let screen: NSScreen
+  let area: CGRect
+  private let displayFrame: CGRect
+  private let scale: CGFloat
+  let take: () async throws -> CGImage
+
+  init(screen: NSScreen, area: CGRect, take: @escaping () async throws -> CGImage) {
+    self.screen = screen
+    self.area = area
+    self.displayFrame = screen.frame
+    self.scale = screen.backingScaleFactor
+    self.take = take
+  }
+
+  init(display: DisplayShot, area: CGRect) {
+    self.init(screen: display.screen, area: area) { try await display.take(region: area) }
+  }
+
+  var isCurrent: Bool {
+    NSScreen.screens.contains {
+      $0 == screen && $0.frame == displayFrame && $0.backingScaleFactor == scale
+    }
+  }
+
+  var frame: CGRect {
+    ScreenSpace(frame: displayFrame, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
+      .global(area)
+  }
+
+  static func supports(_ pixels: CGSize) -> Bool {
+    pixels.width >= 64 && pixels.height >= 100
+  }
+}
+
 final class ShotPanel: NSPanel {
   func reveal() {
     let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -227,8 +263,7 @@ struct ScrollBarView: View {
 }
 
 @MainActor final class ScrollSession {
-  let display: DisplayShot
-  let area: CGRect
+  let source: ScrollSource
   let panel: ShotPanel
   let border: ShotPanel
   let status = ProgressModel()
@@ -236,17 +271,19 @@ struct ScrollBarView: View {
   let worker = ScrollWorker()
   var ended = false
   var onEnd: ((CGImage?) -> Void)?
-  init(display: DisplayShot, area: CGRect) {
-    self.display = display
-    self.area = area
-    let screen = display.screen.frame
-    let box = ScreenSpace(frame: screen, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
-      .global(area)
-    let y = box.minY > screen.minY + 100 ? box.minY - 90 : min(screen.maxY - 110, box.maxY + 4)
+  init(source: ScrollSource) {
+    self.source = source
+    let screen = source.screen.visibleFrame
+    let box = source.frame.intersection(screen)
+    let y =
+      box.isNull
+      ? screen.midY - 43
+      : box.minY > screen.minY + 100 ? box.minY - 90 : min(screen.maxY - 90, box.maxY + 4)
     panel = ShotPanel(
       CGRect(
-        x: max(screen.minX, min(screen.maxX - 476, box.midX - 238)), y: y, width: 476, height: 86))
-    border = ShotPanel(box.insetBy(dx: -2, dy: -2))
+        x: max(screen.minX, min(screen.maxX - 476, source.frame.midX - 238)),
+        y: y, width: 476, height: 86))
+    border = ShotPanel(source.frame.insetBy(dx: -2, dy: -2))
     border.ignoresMouseEvents = true
     let outline = NSView(frame: CGRect(origin: .zero, size: border.frame.size))
     outline.wantsLayer = true
@@ -260,14 +297,21 @@ struct ScrollBarView: View {
         cancel: { [weak self] in self?.end(false) }))
     panel.escape = { [weak self] in self?.end(false) }
   }
-  func start() {
-    border.orderFrontRegardless()
-    panel.makeKeyAndOrderFront(nil)
+  func start(firstFrame: CGImage? = nil) {
     task = Task { [weak self] in
+      var seed = firstFrame
       while !Task.isCancelled {
-        guard let self = self else { return }
+        guard let self else { return }
         do {
-          let image = try await self.display.take(region: self.area)
+          // Seed the stitcher with the exact image the user chose, even if
+          // the page has already scrolled before the first live sample.
+          let image: CGImage
+          if let first = seed {
+            image = first
+            seed = nil
+          } else {
+            image = try await self.source.take()
+          }
           if Task.isCancelled { return }
           let update = try await self.worker.accept(image)
           guard !Task.isCancelled else { return }

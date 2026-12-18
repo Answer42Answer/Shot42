@@ -174,7 +174,7 @@ extension SafeShotApp {
   }
 
   func selectWindow(_ target: CaptureWindow, screen: NSScreen, recording: Bool = false) {
-    closeCapture()
+    closeCapture(restoreFocus: false)
     if recording {
       movies.select(screen: screen, area: nil, window: target.source, action: .recordWindow)
       return

@@ -3,13 +3,15 @@ import UniformTypeIdentifiers
 
 struct CaptureDelivery {
   let autoCopy: Bool
+  let floating: Bool
   let preview: Bool
   let corner: Int
 
   init(_ defaults: UserDefaults = .standard) {
     autoCopy = defaults.object(forKey: "autoCopy") as? Bool ?? true
     // A capture always has an accessible destination, even with copying disabled.
-    preview = !autoCopy || (defaults.object(forKey: "preview") as? Bool ?? true)
+    floating = !autoCopy || (defaults.object(forKey: "floatCapture") as? Bool ?? true)
+    preview = defaults.object(forKey: "preview") as? Bool ?? true
     let value = defaults.object(forKey: "corner") as? Int ?? 3
     corner = (0...3).contains(value) ? value : 3
   }

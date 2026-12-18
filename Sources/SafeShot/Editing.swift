@@ -9,7 +9,7 @@ struct EditorLayout {
   let annotationBar: CGRect
   let zoom: CGFloat
 
-  init(image: CGSize, available: CGRect, displayScale: CGFloat = 1) {
+  init(image: CGSize, available: CGRect, displayScale: CGFloat = 1, anchor: CGRect? = nil) {
     // Reserve the second row below the tools so changing tools never moves the image.
     let top: CGFloat = 70
     let bottom: CGFloat = 116
@@ -28,9 +28,21 @@ struct EditorLayout {
     annotationBar = CGRect(x: barX, y: 0, width: toolbarWidth, height: bottom)
     viewport = CGRect(x: floor((total - w) / 2), y: bottom, width: w, height: h)
     actionBar = CGRect(x: barX, y: bottom + ceil(h), width: toolbarWidth, height: top)
+    // Place the screenshot over its source when there is room for both toolbars.
+    // Keep the controls on this display when the selection touches an edge.
+    let x: CGFloat
+    let y: CGFloat
+    if let anchor {
+      x = anchor.midX - viewport.midX
+      y = anchor.midY - viewport.midY
+    } else {
+      x = available.midX - total / 2
+      y = available.midY - panelHeight / 2
+    }
     panel = CGRect(
-      x: floor(available.midX - total / 2),
-      y: floor(available.midY - panelHeight / 2), width: total, height: panelHeight)
+      x: max(available.minX, min(available.maxX - total, floor(x))),
+      y: max(available.minY, min(available.maxY - panelHeight, floor(y))),
+      width: total, height: panelHeight)
   }
 
   @MainActor func makePanel(for canvas: CanvasView) -> ShotPanel {

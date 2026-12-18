@@ -31,6 +31,7 @@ final class Controls: ObservableObject {
   @Published var undo = false
   @Published var redo = false
   @Published var scroll = false
+  @Published var hasMarks = false
   @Published var compact = false
   @Published var masks = 0
   var action: ((Output) -> Void)?
@@ -165,7 +166,11 @@ struct ShotActions: View {
         .help("缩放")
       }
       if c.scroll {
-        KeyButton(icon: "arrow.up.and.down.square", title: "滚动长截图") { c.action?(.scroll) }
+        KeyButton(
+          icon: "arrow.up.and.down.square",
+          title: c.hasMarks ? "撤销全部标注后可截长图" : "在原截图范围内继续滚动截图",
+          caption: c.editor && !c.compact ? "长图" : nil
+        ) { c.action?(.scroll) }.disabled(c.hasMarks)
       }
       KeyButton(
         icon: c.editingPin ? "pin.fill" : "pin",

@@ -31,6 +31,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var settings: NSWindow?
   var panels: [ShotPanel] = []
   var editor: ShotPanel?
+  private weak var editorCanvas: CanvasView?
 
   var scrolling: ScrollSession?
   private var returnToApp: NSRunningApplication?
@@ -41,13 +42,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var toast: ShotPanel?
   var pins: [UUID: ShotPanel] = [:]
   private var editingPin: UUID?
-  enum Presentation { case editor, reveal, restorePin }
+  enum Presentation { case editor, reveal, restorePin, scrollControls }
   var presentShot: (ShotPanel, Presentation) -> Void = { panel, mode in
     switch mode {
     case .editor:
       NSApp.activate(ignoringOtherApps: true)
       panel.makeKeyAndOrderFront(nil)
     case .reveal: panel.reveal()
+    case .scrollControls: panel.makeKeyAndOrderFront(nil)
     case .restorePin: panel.orderFrontRegardless()  // Preserve the user's opacity.
     }
   }
@@ -355,7 +357,15 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       return
     }
     guard !busy, panels.isEmpty, scrolling == nil else { return }
-    if let editor = editor {
+    if let editor {
+      if a == .scroll, let canvas = editorCanvas, canvas.controls.scroll {
+        if canvas.canStartScroll {
+          canvas.controls.action?(.scroll)
+        } else {
+          feedback("请先撤销标注")
+        }
+        return
+      }
       NSApp.activate(ignoringOtherApps: true)
       editor.makeKeyAndOrderFront(nil)
       NSSound.beep()
@@ -396,7 +406,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if a == .display {
           let shot = try DisplayShot(active, content: content)
           let image = try await shot.take()
-          completeCapture(image, on: active)
+          let area = CGRect(origin: .zero, size: active.frame.size)
+          completeCapture(image, on: active, source: ScrollSource(display: shot, area: area))
           return
         }
         let snap = a == .area && UserDefaults.standard.bool(forKey: "snapWindows")
@@ -470,39 +481,85 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     config.showsCursor = UserDefaults.standard.bool(forKey: "pointer")
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
-    completeCapture(image, on: screen)
+    let space = ScreenSpace(
+      frame: screen.frame, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
+    // Keep the window-only filter. A display crop could expose other windows in front of it.
+    let source = ScrollSource(screen: screen, area: space.local(window.frame)) {
+      config.showsCursor = false
+      return try await SCScreenshotManager.captureImage(
+        contentFilter: filter, configuration: config)
+    }
+    completeCapture(image, on: screen, source: source)
   }
 
-  private func completeCapture(
-    _ image: CGImage, crop: CGRect? = nil, scale: CGFloat = 1, on screen: NSScreen
+  func completeCapture(
+    _ image: CGImage, crop: CGRect? = nil, scale: CGFloat = 1, on screen: NSScreen,
+    source: ScrollSource? = nil, delivery: CaptureDelivery = CaptureDelivery()
   ) {
-    closeCapture()
-    let app = returnToApp
-    returnToApp = nil
-    if NSApp.isActive { app?.activate(options: []) }
     let rect = crop ?? CGRect(x: 0, y: 0, width: image.width, height: image.height)
-    let delivery = CaptureDelivery()
     do {
       let safe = try SafeImage(source: image, crop: rect, scale: scale, marks: [])
-      let title: String
-      do { title = try delivery.deliver(safe, to: clipboard) } catch {
-        preview(safe, "复制失败", on: screen)
-        return
+      closeCapture(restoreFocus: false)
+      let title = try? delivery.deliver(safe, to: clipboard)
+      if delivery.floating || title == nil {
+        // Screen and window captures are still inside the capture task here.
+        // Use the internal transition, not the public busy guard for unrelated edits.
+        showEditor(safe.image, on: screen, source: source)
+        if title == nil { feedback("复制失败") }
+      } else if let title {
+        returnFocus()
+        if delivery.preview { preview(safe, title, on: screen) } else { feedback(title) }
       }
-      if delivery.preview { preview(safe, title, on: screen) } else { feedback(title) }
-    } catch { report(error) }
+    } catch {
+      if let editor { presentShot(editor, .editor) } else { closeCapture() }
+      report(error)
+    }
   }
-  func closeCapture() {
+
+  private func returnFocus() {
+    if NSApp.isActive { returnToApp?.activate(options: []) }
+    returnToApp = nil
+  }
+
+  func closeCapture(restoreFocus: Bool = true) {
     for p in panels { p.orderOut(nil) }
     panels.removeAll()
     editor?.orderOut(nil)
     editor = nil
+    editorCanvas = nil
     restorePin()
     NSCursor.arrow.set()
+    if restoreFocus { returnFocus() }
   }
-  func connect(_ c: CanvasView, display: DisplayShot? = nil) {
+  private func startScroll(_ source: ScrollSource, firstFrame: CGImage? = nil) {
+    guard source.isCurrent else {
+      feedback("显示器已改变")
+      return
+    }
+    let session = ScrollSession(source: source)
+    // Retain the original editor while stitching so cancel restores the same placement and zoom.
+    if let editor { editor.orderOut(nil) } else { closeCapture(restoreFocus: false) }
+    scrolling = session
+    session.onEnd = { [weak self, weak session] image in
+      guard let self, let session, self.scrolling === session else { return }
+      self.scrolling = nil
+      if let image {
+        self.completeCapture(image, on: source.screen)
+      } else if let editor = self.editor {
+        self.presentShot(editor, .editor)
+      } else {
+        self.returnFocus()
+      }
+    }
+    presentShot(session.border, .reveal)
+    presentShot(session.panel, .scrollControls)
+    if NSApp.isActive { returnToApp?.activate(options: []) }
+    session.start(firstFrame: firstFrame)
+  }
+
+  func connect(_ c: CanvasView, display: DisplayShot? = nil, source: ScrollSource? = nil) {
     c.output = { [weak self, weak c] action in
-      guard let self = self, let c = c else { return }
+      guard let self, let c, self.scrolling == nil else { return }
       // Ignore late events from a previous editor after switching between pins.
       if c.fixed {
         guard let editor = self.editor, c.window === editor else { return }
@@ -513,24 +570,21 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
       if action == .capture {
         guard let display, !c.crop.isEmpty else { return }
-        self.completeCapture(c.source, crop: c.crop, scale: c.scale, on: display.screen)
+        self.completeCapture(
+          c.source, crop: c.crop, scale: c.scale, on: display.screen,
+          source: ScrollSource(display: display, area: c.crop))
         return
       }
       if action == .scroll {
-        guard let d = display, c.marks.isEmpty, c.crop.height * c.scale >= 100,
-          c.crop.width * c.scale >= 64
-        else {
-          NSSound.beep()
+        guard c.canStartScroll else {
+          if c.fixed { self.feedback("请先撤销标注") } else { NSSound.beep() }
           return
         }
-        let session = ScrollSession(display: d, area: c.crop)
-        self.closeCapture()
-        self.scrolling = session
-        session.onEnd = { [weak self] image in
-          self?.scrolling = nil
-          if let image { self?.completeCapture(image, on: d.screen) }
+        if c.fixed, c.controls.scroll, let source {
+          self.startScroll(source, firstFrame: c.source)
+        } else if let display {
+          self.startScroll(ScrollSource(display: display, area: c.crop))
         }
-        session.start()
         return
       }
       do {
@@ -550,11 +604,12 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           if action != .pin { self.feedback(action == .copy ? "已复制并更新贴图" : "已保存并更新贴图") }
           return
         }
+        let screen = c.window?.screen
         self.closeCapture()
         if action == .pin {
           self.pin(safe, layers: c.previewLayers)
-        } else if UserDefaults.standard.bool(forKey: "preview") {
-          self.preview(safe, action == .copy ? "已复制" : "已保存", layers: c.previewLayers)
+        } else if CaptureDelivery().preview {
+          self.preview(safe, action == .copy ? "已复制" : "已保存", on: screen, layers: c.previewLayers)
         } else {
           self.feedback(action == .copy ? "已复制" : "已保存")
         }
@@ -570,6 +625,13 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       presentShot(active, .editor)
       return
     }
+    showEditor(image, on: target, layers: layers, fromPin: id)
+  }
+
+  private func showEditor(
+    _ image: CGImage, on target: NSScreen?, layers: PreviewLayers? = nil,
+    fromPin id: UUID? = nil, source: ScrollSource? = nil
+  ) {
     guard image.height > 0, image.width <= Raster.limit / image.height else {
       report(ShotError.large)
       return
@@ -581,10 +643,12 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let scale = layers?.scale ?? display.backingScaleFactor
     let canvas = CanvasView(layers?.image ?? image, scale: scale, fixed: true)
     canvas.controls.editingPin = id != nil
+    canvas.controls.scroll = source != nil && canvas.canStartScroll
     let layout = EditorLayout(
-      image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor)
+      image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor,
+      anchor: source?.frame)
     if let layers { canvas.restore(layers.marks) }
-    connect(canvas)
+    connect(canvas, source: source)
     let w = layout.makePanel(for: canvas)
     w.delegate = self
     w.escape = { [weak self, weak w] in
@@ -592,6 +656,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       self?.closeCapture()
     }
     editor = w
+    editorCanvas = canvas
     editingPin = id
     if let id { pins[id]?.orderOut(nil) }
     presentShot(w, .editor)
@@ -599,7 +664,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   func windowWillClose(_ notification: Notification) {
     if let w = notification.object as? NSWindow, w === editor {
       editor = nil
+      editorCanvas = nil
       restorePin()
+      returnFocus()
     }
   }
   private func restorePin() {

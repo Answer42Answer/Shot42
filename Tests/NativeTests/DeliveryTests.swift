@@ -19,13 +19,18 @@ final class DeliveryTests: XCTestCase {
     let delivery = CaptureDelivery(prefs)
     XCTAssertEqual(delivery.corner, 3)
     XCTAssertTrue(delivery.preview)
+    XCTAssertTrue(delivery.floating)
     XCTAssertEqual(try delivery.deliver(image, to: board), "已复制")
     XCTAssertEqual(board.data(forType: .png), image.png)
+    prefs.set(false, forKey: "floatCapture")
+    XCTAssertFalse(CaptureDelivery(prefs).floating)
+    XCTAssertTrue(CaptureDelivery(prefs).preview)
     prefs.set(false, forKey: "preview")
     XCTAssertFalse(CaptureDelivery(prefs).preview)
     prefs.set(false, forKey: "autoCopy")
     let privateMode = CaptureDelivery(prefs)
-    XCTAssertTrue(privateMode.preview)
+    XCTAssertTrue(privateMode.floating)
+    XCTAssertFalse(privateMode.preview)
     let count = board.changeCount
     XCTAssertEqual(try privateMode.deliver(image, to: board), "已截图")
     XCTAssertEqual(board.changeCount, count)
@@ -148,10 +153,11 @@ final class DeliveryTests: XCTestCase {
         let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
         XCTAssertLessThanOrEqual(tools.width, layout.annotationBar.width, tool.title)
         XCTAssertLessThanOrEqual(tools.height, layout.annotationBar.height, tool.title)
-        for pinned in [false, true] {
-          controls.editingPin = pinned
+        for mode in ["edit", "pin", "scroll"] {
+          controls.editingPin = mode == "pin"
+          controls.scroll = mode == "scroll"
           let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
-          XCTAssertLessThanOrEqual(actions.width, layout.actionBar.width, tool.title)
+          XCTAssertLessThanOrEqual(actions.width, layout.actionBar.width, "\(mode) \(tool.title)")
           XCTAssertLessThanOrEqual(actions.height, layout.actionBar.height, tool.title)
         }
       }
