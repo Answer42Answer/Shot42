@@ -39,8 +39,13 @@ final class DeliveryTests: XCTestCase {
     ] {
       let layout = EditorLayout(image: size, available: screen)
       XCTAssertTrue(screen.contains(layout.panel))
-      XCTAssertEqual(layout.viewport.minY, layout.barHeight)
-      XCTAssertEqual(layout.viewport.maxY + EditorLayout.shadowInset, layout.panel.height)
+      XCTAssertEqual(layout.viewport.minY, layout.annotationBar.maxY)
+      XCTAssertGreaterThanOrEqual(layout.actionBar.minY, layout.viewport.maxY)
+      XCTAssertEqual(layout.actionBar.maxY, layout.panel.height)
+      for bar in [layout.actionBar, layout.annotationBar] {
+        XCTAssertEqual(bar.midX, layout.viewport.midX, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(bar.width, 430)
+      }
       XCTAssertGreaterThanOrEqual(layout.viewport.minX, EditorLayout.shadowInset)
       XCTAssertGreaterThanOrEqual(
         layout.panel.width - layout.viewport.maxX, EditorLayout.shadowInset)
@@ -80,20 +85,22 @@ final class DeliveryTests: XCTestCase {
 
   @MainActor func testEditorToolsFitWithoutShowingTheEditor() async {
     _ = NSApplication.shared
-    for width in [600.0, 704.0, 1280.0] {
+    for width in [400.0, 600.0, 1280.0] {
       let layout = EditorLayout(
         image: CGSize(width: 120, height: 100),
         available: CGRect(x: 0, y: 0, width: width, height: 720))
-      for tool in [Tool.select, .mask, .arrow, .text] {
+      for tool in Tool.allCases {
         let controls = Controls()
         controls.editor = true
-        controls.compact = layout.panel.width < EditorLayout.fullBarWidth
+        controls.compact = layout.annotationBar.width < EditorLayout.toolWidth
         controls.tool = tool
-        if tool == .arrow || tool == .text { controls.selection = tool }
-        let host = NSHostingView(rootView: Toolbar(c: controls))
-        let size = host.fittingSize
-        XCTAssertLessThanOrEqual(size.width, layout.panel.width, tool.title)
-        XCTAssertLessThanOrEqual(size.height, layout.barHeight, tool.title)
+        if tool != .select && tool != .mask { controls.selection = tool }
+        let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
+        let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
+        XCTAssertLessThanOrEqual(tools.width, layout.annotationBar.width, tool.title)
+        XCTAssertLessThanOrEqual(tools.height, layout.annotationBar.height, tool.title)
+        XCTAssertLessThanOrEqual(actions.width, layout.actionBar.width, tool.title)
+        XCTAssertLessThanOrEqual(actions.height, layout.actionBar.height, tool.title)
       }
     }
   }

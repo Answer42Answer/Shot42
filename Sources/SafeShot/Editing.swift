@@ -1,30 +1,36 @@
 import AppKit
 
 struct EditorLayout {
-  static let fullBarWidth: CGFloat = 708
+  static let toolWidth: CGFloat = 428
   static let shadowInset: CGFloat = 24
   let panel: CGRect
   let viewport: CGRect
-  let barHeight: CGFloat
+  let actionBar: CGRect
+  let annotationBar: CGRect
   let zoom: CGFloat
 
   init(image: CGSize, available: CGRect, displayScale: CGFloat = 1) {
-    let inset = Self.shadowInset
-    let width = max(1, available.width - 2 * inset)
-    barHeight = available.width < Self.fullBarWidth ? 178 : 132
-    let height = max(1, available.height - barHeight - 2 * inset)
+    // Reserve the second row below the tools so changing tools never moves the image.
+    let top: CGFloat = 70
+    let bottom: CGFloat = 116
+    let toolbarWidth = min(available.width, Self.toolWidth)
+    let width = max(1, available.width - 2 * Self.shadowInset)
+    let height = max(1, available.height - top - bottom - 8)
     // Long captures stay readable and scroll vertically.
     let fitWidth = min(1, width / image.width)
     zoom = image.height > 3 * image.width ? fitWidth : min(fitWidth, height / image.height)
     // Fit to whole display pixels so AppKit can't round a scaled edge inward.
     let w = min(ceil(image.width * zoom * displayScale) / displayScale, width)
     let h = min(ceil(image.height * zoom * displayScale) / displayScale, height)
-    let total = max(min(available.width, Self.fullBarWidth), ceil(w) + 2 * inset)
-    let contentHeight = ceil(h) + barHeight
-    viewport = CGRect(x: floor((total - w) / 2), y: barHeight, width: w, height: h)
+    let total = max(toolbarWidth, ceil(w) + 2 * Self.shadowInset)
+    let barX = floor((total - toolbarWidth) / 2)
+    let panelHeight = top + ceil(h) + bottom
+    annotationBar = CGRect(x: barX, y: 0, width: toolbarWidth, height: bottom)
+    viewport = CGRect(x: floor((total - w) / 2), y: bottom, width: w, height: h)
+    actionBar = CGRect(x: barX, y: bottom + ceil(h), width: toolbarWidth, height: top)
     panel = CGRect(
       x: floor(available.midX - total / 2),
-      y: floor(available.midY - contentHeight / 2), width: total, height: contentHeight + inset)
+      y: floor(available.midY - panelHeight / 2), width: total, height: panelHeight)
   }
 
   @MainActor func makePanel(for canvas: CanvasView) -> ShotPanel {
@@ -56,7 +62,7 @@ struct EditorLayout {
     let shadow = EditorShadow(frame: container.bounds)
     container.addSubview(shadow)
     container.addSubview(scroller)
-    canvas.attachBar(to: container, height: barHeight)
+    canvas.attachBars(to: container, layout: self)
     canvas.presentSelection()
     w.contentView = container
     w.initialFirstResponder = canvas

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 
 @testable import SafeShot
@@ -73,6 +74,14 @@ import XCTest
       XCTAssertTrue(panel.firstResponder === canvas)
       XCTAssertEqual(scroll.magnification, layout.zoom, accuracy: 0.0001)
       XCTAssertEqual(scroll.frame, layout.viewport)
+      let views = try XCTUnwrap(panel.contentView).subviews
+      let top = try XCTUnwrap(views.compactMap { $0 as? NSHostingView<ShotActions> }.first)
+      let bottom = try XCTUnwrap(views.compactMap { $0 as? NSHostingView<Toolbar> }.first)
+      XCTAssertTrue(top.rootView.c === canvas.controls && bottom.rootView.c === canvas.controls)
+      XCTAssertEqual(top.frame, layout.actionBar)
+      XCTAssertEqual(bottom.frame, layout.annotationBar)
+      XCTAssertGreaterThanOrEqual(top.frame.minY, scroll.frame.maxY)
+      XCTAssertLessThanOrEqual(bottom.frame.maxY, scroll.frame.minY)
       let visible = clip.documentVisibleRect
       XCTAssertEqual(visible.minY, 0, accuracy: 0.01)
       XCTAssertEqual(visible.minX, 0, accuracy: 0.01)
@@ -87,7 +96,11 @@ import XCTest
       } else {
         assertFitted(visible.height, canvas.bounds.height)
       }
+      canvas.controls.tool = .mask
       panel.contentView?.layoutSubtreeIfNeeded()
+      XCTAssertEqual(scroll.frame, layout.viewport)
+      XCTAssertEqual(top.frame, layout.actionBar)
+      XCTAssertEqual(bottom.frame, layout.annotationBar)
       XCTAssertEqual(visible, clip.documentVisibleRect)
     }
   }
@@ -152,7 +165,8 @@ import XCTest
       XCTAssertGreaterThan(top, 0)
       XCTAssertLessThanOrEqual(alpha(frame.minX - 23, frame.midY), 2)
       XCTAssertEqual(alpha(frame.midX, frame.midY), 0)
-      XCTAssertEqual(alpha(frame.midX, layout.barHeight / 2), 0)
+      XCTAssertEqual(alpha(frame.midX, layout.annotationBar.midY), 0)
+      XCTAssertEqual(alpha(frame.midX, layout.actionBar.midY), 0)
       XCTAssertEqual(try canvas.result().png, original)
     }
     XCTAssertFalse(panel.isVisible)

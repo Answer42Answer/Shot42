@@ -79,7 +79,9 @@ struct KeyButton: View {
           : selected ? irisInk.opacity(0.16) : Color.primary.opacity(hover && enabled ? 0.10 : 0),
         in: Capsule()
       )
-      .overlay(Capsule().strokeBorder(irisInk.opacity(selected ? 0.44 : 0), lineWidth: 1))
+      .overlay {
+        if selected { Circle().strokeBorder(irisInk.opacity(0.44), lineWidth: 1) }
+      }
       .contentShape(Capsule())
     }.buttonStyle(PressFeedback()).help(title).accessibilityLabel(Text(title)).onHover {
       hover = $0
@@ -123,6 +125,61 @@ struct PanelGrip: NSViewRepresentable {
   func updateNSView(_ nsView: Handle, context: Context) {}
 }
 
+private struct ToolbarDivider: View {
+  var body: some View { Divider().frame(height: 18).padding(.horizontal, 3) }
+}
+
+struct ShotActions: View {
+  @ObservedObject var c: Controls
+  @Environment(\.accessibilityReduceTransparency) private var solid
+  @ViewBuilder var body: some View {
+    if c.editor {
+      buttons.padding(7).shotGlass(23, solid: solid)
+        .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
+        .padding(10).fixedSize()
+        .accessibilityElement(children: .contain).accessibilityLabel("截图操作")
+    } else {
+      buttons
+    }
+  }
+
+  private var buttons: some View {
+    HStack(spacing: 2) {
+      if c.editor { PanelGrip().frame(width: 22, height: 30) }
+      KeyButton(icon: "arrow.uturn.backward", title: "撤销  ⌘Z") { c.history?(false) }.disabled(
+        !c.undo)
+      KeyButton(icon: "arrow.uturn.forward", title: "重做  ⇧⌘Z") { c.history?(true) }.disabled(
+        !c.redo)
+      ToolbarDivider()
+      if c.editor {
+        Menu {
+          Button("适合宽度    ⌘1") { c.zoom?(0) }
+          Button("实际大小    ⌘0") { c.zoom?(1) }
+          Button("放大    ⌘+") { c.zoom?(1.25) }
+          Button("缩小    ⌘−") { c.zoom?(0.8) }
+        } label: {
+          Image(systemName: "magnifyingglass").frame(width: 26, height: 30)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("缩放")
+        .help("缩放")
+      }
+      if c.scroll {
+        KeyButton(icon: "arrow.up.and.down.square", title: "滚动长截图") { c.action?(.scroll) }
+      }
+      KeyButton(icon: "pin", title: "悬浮贴图") { c.action?(.pin) }
+      KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
+      if c.editor { ToolbarDivider() }
+      KeyButton(icon: "xmark", title: "取消  Esc") { c.action?(.cancel) }
+      KeyButton(
+        icon: "doc.on.doc", title: c.editor ? "完成并复制  ↩" : "复制  ↩", primary: true,
+        showTitle: c.editor || !c.compact
+      ) {
+        c.action?(.copy)
+      }
+    }
+  }
+}
+
 struct Toolbar: View {
   @ObservedObject var c: Controls
   @AppStorage("mode") var mode = 0
@@ -133,50 +190,16 @@ struct Toolbar: View {
   @Environment(\.accessibilityReduceMotion) var reduce
   @Environment(\.accessibilityReduceTransparency) var solid
   var animation: Animation? { reduce ? nil : .spring(response: 0.26, dampingFraction: 0.85) }
-  var rule: some View { Divider().frame(height: 18).padding(.horizontal, 3) }
   var tools: some View {
     HStack(spacing: 2) {
-      if c.editor && !c.compact { PanelGrip().frame(width: 22, height: 30) }
       ForEach(Tool.allCases, id: \.self) { t in
         let title = c.editor && t == .select ? "选择标注或拖动图片移动窗口" : t.title
-        if t == .mask { rule }
+        if t == .mask { ToolbarDivider() }
         KeyButton(
           icon: t.symbol, title: title + "  " + t.key.uppercased(), selected: c.active == t
         ) {
           c.select?(t)
         }
-      }
-    }
-  }
-  var actions: some View {
-    HStack(spacing: 2) {
-      KeyButton(icon: "arrow.uturn.backward", title: "撤销  ⌘Z") { c.history?(false) }.disabled(
-        !c.undo)
-      KeyButton(icon: "arrow.uturn.forward", title: "重做  ⇧⌘Z") { c.history?(true) }.disabled(
-        !c.redo)
-      rule
-      if c.editor {
-        Menu {
-          Button("适合宽度    ⌘1") { c.zoom?(0) }
-          Button("实际大小    ⌘0") { c.zoom?(1) }
-          Button("放大    ⌘+") { c.zoom?(1.25) }
-          Button("缩小    ⌘−") { c.zoom?(0.8) }
-        } label: {
-          Image(systemName: "magnifyingglass").frame(width: 26, height: 30)
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("缩放")
-      }
-      if c.scroll {
-        KeyButton(icon: "arrow.up.and.down.square", title: "滚动长截图") { c.action?(.scroll) }
-      }
-      KeyButton(icon: "pin", title: "悬浮贴图") { c.action?(.pin) }
-      KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
-      KeyButton(icon: "xmark", title: "取消  Esc") { c.action?(.cancel) }
-      KeyButton(
-        icon: "doc.on.doc", title: c.editor ? "完成并复制  ↩" : "复制  ↩", primary: true,
-        showTitle: !c.compact
-      ) {
-        c.action?(.copy)
       }
     }
   }
@@ -189,39 +212,42 @@ struct Toolbar: View {
   }
   var content: some View {
     VStack(spacing: 7) {
-      if c.compact {
+      if c.editor {
+        tools.padding(7).shotGlass(23, solid: solid)
+          .accessibilityElement(children: .contain).accessibilityLabel("标注工具")
+      } else if c.compact {
         VStack(spacing: 6) {
           tools.padding(6).shotGlass(22, solid: solid)
-          actions.padding(6).shotGlass(22, solid: solid)
+          ShotActions(c: c).padding(6).shotGlass(22, solid: solid)
         }
       } else {
         HStack(spacing: 10) {
           tools.padding(7).shotGlass(23, solid: solid)
-          actions.padding(7).shotGlass(23, solid: solid)
+          ShotActions(c: c).padding(7).shotGlass(23, solid: solid)
         }
       }
       if c.active != .select {
-        HStack(spacing: 9) {
+        HStack(spacing: c.editor ? 5 : 9) {
           if c.active == .mask {
             Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help("输出时覆盖选区内的原始像素")
             ForEach(Mode.allCases, id: \.rawValue) { m in
               Button {
                 mode = m.rawValue
               } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: c.editor ? 3 : 5) {
                   if !c.compact {
                     TextureSwatch(mode: m, palette: palette, light: light)
                   }
                   Text(m.label).font(
                     .system(size: 12, weight: mode == m.rawValue ? .semibold : .regular))
                 }
-                .padding(.horizontal, c.compact ? 4 : 7).frame(height: 27)
+                .padding(.horizontal, c.editor || c.compact ? 4 : 7).frame(height: 27)
                 .background(mode == m.rawValue ? irisInk.opacity(0.14) : .clear, in: Capsule())
                 .contentShape(Capsule())
               }.buttonStyle(PressFeedback())
                 .accessibilityAddTraits(mode == m.rawValue ? .isSelected : [])
             }
-            rule
+            ToolbarDivider()
             Menu {
               Picker("配色", selection: $palette) {
                 ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
@@ -239,10 +265,11 @@ struct Toolbar: View {
               }
             } label: {
               HStack(spacing: 4) {
-                Image(systemName: "slider.horizontal.3")
-                if !c.compact { Text("边距 \(pad) pt").font(.caption).monospacedDigit() }
+                Image(systemName: "slider.horizontal.3").frame(minWidth: 26, minHeight: 27)
+                if !c.compact && !c.editor { Text("边距 \(pad) pt").font(.caption).monospacedDigit() }
               }
-            }.fixedSize().help("调整最近绘制的遮挡。缩小边距仅影响后续绘制。")
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+              .accessibilityLabel("打码设置").help("保护边距 \(pad) pt · 调整最近绘制的遮挡。缩小边距仅影响后续绘制。")
           } else {
             ForEach(c.inks.indices, id: \.self) { i in
               Button {
@@ -257,7 +284,7 @@ struct Toolbar: View {
                 Text(["红", "橙", "绿", "蓝", "紫", "白", "黑"][i]))
             }
             if c.active == .text || c.active == .number {
-              rule
+              ToolbarDivider()
               Menu {
                 ForEach(
                   Array(Set([10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, c.size])).sorted(),
@@ -272,7 +299,7 @@ struct Toolbar: View {
                 Text("\(c.size) pt").monospacedDigit()
               }.fixedSize()
             } else if c.active != .highlight {
-              rule
+              ToolbarDivider()
               ForEach([2, 3, 5, 8], id: \.self) { w in
                 Button {
                   c.weight = w
@@ -286,7 +313,7 @@ struct Toolbar: View {
               }
             }
             if c.selection != nil {
-              rule
+              ToolbarDivider()
               KeyButton(icon: "trash", title: "删除标注  ⌫") { c.remove?() }
             }
           }
@@ -294,7 +321,7 @@ struct Toolbar: View {
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }
-    }.frame(maxHeight: c.editor ? .infinity : nil, alignment: .top).padding(.top, c.editor ? 10 : 0)
+    }.padding(.top, c.editor ? 3 : 0)
       .animation(animation, value: c.active).animation(animation, value: mode)
       .onChange(of: palette) { _, _ in c.updateMask?() }
       .onChange(of: mode) { _, _ in c.updateMask?() }
@@ -303,5 +330,6 @@ struct Toolbar: View {
       .onChange(of: step) { _, _ in c.updateMask?() }
       .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
       .padding(10).fixedSize()
+      .frame(maxHeight: c.editor ? .infinity : nil, alignment: .top)
   }
 }

@@ -114,12 +114,15 @@ final class CanvasView: NSView {
     edits = EditHistory(marks: layers)
     refresh()
   }
-  func attachBar(to container: NSView, height: CGFloat) {
-    container.addSubview(toolbar)
-    controls.compact = container.bounds.width < EditorLayout.fullBarWidth
-    toolbar.frame = CGRect(x: 0, y: 0, width: container.bounds.width, height: height)
-    toolbar.autoresizingMask = [.width, .maxYMargin]
+  func attachBars(to container: NSView, layout: EditorLayout) {
+    controls.compact = layout.annotationBar.width < EditorLayout.toolWidth
+    let actions = NSHostingView(rootView: ShotActions(c: controls))
+    actions.sizingOptions = []
+    actions.frame = layout.actionBar
+    container.addSubview(actions)
+    toolbar.frame = layout.annotationBar
     toolbar.isHidden = false
+    container.addSubview(toolbar)
   }
   func updateMask() {
     guard touchingStyle, controls.tool == .mask, marks.last?.tool == .mask else { return }
