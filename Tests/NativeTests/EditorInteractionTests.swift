@@ -119,6 +119,45 @@ import XCTest
     XCTAssertFalse(panel.isVisible)
   }
 
+  func testShadowFadesOutsideImageAndTracksZoomWithoutChangingExports() async throws {
+    _ = NSApplication.shared
+    let canvas = try CanvasView(Raster(420, 220).image(), scale: 2, fixed: true)
+    let original = try canvas.result().png
+    let layout = EditorLayout(
+      image: canvas.bounds.size, available: CGRect(x: 0, y: 0, width: 1050, height: 730))
+    let panel = layout.makePanel(for: canvas)
+    let scroll = try XCTUnwrap(canvas.enclosingScrollView)
+    let shadow = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? EditorShadow }.first)
+    XCTAssertNil(shadow.hitTest(layout.viewport.origin))
+    for zoom in [CGFloat(1), 0.5, 2] {
+      scroll.magnification = zoom
+      panel.contentView?.layoutSubtreeIfNeeded()
+      let frame = layout.viewport.intersection(shadow.convert(canvas.bounds, from: canvas))
+      let bitmap = try XCTUnwrap(shadow.bitmapImageRepForCachingDisplay(in: shadow.bounds))
+      shadow.cacheDisplay(in: shadow.bounds, to: bitmap)
+      let pixels = try Raster(XCTUnwrap(bitmap.cgImage))
+      func alpha(_ x: CGFloat, _ y: CGFloat) -> Int {
+        let col = Int(x * CGFloat(pixels.w) / shadow.bounds.width)
+        let row = Int((shadow.bounds.height - y) * CGFloat(pixels.h) / shadow.bounds.height)
+        return Int(pixels.bytes[(row * pixels.w + col) * 4 + 3])
+      }
+      let near = alpha(frame.minX - 1, frame.midY)
+      let far = alpha(frame.minX - 10, frame.midY)
+      let top = alpha(frame.midX, frame.maxY + 1)
+      let bottom = alpha(frame.midX, frame.minY - 1)
+      print("Editor shadow @\(zoom) near \(near), far \(far), top \(top), bottom \(bottom)")
+      XCTAssertGreaterThan(near, far)
+      XCTAssertGreaterThan(far, 0)
+      XCTAssertGreaterThan(bottom, top)
+      XCTAssertGreaterThan(top, 0)
+      XCTAssertLessThanOrEqual(alpha(frame.minX - 23, frame.midY), 2)
+      XCTAssertEqual(alpha(frame.midX, frame.midY), 0)
+      XCTAssertEqual(alpha(frame.midX, layout.barHeight / 2), 0)
+      XCTAssertEqual(try canvas.result().png, original)
+    }
+    XCTAssertFalse(panel.isVisible)
+  }
+
   func testRetinaHalfPointDoesNotClipTrailingEdges() async {
     _ = NSApplication.shared
     let clip = CenterClipView(frame: CGRect(x: 0, y: 0, width: 201, height: 121))

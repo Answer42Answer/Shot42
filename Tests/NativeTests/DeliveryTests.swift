@@ -40,7 +40,10 @@ final class DeliveryTests: XCTestCase {
       let layout = EditorLayout(image: size, available: screen)
       XCTAssertTrue(screen.contains(layout.panel))
       XCTAssertEqual(layout.viewport.minY, layout.barHeight)
-      XCTAssertEqual(layout.viewport.maxY, layout.panel.height)
+      XCTAssertEqual(layout.viewport.maxY + EditorLayout.shadowInset, layout.panel.height)
+      XCTAssertGreaterThanOrEqual(layout.viewport.minX, EditorLayout.shadowInset)
+      XCTAssertGreaterThanOrEqual(
+        layout.panel.width - layout.viewport.maxX, EditorLayout.shadowInset)
       XCTAssertEqual(layout.viewport.width, ceil(layout.zoom * size.width))
       XCTAssertLessThanOrEqual(layout.viewport.height, ceil(layout.zoom * size.height))
     }

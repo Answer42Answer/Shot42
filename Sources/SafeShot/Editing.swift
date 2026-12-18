@@ -2,27 +2,29 @@ import AppKit
 
 struct EditorLayout {
   static let fullBarWidth: CGFloat = 708
+  static let shadowInset: CGFloat = 24
   let panel: CGRect
   let viewport: CGRect
   let barHeight: CGFloat
   let zoom: CGFloat
 
   init(image: CGSize, available: CGRect, displayScale: CGFloat = 1) {
-    let width = max(1, available.width - 32)
-    barHeight = width < Self.fullBarWidth ? 178 : 132
-    let height = max(1, available.height - barHeight - 26)
+    let inset = Self.shadowInset
+    let width = max(1, available.width - 2 * inset)
+    barHeight = available.width < Self.fullBarWidth ? 178 : 132
+    let height = max(1, available.height - barHeight - 2 * inset)
     // Long captures stay readable and scroll vertically.
     let fitWidth = min(1, width / image.width)
     zoom = image.height > 3 * image.width ? fitWidth : min(fitWidth, height / image.height)
     // Fit to whole display pixels so AppKit can't round a scaled edge inward.
     let w = min(ceil(image.width * zoom * displayScale) / displayScale, width)
     let h = min(ceil(image.height * zoom * displayScale) / displayScale, height)
-    let total = max(min(width, Self.fullBarWidth), ceil(w))
-    let panelHeight = ceil(h) + barHeight
+    let total = max(min(available.width, Self.fullBarWidth), ceil(w) + 2 * inset)
+    let contentHeight = ceil(h) + barHeight
     viewport = CGRect(x: floor((total - w) / 2), y: barHeight, width: w, height: h)
     panel = CGRect(
       x: floor(available.midX - total / 2),
-      y: floor(available.midY - panelHeight / 2), width: total, height: panelHeight)
+      y: floor(available.midY - contentHeight / 2), width: total, height: contentHeight + inset)
   }
 
   @MainActor func makePanel(for canvas: CanvasView) -> ShotPanel {
@@ -51,6 +53,8 @@ struct EditorLayout {
     scroller.drawsBackground = false
     scroller.contentView.drawsBackground = false
     scroller.documentView = canvas
+    let shadow = EditorShadow(frame: container.bounds)
+    container.addSubview(shadow)
     container.addSubview(scroller)
     canvas.attachBar(to: container, height: barHeight)
     canvas.presentSelection()
@@ -64,8 +68,55 @@ struct EditorLayout {
     clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: .zero, size: clip.bounds.size)).origin)
     scroller.reflectScrolledClipView(clip)
     container.layoutSubtreeIfNeeded()
+    shadow.follow(clip)
     w.makeFirstResponder(canvas)
     return w
+  }
+}
+
+// A separate view keeps the shadow out of the canvas, toolbar and exported pixels.
+final class EditorShadow: NSView {
+  private var imageRect = CGRect.zero
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  func follow(_ clip: NSClipView) {
+    clip.postsBoundsChangedNotifications = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(boundsChanged), name: NSView.boundsDidChangeNotification,
+      object: clip)
+    update(from: clip)
+  }
+
+  @objc private func boundsChanged(_ note: Notification) {
+    if let clip = note.object as? NSClipView { update(from: clip) }
+  }
+
+  private func update(from clip: NSClipView) {
+    guard let document = clip.documentView else { return }
+    let visible = convert(document.bounds, from: document).intersection(
+      convert(clip.bounds, from: clip))
+    guard imageRect != visible else { return }
+    imageRect = visible
+    needsDisplay = true
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard !imageRect.isEmpty, let c = NSGraphicsContext.current?.cgContext else { return }
+    c.saveGState()
+    defer { c.restoreGState() }
+    // Cut out the interior so transparent pixels stay clear even when zoomed out.
+    c.addRect(bounds)
+    c.addRect(imageRect)
+    c.clip(using: .evenOdd)
+    c.setFillColor(gray: 0, alpha: 1)
+    func cast(blur: CGFloat, drop: CGFloat, opacity: CGFloat) {
+      c.setShadow(
+        offset: CGSize(width: 0, height: -drop), blur: blur,
+        color: CGColor(gray: 0, alpha: opacity))
+      c.fill(imageRect)
+    }
+    cast(blur: 18, drop: 5, opacity: 0.30)
+    cast(blur: 4, drop: 1, opacity: 0.20)
   }
 }
 
