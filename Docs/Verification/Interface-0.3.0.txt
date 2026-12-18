@@ -1,0 +1,53 @@
+general (183.0, 1474.0, 760.0, 560.0)
+privacy (183.0, 1474.0, 760.0, 560.0)
+privacy-dark (183.0, 1474.0, 760.0, 560.0)
+shortcuts (183.0, 1474.0, 760.0, 560.0)
+capture (183.0, 1474.0, 760.0, 560.0)
+annotations (183.0, 1474.0, 760.0, 560.0)
+preview-settings (183.0, 1474.0, 760.0, 560.0)
+export (183.0, 1474.0, 760.0, 560.0)
+about (183.0, 1474.0, 760.0, 560.0)
+after move 3 Optional([(468.0, 286.0), (547.0, 242.0)])
+after delete 2
+after undo 3
+after redo 2
+editor-dark (38.0, 1221.0, 1050.0, 842.0)
+editor (38.0, 1221.0, 1050.0, 842.0)
+Text tool = text, key = true, active = true
+Subviews ["NSTextField"] focus Optional(<NSTextView: 0x88c8edc00>
+    Frame = {{4.00, 4.00}, {312.00, 26.00}}, Bounds = {{0.00, 0.00}, {312.00, 26.00}}
+    Horizontally resizable: YES, Vertically resizable: YES
+    MinSize = {312.00, 26.00}, MaxSize = {40000.00, 40000.00}
+)
+Field editor attached = true
+inline (38.0, 1221.0, 1050.0, 842.0)
+Tool n got n
+Tool o got o
+Tool l got l
+Tool p got p
+Tool h got h
+Tool shortcuts and inline text OK
+preview (1225.0, 1136.0, 284.0, 203.0)
+flattened (38.0, 1221.0, 1050.0, 842.0)
+Isolated Cmd-C, quick copy and re-edit: identical PNG after undo and redo, empty history
+pin (183.0, 1432.0, 760.0, 420.0)
+loupe (88.0, 1510.0, 950.0, 525.0)
+selection (88.0, 1510.0, 950.0, 525.0)
+selection-mask (88.0, 1510.0, 950.0, 525.0)
+moved-bar (88.0, 1510.0, 950.0, 525.0)
+scroll (325.0, 1840.0, 476.0, 86.0)
+WEB fixture 1700x1220
+WEB fixture y=138 expected=276 observed=276
+WEB fixture y=317 expected=358 observed=358
+WEB fixture y=317 expected=0 observed=0
+WEB fixture y=557 expected=480 observed=480
+WEB fixture y=662 expected=210 observed=210
+WEB fixture accepted=5/5 height=2544
+WEB swift.org/about 1700x1220
+WEB swift.org/about y=138 expected=276 observed=276
+WEB swift.org/about y=317 expected=358 observed=358
+WEB swift.org/about y=317 expected=0 observed=0
+WEB swift.org/about y=557 expected=480 observed=480
+WEB swift.org/about y=662 expected=210 observed=210
+WEB swift.org/about accepted=5/5 height=2544
+DONE

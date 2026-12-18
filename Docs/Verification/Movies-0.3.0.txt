@@ -1,0 +1,136 @@
+Safe Shot 0.3.0 / Native application QA / 2026-12-18
+Signed build 8. Synthetic flight board. All three tests used pause, resume and stop.
+Window and audio measurements below transcribed from local ffprobe and volumedetect.
+No listening, transcription, audio playback of recordings, or retention of test media.
+
+AREA / fixed pre-encode cover / synthetic only
+mode area [(61912, (-397.0, -1080.0, 1920.0, 1080.0)), (61911, (0.0, 0.0, 1728.0, 1117.0))] active true
+after selection [(61913, (387.0, 229.0, 954.0, 692.0))] active true
+Capture film-setup 0
+switches [0, 0, 1]
+toggle 麦克风 Optional(false)
+switches [0, 0, 1]
+toggle 系统声音 Optional(false)
+Capture film-masked 0
+button 开始录制 0
+countdown [(61916, (410.0, 668.0, 396.0, 68.0)), (61915, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-countdown 0
+recording [(61916, (410.0, 668.0, 396.0, 68.0)), (61915, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-live 0
+pause [(61916, (410.0, 668.0, 396.0, 68.0)), (61915, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-paused 0
+stop [(61921, (324.0, 182.0, 1080.0, 786.0))] active true
+editor OK (324.0, 182.0, 1080.0, 786.0)
+Capture film-edit-area 0
+H.264 1352 x 924 / about 2.46 s / 66 frames / silent
+Deleted middle section, applied a second mask, played back in editor and discarded.
+PrivateRecording sessions after closing: 0
+
+WINDOW / fixed pre-encode cover / user-authorized microphone + system audio
+mode audio [(61927, (-397.0, -1080.0, 1920.0, 1080.0)), (61926, (0.0, 0.0, 1728.0, 1117.0))] active true
+after selection [(61928, (387.0, 229.0, 954.0, 692.0))] active true
+Capture film-setup 0
+switches [0, 0, 1]
+toggle 麦克风 Optional(true)
+switches [1, 0, 1]
+toggle 系统声音 Optional(true)
+Capture film-masked 0
+button 开始录制 0
+countdown [(61930, (666.0, 1031.0, 396.0, 68.0))] active true
+Capture film-countdown 0
+recording [(61930, (666.0, 1031.0, 396.0, 68.0))] active true
+Capture film-live 0
+pause [(61930, (666.0, 1031.0, 396.0, 68.0))] active true
+Capture film-paused 0
+stop [(61933, (324.0, 182.0, 1080.0, 786.0))] active true
+editor OK (324.0, 182.0, 1080.0, 786.0)
+Capture film-edit-audio 0
+H.264 1352 x 924 / 2.408333 s / 65 frames
+Microphone  AAC 48000 Hz / mono / 2.112000 s / 99 packets / mean -54.7 dB / max -39.9 dB
+System      AAC 48000 Hz / stereo / 2.325333 s / 109 packets / mean -59.0 dB / max -40.0 dB
+PrivateRecording sessions after closing: 0
+
+FULL DISPLAY / opaque synthetic test window / both audio switches returned to off
+mode full [(61940, (387.0, 229.0, 954.0, 692.0))] active true
+after selection [(61940, (387.0, 229.0, 954.0, 692.0))] active true
+switches [1, 1, 1]
+toggle 麦克风 Optional(false)
+switches [0, 1, 1]
+toggle 系统声音 Optional(false)
+button 开始录制 0
+countdown [(61942, (666.0, 1031.0, 396.0, 68.0))] active true
+Capture film-countdown 0
+recording [(61942, (666.0, 1031.0, 396.0, 68.0))] active true
+Capture film-live 0
+pause [(61942, (666.0, 1031.0, 396.0, 68.0))] active true
+Capture film-paused 0
+stop [(61945, (324.0, 182.0, 1080.0, 786.0))] active true
+editor OK (324.0, 182.0, 1080.0, 786.0)
+H.264 3456 x 2234 / 2.326667 s / 60 frames / silent
+PrivateRecording sessions after closing: 0
+
+Signed build 9. Silent, 676 x 462 pt area on the internal Retina screen.
+Moving test tile reconstructed from the progress mark in each frame.
+Tile width 208 px, height 74 px, full rectangle sampled. Luma threshold 55/255.
+mode track [(61962, (-397.0, -1080.0, 1920.0, 1080.0)), (61961, (0.0, 0.0, 1728.0, 1117.0))] active true
+after selection [(61963, (387.0, 229.0, 954.0, 692.0))] active true
+Capture film-setup 0
+switches [0, 0, 1]
+toggle 麦克风 Optional(false)
+switches [0, 0, 1]
+toggle 系统声音 Optional(false)
+Capture film-masked 0
+button 开始录制 0
+countdown [(61966, (410.0, 668.0, 396.0, 68.0)), (61965, (268.0, 196.0, 680.0, 466.0))] active false
+Capture film-countdown 0
+recording [(61966, (410.0, 668.0, 396.0, 68.0)), (61965, (268.0, 196.0, 680.0, 466.0))] active false
+Capture film-live 0
+pause [(61966, (410.0, 668.0, 396.0, 68.0)), (61965, (268.0, 196.0, 680.0, 466.0))] active false
+Capture film-paused 0
+stop [(61971, (324.0, 182.0, 1080.0, 786.0))] active true
+editor OK (324.0, 182.0, 1080.0, 786.0)
+Capture film-edit-track 0
+Session count:        1
+capture.mov
+stream|codec_name=h264|width=1352|height=924|duration=2.456667|nb_frames=65
+Packets 65 PTS strictly increasing True
+Frames 65 covered across the entire moving target 65 fully black 0 uncovered 0 unexpected recovery 0 unreadable coordinate 0
+Target left from/to (px) [60] [246]
+
+Timeline selection and cut, second mask added, preview played, native Save dialog used.
+Decode of the exported MP4 (fixed-mask inner sample 200 x 25 px, full moving tile checked)
+stream|codec_name=h264|width=1352|height=924|duration=1.435000|nb_frames=39
+packet dts 39 strictly increasing True
+frame pts 39 strictly increasing True
+Fixed mask sample, maximum luma 21
+Frames 39 covered across the entire moving target 39 fully black 0 uncovered 0 unexpected recovery 0 unreadable coordinate 0
+Target left from/to (px) [60] [246]
+Export removed, editor closed, private sessions: 0
+
+Target deliberately removed at step 30 out of 40
+mode lost [(61988, (-397.0, -1080.0, 1920.0, 1080.0)), (61987, (0.0, 0.0, 1728.0, 1117.0))] active true
+after selection [(61989, (387.0, 229.0, 954.0, 692.0))] active true
+Capture film-setup 0
+switches [0, 0, 1]
+toggle 麦克风 Optional(false)
+switches [0, 0, 1]
+toggle 系统声音 Optional(false)
+Capture film-masked 0
+button 开始录制 0
+countdown [(61992, (410.0, 668.0, 396.0, 68.0)), (61991, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-countdown 0
+recording [(61992, (410.0, 668.0, 396.0, 68.0)), (61991, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-live 0
+pause [(61992, (410.0, 668.0, 396.0, 68.0)), (61991, (268.0, 196.0, 680.0, 466.0))] active true
+Capture film-paused 0
+stop [(61995, (324.0, 182.0, 1080.0, 786.0))] active true
+editor OK (324.0, 182.0, 1080.0, 786.0)
+Capture film-edit-lost 0
+Session count:        1
+capture.mov
+stream|codec_name=h264|width=1352|height=924|duration=2.313333|nb_frames=61
+Packets 61 PTS strictly increasing True
+Frames 61 covered across the entire moving target 46 fully black 15 uncovered 0 unexpected recovery 0 unreadable coordinate 0
+Target left from/to (px) [60] [194]
+Last 15 frames: full-image peak luma 1
+Discarded, editor closed, private sessions: 0

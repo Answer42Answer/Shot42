@@ -1,4 +1,6 @@
-# Safe Shot 0.2.2 · 本机验收记录
+# Safe Shot 0.2.2 · 截图验收记录
+
+新版本的录屏、双路声音、跟踪遮挡、轻剪辑和导出测试见 [0.3.0 录屏报告](Recording.md)。
 
 2026-12-18，MacBook Pro，Apple M1 Max，32 GB，macOS 26.6.2，Xcode 27.2，Swift 6.4.2，arm64。最低部署目标 macOS 14。Apple Development 本地开发签名，未公证。原始压缩包未改动，Git 起点为 `aa9df4f`。
 

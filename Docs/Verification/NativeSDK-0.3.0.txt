@@ -1,0 +1,72 @@
+Building for debugging...
+Build complete! (8.90s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Test Suite 'Selected tests' started at 2026-12-18 11:42:11.496.
+Test Suite 'SafeShotPackageTests.xctest' started at 2026-12-18 11:42:11.498.
+Test Suite 'CanvasInteractionTests' started at 2026-12-18 11:42:11.498.
+Test Case '-[NativeTests.CanvasInteractionTests testReleasePointIsIncludedEvenWhenDragEventsAreCoalesced]' started.
+Test Case '-[NativeTests.CanvasInteractionTests testReleasePointIsIncludedEvenWhenDragEventsAreCoalesced]' passed (0.490 seconds).
+Test Case '-[NativeTests.CanvasInteractionTests testSizeBadgeAvoidsToolbarAfterTab]' started.
+Test Case '-[NativeTests.CanvasInteractionTests testSizeBadgeAvoidsToolbarAfterTab]' passed (0.204 seconds).
+Test Case '-[NativeTests.CanvasInteractionTests testSpaceRepositionsDraftAndKeepsResizing]' started.
+Test Case '-[NativeTests.CanvasInteractionTests testSpaceRepositionsDraftAndKeepsResizing]' passed (0.173 seconds).
+Test Suite 'CanvasInteractionTests' passed at 2026-12-18 11:42:12.366.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.868 (0.869) seconds
+Test Suite 'FilmTests' started at 2026-12-18 11:42:12.366.
+Test Case '-[NativeTests.FilmTests testClockAndCutMapping]' started.
+Test Case '-[NativeTests.FilmTests testClockAndCutMapping]' passed (0.001 seconds).
+Test Case '-[NativeTests.FilmTests testGuardFillsSelectedPixelsBeforeEncoding]' started.
+Test Case '-[NativeTests.FilmTests testGuardFillsSelectedPixelsBeforeEncoding]' passed (0.057 seconds).
+Test Case '-[NativeTests.FilmTests testMovieWithTwoAudioSourcesCutAndRedaction]' started.
+Test Case '-[NativeTests.FilmTests testMovieWithTwoAudioSourcesCutAndRedaction]' passed (4.607 seconds).
+Test Case '-[NativeTests.FilmTests testTrackerStopsWhenObjectDisappears]' started.
+Test Case '-[NativeTests.FilmTests testTrackerStopsWhenObjectDisappears]' passed (0.128 seconds).
+Test Suite 'FilmTests' passed at 2026-12-18 11:42:17.160.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 4.792 (4.793) seconds
+Test Suite 'PrivacyTests' started at 2026-12-18 11:42:17.160.
+Test Case '-[NativeTests.PrivacyTests testEveryPixelAgainstTransparentEdgesAndOverlappingAnnotations]' started.
+Test Case '-[NativeTests.PrivacyTests testEveryPixelAgainstTransparentEdgesAndOverlappingAnnotations]' passed (0.100 seconds).
+Test Case '-[NativeTests.PrivacyTests testOnlyFlattenedPNGCrossesOutputBoundaries]' started.
+Test Case '-[NativeTests.PrivacyTests testOnlyFlattenedPNGCrossesOutputBoundaries]' passed (0.006 seconds).
+Test Case '-[NativeTests.PrivacyTests testRejectInvalidMasksAndRasterDimensions]' started.
+Test Case '-[NativeTests.PrivacyTests testRejectInvalidMasksAndRasterDimensions]' passed (0.001 seconds).
+Test Suite 'PrivacyTests' passed at 2026-12-18 11:42:17.266.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.106 (0.107) seconds
+Test Suite 'SafeShotTests' started at 2026-12-18 11:42:17.266.
+Test Case '-[NativeTests.SafeShotTests testClipAtEdge]' started.
+Test Case '-[NativeTests.SafeShotTests testClipAtEdge]' passed (0.000 seconds).
+Test Case '-[NativeTests.SafeShotTests testPNGDoesNotDependOnHiddenPixels]' started.
+Test Case '-[NativeTests.SafeShotTests testPNGDoesNotDependOnHiddenPixels]' passed (0.026 seconds).
+Test Case '-[NativeTests.SafeShotTests testSeams]' started.
+Test Case '-[NativeTests.SafeShotTests testSeams]' passed (0.061 seconds).
+Test Suite 'SafeShotTests' passed at 2026-12-18 11:42:17.354.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.087 (0.087) seconds
+Test Suite 'WindowPickerTests' started at 2026-12-18 11:42:17.354.
+Test Case '-[NativeTests.WindowPickerTests testHighlightedInteriorIsNotClickThrough]' started.
+Test Case '-[NativeTests.WindowPickerTests testHighlightedInteriorIsNotClickThrough]' passed (0.014 seconds).
+Test Suite 'WindowPickerTests' passed at 2026-12-18 11:42:17.368.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.014 (0.015) seconds
+Test Suite 'WorkflowTests' started at 2026-12-18 11:42:17.368.
+Test Case '-[NativeTests.WorkflowTests testHistoryAndMaskImmutability]' started.
+Test Case '-[NativeTests.WorkflowTests testHistoryAndMaskImmutability]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testNegativeScreenCoordinatesAndDifferentScales]' started.
+Test Case '-[NativeTests.WorkflowTests testNegativeScreenCoordinatesAndDifferentScales]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testPinnedChromeAndRecoveryAfterDroppedFrames]' started.
+Test Case '-[NativeTests.WorkflowTests testPinnedChromeAndRecoveryAfterDroppedFrames]' passed (0.219 seconds).
+Test Case '-[NativeTests.WorkflowTests testPinZoomFollowsPointerOnNegativeDisplay]' started.
+Test Case '-[NativeTests.WorkflowTests testPinZoomFollowsPointerOnNegativeDisplay]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testReservedCaptureAndEditingShortcuts]' started.
+Test Case '-[NativeTests.WorkflowTests testReservedCaptureAndEditingShortcuts]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testResourceLimits]' started.
+Test Case '-[NativeTests.WorkflowTests testResourceLimits]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testShortcutKeyMapping]' started.
+Test Case '-[NativeTests.WorkflowTests testShortcutKeyMapping]' passed (0.000 seconds).
+Test Suite 'WorkflowTests' passed at 2026-12-18 11:42:17.590.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.221 (0.221) seconds
+Test Suite 'SafeShotPackageTests.xctest' passed at 2026-12-18 11:42:17.590.
+	 Executed 21 tests, with 0 failures (0 unexpected) in 6.088 (6.092) seconds
+Test Suite 'Selected tests' passed at 2026-12-18 11:42:17.590.
+	 Executed 21 tests, with 0 failures (0 unexpected) in 6.088 (6.093) seconds
+MIX 440 Hz 0.1301 / 660 Hz 0.1298
+MOVIE decoded 36 masked frames after middle cut; duration 1.2
+MIX 440 Hz 0.2001 / 660 Hz 0.0000
