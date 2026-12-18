@@ -209,12 +209,21 @@ struct RecordingSetup: View {
                 horizontal: false, vertical: true)
             Divider()
             Text("画面").font(.headline)
-            Toggle("显示鼠标指针", isOn: $model.options.cursor)
-            Picker("帧率上限", selection: $model.options.fps) {
+            Toggle(isOn: $model.options.cursor) {
+              Label("显示鼠标指针", systemImage: "cursorarrow")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Picker(selection: $model.options.fps) {
               Text("30 fps").tag(30)
               Text("60 fps").tag(60)
+            } label: {
+              Text("帧率上限").frame(width: 80, alignment: .leading)
             }
-            Picker("倒计时", selection: $model.options.countdown) { delayChoices }
+            Picker(selection: $model.options.countdown) {
+              delayChoices
+            } label: {
+              Text("倒计时").frame(width: 80, alignment: .leading)
+            }
             Divider()
             Label("仅在本机处理", systemImage: "lock.shield").font(.headline)
             Text("录前打码在编码前覆盖。未遮挡内容会写入临时文件，关闭剪辑后清理。")
@@ -253,13 +262,20 @@ struct RecordingSetup: View {
     }.disabled(model.phase != .setup).tint(iris)
   }
   func audio(_ kind: SoundSource, _ binding: Binding<Bool>) -> some View {
-    Toggle(isOn: binding) { Label(kind.title, systemImage: kind.symbol) }
+    Toggle(isOn: binding) {
+      Label(kind.title, systemImage: kind.symbol).frame(maxWidth: .infinity, alignment: .leading)
+    }
   }
 }
 
 struct FilmControls: View {
   @ObservedObject var model: MovieController
   @Environment(\.accessibilityReduceTransparency) var solid
+  private var stateLabel: String {
+    if model.blocked { return "已全屏遮挡" }
+    if model.paused { return "已暂停" }
+    return model.received.count < model.options.sounds.count ? "等待声音…" : "正在录制"
+  }
   var body: some View {
     HStack(spacing: 12) {
       if model.phase == .countdown || model.phase == .starting {
@@ -276,7 +292,7 @@ struct FilmControls: View {
         Circle().fill(model.paused ? Color.orange : .red).frame(width: 10, height: 10)
         VStack(alignment: .leading, spacing: 0) {
           Text(timeLabel(model.elapsed)).monospacedDigit().font(.headline)
-          Text(model.blocked ? "已全屏遮挡" : model.paused ? "已暂停" : "正在录制").font(.caption)
+          Text(stateLabel).font(.caption)
             .foregroundStyle(model.blocked ? Color.orange : .secondary)
         }.frame(minWidth: 70, alignment: .leading)
         Spacer(minLength: 2)

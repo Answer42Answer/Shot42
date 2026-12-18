@@ -120,6 +120,48 @@ final class FilmTests: XCTestCase {
         bufferList: buffer.audioBufferList), noErr)
     return result
   }
+  // Decode the actual MP4. A single AAC track alone doesn't prove both sources survived.
+  private func verifyTones(_ asset: AVURLAsset, _ track: AVAssetTrack, system: Bool) throws {
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(
+      track: track,
+      outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
+      ])
+    reader.add(output)
+    XCTAssertTrue(reader.startReading())
+    defer { reader.cancelReading() }
+    var pcm = [Float]()
+    while pcm.count < 14400, let sample = output.copyNextSampleBuffer(),
+      let data = sample.dataBuffer
+    {
+      let n = CMBlockBufferGetDataLength(data)
+      var chunk = [Float](repeating: 0, count: n / 4)
+      let code = chunk.withUnsafeMutableBytes {
+        CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: n, destination: $0.baseAddress!)
+      }
+      XCTAssertEqual(code, noErr)
+      pcm += chunk
+    }
+    guard pcm.count >= 14400 else { return XCTFail("missing decoded audio") }
+    func magnitude(_ hz: Double) -> Double {
+      var x = 0.0
+      var y = 0.0
+      for i in 4800..<14400 {
+        let angle = Double(i) * 2 * .pi * hz / 48000
+        x += Double(pcm[i]) * cos(angle)
+        y += Double(pcm[i]) * sin(angle)
+      }
+      return hypot(x, y) / 4800
+    }
+    let mic = magnitude(440)
+    let sound = magnitude(660)
+    print(String(format: "MIX 440 Hz %.4f / 660 Hz %.4f", mic, sound))
+    XCTAssertGreaterThan(mic, 0.035)
+    if system { XCTAssertGreaterThan(sound, 0.035) } else { XCTAssertLessThan(sound, 0.005) }
+  }
+
   func testMovieWithTwoAudioSourcesCutAndRedaction() async throws {
     let capture = try FilmCapture(
       size: CGSize(width: 480, height: 270), options: RecordOptions(mic: true, system: true),
@@ -153,7 +195,21 @@ final class FilmTests: XCTestCase {
       let asset = AVURLAsset(url: dst)
       let sounds = try await asset.loadTracks(withMediaType: .audio)
       XCTAssertEqual(sounds.count, i == 2 ? 0 : 1)
+      if let audio = sounds.first { try verifyTones(asset, audio, system: i == 0) }
       if i == 0 {
+        let strip = try await mix.strip(count: 14)
+        XCTAssertEqual(strip.count, 14)
+        let ci = CIContext()
+        for image in strip {
+          let frame = CIImage(cgImage: image)
+          var pixel = [UInt8](repeating: 0, count: 4)
+          let rect = CGRect(
+            x: Int(Double(image.width) * 0.8), y: image.height / 4, width: 1, height: 1)
+          ci.render(
+            frame, toBitmap: &pixel, rowBytes: 4, bounds: rect, format: .RGBA8, colorSpace: nil)
+          XCTAssertLessThan(pixel[0], 65)
+          XCTAssertEqual(pixel[3], 255)
+        }
         let video = try await asset.loadTracks(withMediaType: .video)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(

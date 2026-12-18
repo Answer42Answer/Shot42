@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
   private var history = [FilmEdits]()
   private var observer: Any?
   private var task: Task<Void, Never>?
+  private var previewJob: Task<Void, Never>?
+  @Published private(set) var thumbnails = [CGImage]()
   @Published private(set) var edits: FilmEdits
   @Published var time = 0.0
   @Published var playing = false
@@ -62,8 +64,21 @@ import UniformTypeIdentifiers
         }
       }
     }
+    refreshStrip()
+  }
+  private func clearStrip() {
+    previewJob?.cancel()
+    previewJob = nil
+    thumbnails = []
+  }
+  private func refreshStrip() {
+    previewJob = Task { [weak self, mix] in
+      guard let images = try? await mix.strip(count: 14), !Task.isCancelled else { return }
+      self?.thumbnails = images
+    }
   }
   func close() {
+    clearStrip()
     task?.cancel()
     player.pause()
     if let observer {
@@ -134,11 +149,13 @@ import UniformTypeIdentifiers
     pause()
     warning = ""
     progress = 0
+    clearStrip()
     job = follow == nil ? "更新预览" : "正在本机追踪"
     task = Task { [self] in
       defer {
         job = ""
         task = nil
+        refreshStrip()
       }
       do {
         var next = proposed
@@ -252,13 +269,30 @@ private struct Timeline: View {
       let b = model.upper * factor
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: 9).fill(.primary.opacity(0.055))
-        RoundedRectangle(cornerRadius: 7).fill(iris.opacity(0.17))
+        if !model.thumbnails.isEmpty {
+          let count = model.thumbnails.count
+          HStack(spacing: 1) {
+            ForEach(0..<count, id: \.self) { index in
+              Image(decorative: model.thumbnails[index], scale: 1)
+                .resizable().scaledToFill()
+                .frame(width: max(1, (width + 1) / CGFloat(count) - 1), height: 40)
+                .clipped()
+            }
+          }
+          .overlay(alignment: .leading) { Color.black.opacity(0.52).frame(width: max(0, a)) }
+          .overlay(alignment: .trailing) {
+            Color.black.opacity(0.52).frame(width: max(0, width - b))
+          }
+          .clipShape(RoundedRectangle(cornerRadius: 7))
+          .allowsHitTesting(false)
+        }
+        RoundedRectangle(cornerRadius: 7).fill(iris.opacity(model.thumbnails.isEmpty ? 0.17 : 0.06))
           .overlay(
             RoundedRectangle(cornerRadius: 7).strokeBorder(iris.opacity(0.88), lineWidth: 1.5)
           )
           .frame(width: max(1, b - a)).offset(x: a)
         Canvas { context, size in
-          for i in 1..<80 {
+          for i in 1..<80 where model.thumbnails.isEmpty {
             let x = size.width * CGFloat(i) / 80
             let h: CGFloat = i % 10 == 0 ? 19 : 7
             context.fill(
@@ -279,6 +313,7 @@ private struct Timeline: View {
             .offset(x: x - 5.5)
         }
         Capsule().fill(.primary).frame(width: 2, height: 48)
+          .overlay(Capsule().stroke(.background, lineWidth: 1))
           .overlay(alignment: .top) {
             Circle().fill(.primary).frame(width: 9, height: 9).offset(y: -3)
           }

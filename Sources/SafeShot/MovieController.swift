@@ -384,11 +384,12 @@ import SwiftUI
       phase = .setup
       updateStatus()
       bringForward()
+    } else if (phase == .starting || canPause) && window != nil && session != nil {
+      // A frame can arrive before startCapture returns. Let startup finish
+      // before stopping its streams, even if the user stopped on frame one.
+      closing = true
     } else if phase == .starting, let session {
-      if window != nil {
-        closing = true
-        return
-      }
+      phase = .finishing
       launch?.cancel()
       Task { await finish(session, discard: message.isEmpty) }
     } else if canPause, let session {

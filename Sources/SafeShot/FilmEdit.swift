@@ -62,7 +62,9 @@ struct ShieldPath {
         return result
       }
       result.samples.append(.init(time: time, box: target))
-      if result.samples.count % 6 == 0 { progress(time / duration) }
+      if result.samples.count % 6 == 0 {
+        progress(min(1, max(0, (time - start) / max(0.001, duration - start))))
+      }
     }
     guard reader.status == .completed, !result.samples.isEmpty else {
       throw reader.error ?? ShotError.lost
@@ -198,6 +200,23 @@ struct FilmMix {
     }
     return FilmMix(
       composition: out, mix: volumes.isEmpty ? nil : params, video: video, duration: cursor.seconds)
+  }
+
+  // Only sample the composited edit, including every post-recording mask.
+  func strip(count: Int) async throws -> [CGImage] {
+    let generator = AVAssetImageGenerator(asset: composition)
+    generator.videoComposition = video
+    generator.maximumSize = CGSize(width: 200, height: 112)
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    var frames = [CGImage]()
+    for i in 0..<count {
+      try Task.checkCancellation()
+      let time = duration * (Double(i) + 0.5) / Double(count)
+      let frame = try await generator.image(at: filmTime(time))
+      frames.append(frame.image)
+    }
+    return frames
   }
 
   func playerItem() -> AVPlayerItem {
