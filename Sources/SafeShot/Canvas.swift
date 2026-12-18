@@ -518,9 +518,10 @@ final class CanvasView: NSView {
     }
   }
   override func mouseEntered(with event: NSEvent) {
-    if !fixed, crop.isEmpty, !isEditing { mouseMoved(with: event) }
+    if fixed || crop.isEmpty, !isEditing { mouseMoved(with: event) }
   }
   override func mouseExited(with event: NSEvent) {
+    if fixed { NSCursor.arrow.set() }
     hoverLocation = nil
     invalidateLoupe(cursor)
     cursor = nil
@@ -548,6 +549,7 @@ final class CanvasView: NSView {
       return m.tool == .oval && CGPath(ellipseIn: m.box, transform: nil).contains(p)
     }
   }
+  private var canDragEditor: Bool { fixed && (space || controls.tool == .select) }
   private func canSelect(_ event: NSEvent) -> Bool {
     !space && !marks.isEmpty && controls.tool != .mask && !event.modifierFlags.contains(.option)
   }
@@ -563,11 +565,9 @@ final class CanvasView: NSView {
       trackWindow(at: cursor)
       NSCursor.crosshair.set()
       invalidateLoupe(cursor)
-    } else if fixed && space {
-      NSCursor.openHand.set()
     } else if canSelect(e), grip(at: cursor) != nil {
       NSCursor.crosshair.set()
-    } else if canSelect(e), object(at: cursor) != nil {
+    } else if canDragEditor || (canSelect(e) && object(at: cursor) != nil) {
       NSCursor.openHand.set()
     } else if !locked && !space,
       let i = handles.firstIndex(where: { hypot($0.x - cursor.x, $0.y - cursor.y) < 7 })
@@ -604,11 +604,6 @@ final class CanvasView: NSView {
     if pendingWindow == nil { focusScreen?() }
     cursor = anchor
     old = crop
-    if fixed && space {
-      window?.performDrag(with: e)
-      space = false
-      return
-    }
     if canSelect(e) {
       let grip = grip(at: anchor)
       let hit = grip == nil ? object(at: anchor) : selected
@@ -622,6 +617,12 @@ final class CanvasView: NSView {
         manipulation = (i, grip, marks[i])
         return
       }
+    }
+    // Marks and their handles take priority unless Space is held.
+    if canDragEditor {
+      space = false
+      window?.performDrag(with: e)
+      return
     }
     if !crop.isEmpty, crop.contains(anchor), controls.tool != .select, !space {
       if selected != nil { selectObject(nil) }

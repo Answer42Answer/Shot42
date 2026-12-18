@@ -138,9 +138,10 @@ struct Toolbar: View {
     HStack(spacing: 2) {
       if c.editor && !c.compact { PanelGrip().frame(width: 22, height: 30) }
       ForEach(Tool.allCases, id: \.self) { t in
+        let title = c.editor && t == .select ? "选择标注或拖动图片移动窗口" : t.title
         if t == .mask { rule }
         KeyButton(
-          icon: t.symbol, title: t.title + "  " + t.key.uppercased(), selected: c.active == t
+          icon: t.symbol, title: title + "  " + t.key.uppercased(), selected: c.active == t
         ) {
           c.select?(t)
         }

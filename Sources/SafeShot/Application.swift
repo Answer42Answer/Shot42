@@ -550,42 +550,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let screen = display.visibleFrame
     let scale = layers?.scale ?? display.backingScaleFactor
     let canvas = CanvasView(layers?.image ?? image, scale: scale, fixed: true)
-    let layout = EditorLayout(image: canvas.bounds.size, available: screen)
-    let w = ShotPanel(layout.panel)
-    w.level = .floating
-    w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    w.title = "Safe Shot 编辑器"
-    w.hasShadow = true
-    w.delegate = self
-    w.escape = { [weak self] in self?.closeCapture() }
-    let container = NSView(frame: CGRect(origin: .zero, size: layout.panel.size))
-    let scroller = NSScrollView(frame: layout.viewport)
-    scroller.contentView = CenterClipView(frame: scroller.bounds)
-    scroller.autoresizingMask = [.width, .height]
-    scroller.scrollerStyle = .overlay
-    scroller.autohidesScrollers = true
-    scroller.hasVerticalScroller = true
-    scroller.hasHorizontalScroller = true
-    scroller.allowsMagnification = true
-    scroller.minMagnification = min(0.02, layout.zoom)
-    scroller.maxMagnification = 16
-    scroller.drawsBackground = false
-    scroller.contentView.drawsBackground = false
-    scroller.documentView = canvas
-    container.addSubview(scroller)
-    canvas.attachBar(to: container, height: layout.barHeight)
-    canvas.presentSelection()
+    let layout = EditorLayout(
+      image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor)
     if let layers { canvas.restore(layers.marks) }
     connect(canvas)
-    w.contentView = container
+    let w = layout.makePanel(for: canvas)
+    w.delegate = self
+    w.escape = { [weak self] in self?.closeCapture() }
     editor = w
     NSApp.activate(ignoringOtherApps: true)
     w.makeKeyAndOrderFront(nil)
-    w.makeFirstResponder(canvas)
-    scroller.magnification = layout.zoom
-    let clip = scroller.contentView
-    clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: .zero, size: clip.bounds.size)).origin)
-    scroller.reflectScrolledClipView(scroller.contentView)
   }
   func windowWillClose(_ notification: Notification) {
     if let w = notification.object as? NSWindow, w === editor { editor = nil }

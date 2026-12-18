@@ -7,20 +7,65 @@ struct EditorLayout {
   let barHeight: CGFloat
   let zoom: CGFloat
 
-  init(image: CGSize, available: CGRect) {
+  init(image: CGSize, available: CGRect, displayScale: CGFloat = 1) {
     let width = max(1, available.width - 32)
     barHeight = width < Self.fullBarWidth ? 178 : 132
     let height = max(1, available.height - barHeight - 26)
     // Long captures stay readable and scroll vertically.
     let fitWidth = min(1, width / image.width)
     zoom = image.height > 3 * image.width ? fitWidth : min(fitWidth, height / image.height)
-    let w = ceil(image.width * zoom)
-    let h = min(ceil(image.height * zoom), height)
-    let total = max(min(width, Self.fullBarWidth), w)
+    // Fit to whole display pixels so AppKit can't round a scaled edge inward.
+    let w = min(ceil(image.width * zoom * displayScale) / displayScale, width)
+    let h = min(ceil(image.height * zoom * displayScale) / displayScale, height)
+    let total = max(min(width, Self.fullBarWidth), ceil(w))
+    let panelHeight = ceil(h) + barHeight
     viewport = CGRect(x: floor((total - w) / 2), y: barHeight, width: w, height: h)
     panel = CGRect(
       x: floor(available.midX - total / 2),
-      y: floor(available.midY - (h + barHeight) / 2), width: total, height: h + barHeight)
+      y: floor(available.midY - panelHeight / 2), width: total, height: panelHeight)
+  }
+
+  @MainActor func makePanel(for canvas: CanvasView) -> ShotPanel {
+    let w = ShotPanel(panel)
+    w.level = .floating
+    w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    w.title = "Safe Shot 编辑器"
+    w.hasShadow = false  // The transparent window also spans the space around the toolbar.
+    w.animationBehavior = .none
+    let container = NSView(frame: CGRect(origin: .zero, size: panel.size))
+    let scroller = NSScrollView(frame: viewport)
+    scroller.contentView = CenterClipView(frame: scroller.bounds)
+    scroller.borderType = .noBorder
+    scroller.focusRingType = .none
+    scroller.contentView.focusRingType = .none
+    canvas.focusRingType = .none
+    scroller.automaticallyAdjustsContentInsets = false
+    scroller.autoresizingMask = [.width, .height]
+    scroller.scrollerStyle = .overlay
+    scroller.autohidesScrollers = true
+    scroller.hasVerticalScroller = true
+    scroller.hasHorizontalScroller = true
+    scroller.allowsMagnification = true
+    scroller.minMagnification = min(0.02, zoom)
+    scroller.maxMagnification = 16
+    scroller.drawsBackground = false
+    scroller.contentView.drawsBackground = false
+    scroller.documentView = canvas
+    container.addSubview(scroller)
+    canvas.attachBar(to: container, height: barHeight)
+    canvas.presentSelection()
+    w.contentView = container
+    w.initialFirstResponder = canvas
+
+    // Resolve the final viewport while hidden so the first visible frame is already fitted.
+    container.layoutSubtreeIfNeeded()
+    scroller.magnification = zoom
+    let clip = scroller.contentView
+    clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: .zero, size: clip.bounds.size)).origin)
+    scroller.reflectScrolledClipView(clip)
+    container.layoutSubtreeIfNeeded()
+    w.makeFirstResponder(canvas)
+    return w
   }
 }
 
@@ -147,8 +192,9 @@ final class CenterClipView: NSClipView {
   override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
     var r = super.constrainBoundsRect(proposedBounds)
     guard let f = documentView?.frame else { return r }
-    if f.width < r.width { r.origin.x = floor((f.width - r.width) / 2) }
-    if f.height < r.height { r.origin.y = floor((f.height - r.height) / 2) }
+    // Round positive margins down so subpoint gaps never clip the opposite edge.
+    if f.width < r.width { r.origin.x = -floor((r.width - f.width) / 2) }
+    if f.height < r.height { r.origin.y = -floor((r.height - f.height) / 2) }
     return r
   }
 }
