@@ -1,5 +1,7 @@
 #include "Pixels.h"
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
 static int distance_int(int x) { return x<0?-x:x; }
 static uint32_t mix(uint32_t v) {
@@ -67,70 +69,131 @@ int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
     }
     return 1;
 }
-// Sample both frames, disregarding pinned chrome at the top and bottom.
-// A duplicate must be identical (not merely have similar blank samples).
-static int same_row(const uint8_t *a,const uint8_t *b,int w) {
-    for(int x=0;x<w*4;x++) if(a[x]!=b[x]) return 0;
-    return 1;
+// Compare text and graphics only where pixels actually change. A fixed
+// sidebar is not evidence against a scroll in the document beside it.
+enum { SCROLL_COLUMNS = 112 };
+typedef struct {
+    uint8_t a[SCROLL_COLUMNS], b[SCROLL_COLUMNS];
+    int motion;
+} ScrollRow;
+
+static int luma(const uint8_t *p) { return (p[0]+2*p[1]+p[2])/4; }
+
+// Small rasterization differences and a handful of high-contrast overlay
+// pixels should not outweigh a whole column of matching text.
+static int difference(int a,int b) {
+    int v=distance_int(a-b);
+    return v<=2 ? 0 : v>98 ? 96 : v-2;
 }
-int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h) {
-    if(!a||!b||w<32||h<64||w>32768||h>32768) return -1;
-    size_t stride=(size_t)w*4;
-    int first=0, last=h;
-    while(first<h && same_row(a+stride*first,b+stride*first,w)) first++;
-    if(first==h) return 0;
-    while(last>first && same_row(a+stride*(last-1),b+stride*(last-1),w)) last--;
-    int trim=h/10, maxTrim=h/4;
-    int top=first>maxTrim?maxTrim:first, bottom=h-last>maxTrim?maxTrim:h-last;
-    if(top<trim) top=trim;
-    if(bottom<trim) bottom=trim;
-    int limit=h*6/10, winner=-1;
-    double best=1e9,second=1e9;
-    // Include zero as a competing hypothesis, never as an accepted displacement.
-    for(int d=0;d<=limit;d++) {
-        int span=h-top-bottom-d;
-        if(span<h/7) break;
-        int n=0,contrast=0;
-        int64_t error=0;
-        int rows=span<96?span:96;
-        for(int r=0;r<rows;r++) {
-            int y=top+r*span/rows;
-            for(int c=0;c<72;c++) {
-                int x=((2*c+1)*w)/144;
-                size_t off=stride*y+4*x;
-                for(int channel=0;channel<3;channel++) {
-                    int q=b[off+channel];
-                    error+=distance_int(q-a[off+stride*d+channel]);
-                    contrast+=distance_int(q-b[off+stride+channel])>10;
-                    n++;
-                }
-            }
-            if(error>n*16 && r>=15) break;
+
+static int scroll_displacement(const uint8_t *a,const uint8_t *b,int w,int h,
+                               ScrollRow *rows,int *seam) {
+    const int margin=w/24<18?w/24:18;
+    const int inner=w-2*margin;
+    const int n=inner<SCROLL_COLUMNS?inner:SCROLL_COLUMNS;
+    int changes[SCROLL_COLUMNS]={0};
+    int xs[SCROLL_COLUMNS];
+    for(int i=0;i<n;i++) xs[i]=margin+(2*i+1)*inner/(2*n);
+    for(int y=0;y<h;y++) {
+        ScrollRow *row=rows+y;
+        for(int i=0;i<n;i++) {
+            size_t pos=4*((size_t)y*w+xs[i]);
+            row->a[i]=(uint8_t)luma(a+pos);
+            row->b[i]=(uint8_t)luma(b+pos);
+            changes[i]+=difference(row->a[i],row->b[i])>6;
         }
-        double score=(double)error/n;
-        if(contrast<24 || score>10) continue;
+    }
+    int active[SCROLL_COLUMNS],cols=0;
+    for(int i=0;i<n;i++) if(changes[i]>=2) active[cols++]=i;
+    if(cols<2) return 0;
+    int first=h,last=0,total=0;
+    for(int y=0;y<h;y++) {
+        ScrollRow *row=rows+y;
+        int motion=0;
+        for(int i=0;i<cols;i++) {
+            int j=active[i];
+            row->a[i]=row->a[j];
+            row->b[i]=row->b[j];
+            motion+=difference(row->a[i],row->b[i]);
+        }
+        row->motion=motion;
+        if(motion>=32) {
+            if(y<first) first=y;
+            last=y+1;
+            total++;
+        }
+    }
+    // A caret, a hover highlight or a fading scrollbar is not a failed scroll.
+    if(last-first<h/12 || total<4) return 0;
+    int top=first<h/4?first:h/4, bottom=h-last<h/4?h-last:h/4;
+    int low=h/20;
+    if(top<low) top=low;
+    if(bottom<low) bottom=low;
+    int limit=h*3/4;
+    if(h-limit<72) limit=h-72>h*6/10?h-72:h*6/10;
+    double best=1e9,second=1e9;
+    int winner=0;
+    // Normalize residual error by observed movement. Blank paper has no
+    // weight, so narrow paragraphs aren't mistaken for a blank duplicate.
+    for(int d=1;d<=limit;d++) {
+        int span=h-bottom-top-d;
+        if(span<h/7) break;
+        int samples=span<128?span:128;
+        int motion=0,error=0,informative=0;
+        for(int i=0;i<samples;i++) {
+            int y=top+(2*i+1)*span/(2*samples);
+            const ScrollRow *r=rows+y,*s=r+d;
+            motion+=r->motion+s->motion;
+            informative+=r->motion>=32 && s->motion>=32;
+            for(int j=0;j<cols;j++) error+=difference(r->b[j],s->a[j]);
+        }
+        if(informative<3 || motion<400) continue;
+        double score=2.0*error/motion;
         if(score<best) { second=best; best=score; winner=d; }
         else if(score<second) second=score;
     }
-    if(winner<=0 || best>3.5 || second-best<=0.32) return -1;
-    // Independent dense verification around the actual seam rejects transient
-    // layouts and changes missed by the sparse search.
-    int cut=(h+winner)/2;
-    int margin=h/20;
-    if(cut+margin>h-bottom || cut-winner-margin<top) return -1;
-    int64_t count=0, error=0, changed=0;
-    for(int y=cut-margin;y<cut+margin;y++) {
-        for(int x=0;x<w;x+=w>1800?3:1) {
-            size_t off=stride*y+4*x;
-            for(int channel=0;channel<3;channel++) {
-                int e=distance_int(a[off+channel]-b[off-stride*winner+channel]);
-                error+=e;
-                changed+=(e>32);
-                count++;
-            }
+    if(!winner || best>0.46 || second-best<0.08) return -1;
+
+    // Verify the proposed overlap independently on a denser horizontal grid.
+    // This also rejects a changing banner or an unrelated replacement page.
+    int span=h-bottom-top-winner;
+    int center=top+span/2;
+    int strideX=1+inner/480, strideY=1+span/360;
+    int64_t motion=0,error=0;
+    int strongRows=0;
+    for(int y=top;y<top+span;y+=strideY) {
+        int bad=0,checked=0,rowMotion=0;
+        for(int x=margin;x<w-margin;x+=strideX) {
+            int col=(x-margin)*n/inner;
+            if(changes[col]<2) continue;
+            size_t offset=4*((size_t)y*w+x), step=4*(size_t)w*winner;
+            int old=luma(a+offset+step),fresh=luma(b+offset);
+            int residual=difference(old,fresh);
+            rowMotion+=difference(luma(a+offset),fresh)+difference(luma(b+offset+step),old);
+            error+=residual;
+            checked++;
+            bad+=residual>44;
         }
+        if(distance_int(y-center)<=h/20 && checked>=8 && bad*3>checked) return -1;
+        motion+=rowMotion;
+        strongRows+=rowMotion>=100;
     }
-    return error<=count*3 && changed*50<=count ? winner : -1;
+    if(strongRows<3 || motion<600 || error*4>motion) return -1;
+    if(seam) *seam=center+winner;
+    return winner;
+}
+
+int ss_scroll_match(const uint8_t *a,const uint8_t *b,int w,int h,int *seam) {
+    if(!a||!b||w<32||h<64||w>32768||h>32768) return -1;
+    if(!memcmp(a,b,(size_t)w*h*4)) return 0;
+    ScrollRow *rows=malloc(sizeof(*rows)*(size_t)h);
+    if(!rows) return -1;
+    int result=scroll_displacement(a,b,w,h,rows,seam);
+    free(rows);
+    return result;
+}
+int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h) {
+    return ss_scroll_match(a,b,w,h,NULL);
 }
 
 int ss_locate(const uint8_t *bgra, int w, int h, int stride,

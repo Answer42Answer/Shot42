@@ -266,7 +266,7 @@
         panel.orderOut(nil)
         let status = ProgressModel()
         status.ready = true
-        status.label = "每次向下滚动约三分之一屏"
+        status.label = "在选区内向下滚动"
         status.summary = "3 段   ·   2,360 px"
         status.thumbnail = try Stitcher(first.image).thumbnail()
         let bar = ShotPanel(CGRect(x: 0, y: 0, width: 476, height: 86))

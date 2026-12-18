@@ -7,7 +7,9 @@ int ss_fill(uint8_t *p, int w,int h,int x,int y,int width,int height,
 // The three RGB stops come from a preset or public surroundings, never the covered bitmap.
 int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
                   int mode,int step,uint32_t seed,uint32_t low,uint32_t mid,uint32_t high);
-// 0 = unchanged, -1 = inconclusive, positive = vertical displacement.
+// 0 = no significant motion, -1 = inconclusive, positive = vertical displacement.
+// On a positive result seam is the first row to replace in the previous frame.
+int ss_scroll_match(const uint8_t *a,const uint8_t *b,int w,int h,int *seam);
 int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h);
 int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
                     int mode,int step,uint32_t seed,int light,int palette);

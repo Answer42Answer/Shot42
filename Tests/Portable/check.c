@@ -24,7 +24,17 @@ int main(void){
     assert(ss_fill(b,W,H,0,0,W,H,4,128,8,1));
     unsigned state=489;
     for(size_t k=0;k<sizeof a;k++){state=state*1664525u+1013904223u; a[k]=state>>24;}
-    for(int d=0;d<=96;d++)assert(ss_shift(a,a+4*W*d,W,H)==d);
+    for(int d=0;d<=96;d++) {
+        int cut=-1;
+        assert(ss_scroll_match(a,a+4*W*d,W,H,&cut)==d);
+        if(d) assert(cut>=d && cut<H);
+    }
+    assert(ss_scroll_match(NULL,b,W,H,NULL)==-1);
+    assert(ss_scroll_match(a,b,W,63,NULL)==-1);
+    // Narrow controls may change without scrolling the page.
+    memcpy(b,a,sizeof b);
+    for(int y=50;y<94;y++)memset(b+(y*W+W-3)*4,0,3*4);
+    assert(ss_shift(a,b,W,H)==0);
     assert(ss_shift(a,a+4*W*111,W,H)==-1);
     memcpy(b,a+4*W*50,sizeof b);
     memset(b,0,4*W*14);memset(b+4*W*146,0,4*W*14);

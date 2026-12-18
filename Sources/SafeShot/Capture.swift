@@ -4,6 +4,30 @@ import Pixels
 import ScreenCaptureKit
 import SwiftUI
 
+// The first frame is cropped in physical pixels from a full-display image.
+// Request whole points from the display, then trim to the identical pixel origin
+// for subsequent samples, including selections on half-point Retina boundaries.
+struct ScrollRegion {
+  let points: CGRect
+  let pixels: CGRect
+
+  init(_ area: CGRect, scale: CGFloat) {
+    points = area.integral
+    pixels =
+      area.offsetBy(dx: -points.minX, dy: -points.minY)
+      .applying(.init(scaleX: scale, y: scale)).integral
+  }
+
+  func trim(_ image: CGImage) throws -> CGImage {
+    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    if pixels == bounds { return image }
+    guard bounds.contains(pixels), let cropped = image.cropping(to: pixels) else {
+      throw ShotError.lost
+    }
+    return cropped
+  }
+}
+
 @MainActor struct DisplayShot {
   let screen: NSScreen
   let filter: SCContentFilter
@@ -31,7 +55,8 @@ import SwiftUI
   }
   func take(region: CGRect? = nil) async throws -> CGImage {
     let config = SCStreamConfiguration()
-    let rect = region ?? CGRect(origin: .zero, size: screen.frame.size)
+    let requested = region.map { ScrollRegion($0, scale: scale) }
+    let rect = requested?.points ?? CGRect(origin: .zero, size: screen.frame.size)
     config.sourceRect = rect
     config.width = Int((rect.width * scale).rounded())
     config.height = Int((rect.height * scale).rounded())
@@ -40,7 +65,7 @@ import SwiftUI
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
     guard image.width == config.width, image.height == config.height else { throw ShotError.lost }
-    return image
+    return try requested?.trim(image) ?? image
   }
 }
 
@@ -140,16 +165,16 @@ final class Stitcher {
   func add(_ next: CGImage) throws -> Int {
     guard next.width == width, next.height == last.h else { throw ShotError.lost }
     let current = try Raster(next)
-    let shift = Int(ss_shift(last.bytes, current.bytes, Int32(width), Int32(last.h)))
+    var seam: Int32 = 0
+    let shift = Int(ss_scroll_match(last.bytes, current.bytes, Int32(width), Int32(last.h), &seam))
     if shift > 0 {
       guard height + shift <= Raster.limit / width, height + shift <= 32000 else {
         throw ShotError.large
       }
-      // Split at the middle of the matched overlap so fixed headers/footers only occur once.
-      let end = (last.h + shift) / 2
-      let cut = min(end, last.h - last.h / 10)
-      // For large jumps the next frame starts earlier than its midpoint.
+      // The verified seam is inside the moving overlap, away from pinned bars.
+      let cut = Int(seam)
       let from = previousCut ?? 0
+      guard cut > from, cut >= shift, cut <= last.h else { return -1 }
       parts.append(Data(bytes: last.bytes + from * width * 4, count: (cut - from) * width * 4))
       previousCut = cut - shift
       last = current
@@ -212,6 +237,7 @@ actor ScrollWorker {
   private var stitch: Stitcher?
   func accept(_ image: CGImage) throws -> Update {
     let delta: Int
+    let first = stitch == nil
     if let stitch {
       delta = try stitch.add(image)
     } else {
@@ -221,7 +247,7 @@ actor ScrollWorker {
     guard let stitch else { throw ShotError.render }
     return Update(
       delta: delta, count: stitch.count, height: stitch.height,
-      thumbnail: delta > 0 || stitch.count == 1 ? try stitch.thumbnail() : nil)
+      thumbnail: delta > 0 || first ? try stitch.thumbnail() : nil)
   }
   func finish() throws -> CGImage? { try stitch?.finish() }
 }
@@ -232,6 +258,28 @@ final class ProgressModel: ObservableObject {
   @Published var label = "准备中…"
   @Published var problem = false
   @Published var ready = false
+  private var missedSince: TimeInterval?
+
+  func receive(_ update: ScrollWorker.Update, at now: TimeInterval) {
+    if let thumbnail = update.thumbnail {
+      self.thumbnail = thumbnail
+      summary = "\(update.count) 段   ·   \(update.height) px"
+      ready = true
+    }
+    if update.delta < 0 {
+      // Ignore a transient scroll animation or overlay. Keep the last accepted frame.
+      let since = missedSince ?? now
+      missedSince = since
+      if now - since >= 0.45 && !problem {
+        problem = true
+        label = "向上滚回上一段，再慢慢向下滚动"
+      }
+    } else if missedSince != nil || update.thumbnail != nil {
+      missedSince = nil
+      problem = false
+      label = "在选区内向下滚动"
+    }
+  }
 }
 struct ScrollBarView: View {
   @ObservedObject var status: ProgressModel
@@ -303,6 +351,7 @@ struct ScrollBarView: View {
       while !Task.isCancelled {
         guard let self else { return }
         do {
+          let started = ProcessInfo.processInfo.systemUptime
           // Seed the stitcher with the exact image the user chose, even if
           // the page has already scrolled before the first live sample.
           let image: CGImage
@@ -315,12 +364,13 @@ struct ScrollBarView: View {
           if Task.isCancelled { return }
           let update = try await self.worker.accept(image)
           guard !Task.isCancelled else { return }
-          if let thumbnail = update.thumbnail { self.status.thumbnail = thumbnail }
-          self.status.ready = true
-          self.status.problem = update.delta < 0
-          self.status.summary = "\(update.count) 段   ·   \(update.height) px"
-          self.status.label = update.delta < 0 ? "未匹配，往回滚动一点再试" : "每次向下滚动约三分之一屏"
-          try await Task.sleep(for: .milliseconds(280))
+          let now = ProcessInfo.processInfo.systemUptime
+          self.status.receive(update, at: now)
+          // Budget capture and matching together instead of adding a full sleep
+          // after each frame. Keep enough overlap during trackpad momentum.
+          let interval = update.delta == 0 && update.thumbnail == nil ? 0.10 : 0.065
+          let remaining = interval - (now - started)
+          if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
         } catch {
           if Task.isCancelled { return }
           self.status.problem = true
