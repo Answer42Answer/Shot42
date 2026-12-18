@@ -8,6 +8,7 @@ final class Controls: ObservableObject {
   @Published var size = 20
   @Published var selection: Tool?
   var editor = false
+  var editingPin = false
   var change: (() -> Void)?
   var remove: (() -> Void)?
   var zoom: ((CGFloat) -> Void)?
@@ -60,7 +61,7 @@ struct KeyButton: View {
   let title: String
   var selected = false
   var primary = false
-  var showTitle = false
+  var caption: String?
   let call: () -> Void
   @State private var hover = false
   @Environment(\.isEnabled) var enabled
@@ -69,9 +70,9 @@ struct KeyButton: View {
     Button(action: call) {
       HStack(spacing: 5) {
         Image(systemName: icon).font(.system(size: 14, weight: selected ? .semibold : .medium))
-        if showTitle { Text(title.hasPrefix("完成") ? "完成" : "复制").font(.callout.weight(.semibold)) }
+        if let caption { Text(caption).font(.callout.weight(.semibold)) }
       }
-      .frame(width: showTitle ? 68 : 31, height: 31)
+      .frame(width: caption == nil ? 31 : 68, height: 31)
       .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
       .background(
         primary
@@ -166,13 +167,20 @@ struct ShotActions: View {
       if c.scroll {
         KeyButton(icon: "arrow.up.and.down.square", title: "滚动长截图") { c.action?(.scroll) }
       }
-      KeyButton(icon: "pin", title: "悬浮贴图") { c.action?(.pin) }
+      KeyButton(
+        icon: c.editingPin ? "pin.fill" : "pin",
+        title: c.editingPin ? "更新贴图并贴回原位" : "悬浮贴图",
+        caption: c.editingPin ? "贴回" : nil
+      ) { c.action?(.pin) }
       KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
       if c.editor { ToolbarDivider() }
-      KeyButton(icon: "xmark", title: "取消  Esc") { c.action?(.cancel) }
+      KeyButton(icon: "xmark", title: c.editingPin ? "取消编辑并恢复原贴图  Esc" : "取消  Esc") {
+        c.action?(.cancel)
+      }
       KeyButton(
-        icon: "doc.on.doc", title: c.editor ? "完成并复制  ↩" : "复制  ↩", primary: true,
-        showTitle: c.editor || !c.compact
+        icon: "doc.on.doc", title: c.editingPin ? "更新贴图并复制  ↩" : (c.editor ? "完成并复制  ↩" : "复制  ↩"),
+        primary: true,
+        caption: c.editor ? "完成" : (c.compact ? nil : "复制")
       ) {
         c.action?(.copy)
       }

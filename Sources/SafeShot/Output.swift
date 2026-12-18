@@ -132,31 +132,66 @@ struct QuickView: View {
       .onHover(perform: hover)
   }
 }
+
 final class PinnedImage: NSImageView {
+  private final class PinButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  }
   var close: (() -> Void)?
-  private lazy var unpin: NSButton = {
-    let button = NSButton(
-      image: NSImage(systemSymbolName: "pin.slash.fill", accessibilityDescription: "取消贴图")!,
-      target: self, action: #selector(dismissPin))
-    button.toolTip = "取消贴图"
-    button.setAccessibilityLabel("取消贴图")
-    button.isBordered = false
+  var edit: (() -> Void)?
+  private(set) var pixels: CGImage?
+  private(set) var layers: PreviewLayers?
+
+  func update(_ safe: SafeImage, layers: PreviewLayers?, initialSize: CGSize? = nil) {
+    // Keep the original point size as the zoom reference, even after several edits.
+    let size = initialSize ?? image?.size ?? bounds.size
+    pixels = safe.image
+    self.layers = layers
+    image = NSImage(cgImage: safe.image, size: size)
+  }
+
+  private lazy var unpin = button("pin.slash.fill", "取消贴图", #selector(dismissPin))
+  private lazy var pencil = button("pencil", "编辑贴图", #selector(editPin))
+
+  private func button(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
+    let button = PinButton(
+      image: NSImage(systemSymbolName: symbol, accessibilityDescription: title)!,
+      target: self, action: action)
+    button.toolTip = title
+    button.setAccessibilityLabel(title)
     button.imageScaling = .scaleProportionallyDown
-    button.contentTintColor = .white
-    button.wantsLayer = true
-    button.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+    if #available(macOS 26, *) {
+      button.bezelStyle = .glass
+      button.imagePosition = .imageOnly
+      button.controlSize = .small
+    } else {
+      button.isBordered = false
+      button.contentTintColor = .white
+      button.wantsLayer = true
+      button.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+    }
     addSubview(button)
     return button
-  }()
+  }
   @objc private func dismissPin() { close?() }
+  @objc private func editPin() { edit?() }
   override func layout() {
     super.layout()
-    let side = min(26, bounds.width, bounds.height)
-    let inset = min(6, (min(bounds.width, bounds.height) - side) / 2)
-    unpin.frame = CGRect(
-      x: bounds.maxX - inset - side, y: isFlipped ? inset : bounds.maxY - inset - side, width: side,
-      height: side)
-    unpin.layer?.cornerRadius = side / 2
+    // Stack the buttons on narrow vertical pins and keep both reachable at minimum zoom.
+    let vertical = bounds.width < 68 && bounds.height > bounds.width
+    let length = vertical ? bounds.height : bounds.width
+    let depth = vertical ? bounds.width : bounds.height
+    let inset = min(6, floor(min(length, depth) / 10))
+    let gap: CGFloat = length < 60 ? 2 : 4
+    let side = max(0, min(26, depth - 2 * inset, floor((length - 2 * inset - gap) / 2)))
+    for (i, button) in [unpin, pencil].enumerated() {
+      let offset = CGFloat(i) * (side + gap)
+      let top = inset + (vertical ? offset : 0)
+      button.frame = CGRect(
+        x: bounds.maxX - inset - side - (vertical ? 0 : offset),
+        y: isFlipped ? top : bounds.maxY - top - side, width: side, height: side)
+      if !button.isBordered { button.layer?.cornerRadius = side / 2 }
+    }
   }
   override var mouseDownCanMoveWindow: Bool { true }
   override func mouseDown(with event: NSEvent) {

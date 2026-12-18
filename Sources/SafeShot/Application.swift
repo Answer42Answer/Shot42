@@ -30,7 +30,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   let keys = HotKeys()
   var settings: NSWindow?
   var panels: [ShotPanel] = []
-  var editor: NSWindow?
+  var editor: ShotPanel?
 
   var scrolling: ScrollSession?
   private var returnToApp: NSRunningApplication?
@@ -40,6 +40,17 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var started: TimeInterval?
   var toast: ShotPanel?
   var pins: [UUID: ShotPanel] = [:]
+  private var editingPin: UUID?
+  enum Presentation { case editor, reveal, restorePin }
+  var presentShot: (ShotPanel, Presentation) -> Void = { panel, mode in
+    switch mode {
+    case .editor:
+      NSApp.activate(ignoringOtherApps: true)
+      panel.makeKeyAndOrderFront(nil)
+    case .reveal: panel.reveal()
+    case .restorePin: panel.orderFrontRegardless()  // Preserve the user's opacity.
+    }
+  }
   var busy = false
   #if DEBUG
     var reviewClipboard: NSPasteboard?
@@ -486,11 +497,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     panels.removeAll()
     editor?.orderOut(nil)
     editor = nil
+    restorePin()
     NSCursor.arrow.set()
   }
   func connect(_ c: CanvasView, display: DisplayShot? = nil) {
     c.output = { [weak self, weak c] action in
       guard let self = self, let c = c else { return }
+      // Ignore late events from a previous editor after switching between pins.
+      if c.fixed {
+        guard let editor = self.editor, c.window === editor else { return }
+      }
       if action == .cancel {
         self.closeCapture()
         return
@@ -527,9 +543,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         } else if action == .copy {
           try safe.copy(to: self.clipboard)
         }
+        // Replace the hidden pin only after rendering and any requested export succeed.
+        if let id = self.editingPin, let view = self.pins[id]?.contentView as? PinnedImage {
+          view.update(safe, layers: c.previewLayers)
+          self.closeCapture()
+          if action != .pin { self.feedback(action == .copy ? "已复制并更新贴图" : "已保存并更新贴图") }
+          return
+        }
         self.closeCapture()
         if action == .pin {
-          self.pin(safe)
+          self.pin(safe, layers: c.previewLayers)
         } else if UserDefaults.standard.bool(forKey: "preview") {
           self.preview(safe, action == .copy ? "已复制" : "已保存", layers: c.previewLayers)
         } else {
@@ -538,8 +561,15 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       } catch { self.report(error) }
     }
   }
-  func edit(_ image: CGImage, on target: NSScreen? = nil, layers: PreviewLayers? = nil) {
-    guard panels.isEmpty, scrolling == nil, editor == nil else { return }
+  func edit(
+    _ image: CGImage, on target: NSScreen? = nil, layers: PreviewLayers? = nil,
+    fromPin id: UUID? = nil
+  ) {
+    guard panels.isEmpty, scrolling == nil, !busy, !movies.engaged else { return }
+    if let active = editor {
+      presentShot(active, .editor)
+      return
+    }
     guard image.height > 0, image.width <= Raster.limit / image.height else {
       report(ShotError.large)
       return
@@ -550,21 +580,34 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let screen = display.visibleFrame
     let scale = layers?.scale ?? display.backingScaleFactor
     let canvas = CanvasView(layers?.image ?? image, scale: scale, fixed: true)
+    canvas.controls.editingPin = id != nil
     let layout = EditorLayout(
       image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor)
     if let layers { canvas.restore(layers.marks) }
     connect(canvas)
     let w = layout.makePanel(for: canvas)
     w.delegate = self
-    w.escape = { [weak self] in self?.closeCapture() }
+    w.escape = { [weak self, weak w] in
+      guard let w, self?.editor === w else { return }
+      self?.closeCapture()
+    }
     editor = w
-    NSApp.activate(ignoringOtherApps: true)
-    w.makeKeyAndOrderFront(nil)
+    editingPin = id
+    if let id { pins[id]?.orderOut(nil) }
+    presentShot(w, .editor)
   }
   func windowWillClose(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, w === editor { editor = nil }
+    if let w = notification.object as? NSWindow, w === editor {
+      editor = nil
+      restorePin()
+    }
   }
-  func pin(_ safe: SafeImage) {
+  private func restorePin() {
+    guard let id = editingPin else { return }
+    editingPin = nil
+    if let panel = pins[id] { presentShot(panel, .restorePin) }
+  }
+  func pin(_ safe: SafeImage, layers: PreviewLayers? = nil) {
     let id = UUID()
     let s = currentScreen.visibleFrame
     let factor = max(
@@ -577,14 +620,18 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     panel.level = .floating
     panel.hasShadow = true
     let view = PinnedImage(frame: CGRect(origin: .zero, size: frame.size))
-    view.image = NSImage(cgImage: safe.image, size: CGSize(width: w, height: h))
+    view.update(safe, layers: layers, initialSize: CGSize(width: w, height: h))
     view.imageScaling = .scaleProportionallyUpOrDown
-    view.toolTip = "拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 点击右上角取消贴图"
+    view.toolTip = "拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 点铅笔编辑贴图"
+    view.edit = { [weak self, weak view] in
+      guard let self, let view, let image = view.pixels, let panel = self.pins[id] else { return }
+      self.edit(image, on: panel.screen, layers: view.layers, fromPin: id)
+    }
     view.close = { [weak self] in self?.pins.removeValue(forKey: id)?.orderOut(nil) }
     panel.escape = view.close
     panel.contentView = view
     pins[id] = panel
-    panel.reveal()
+    presentShot(panel, .reveal)
   }
   func feedback(_ title: String) {
     toast?.orderOut(nil)
@@ -597,7 +644,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         .shotGlass(22, solid: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
         .padding(6))
     toast = p
-    p.reveal()
+    presentShot(p, .reveal)
     Task { [weak self, weak p] in
       try? await Task.sleep(for: .milliseconds(1050))
       guard let self, let p, self.toast === p else { return }
@@ -654,7 +701,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           }
           self?.clearQuick()
           if act == "edit" { self?.edit(safe.image, on: display, layers: layers) }
-          if act == "pin" { self?.pin(safe) }
+          if act == "pin" { self?.pin(safe, layers: layers) }
           if act == "save" {
             do {
               if try safe.save() {
@@ -673,7 +720,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }))
     quick = p
     remaining = Double(max(2, min(60, UserDefaults.standard.integer(forKey: "seconds"))))
-    p.reveal()
+    presentShot(p, .reveal)
     countdown(false)
   }
 }

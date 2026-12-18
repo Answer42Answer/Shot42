@@ -97,7 +97,9 @@ final class DeliveryTests: XCTestCase {
   @MainActor func testPinnedImageNeedsAnExplicitUnpin() async throws {
     _ = NSApplication.shared
     let view = PinnedImage(frame: CGRect(x: 0, y: 0, width: 140, height: 90))
+    var edited = false
     var closed = false
+    view.edit = { edited = true }
     view.close = { closed = true }
     view.layoutSubtreeIfNeeded()
     view.rightMouseDown(
@@ -107,10 +109,27 @@ final class DeliveryTests: XCTestCase {
           location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
           eventNumber: 1, clickCount: 1, pressure: 1)))
     XCTAssertFalse(closed)
-    let button = try XCTUnwrap(view.subviews.compactMap { $0 as? NSButton }.first)
-    XCTAssertTrue(view.bounds.contains(button.frame))
-    XCTAssertTrue(view.hitTest(CGPoint(x: button.frame.midX, y: button.frame.midY)) === button)
-    button.performClick(nil)
+    let buttons = view.subviews.compactMap { $0 as? NSButton }
+    let edit = try XCTUnwrap(buttons.first { $0.toolTip == "编辑贴图" })
+    let close = try XCTUnwrap(buttons.first { $0.toolTip == "取消贴图" })
+    XCTAssertFalse(edited)
+    for size in [
+      CGSize(width: 140, height: 90), CGSize(width: 28, height: 150),
+      CGSize(width: 150, height: 28), CGSize(width: 28, height: 28),
+    ] {
+      view.setFrameSize(size)
+      view.layoutSubtreeIfNeeded()
+      XCTAssertFalse(edit.frame.intersects(close.frame))
+      for button in [edit, close] {
+        XCTAssertTrue(button.acceptsFirstMouse(for: nil))
+        XCTAssertTrue(view.bounds.contains(button.frame))
+        XCTAssertTrue(view.hitTest(CGPoint(x: button.frame.midX, y: button.frame.midY)) === button)
+      }
+    }
+    edit.performClick(nil)
+    XCTAssertTrue(edited)
+    XCTAssertFalse(closed)
+    close.performClick(nil)
     XCTAssertTrue(closed)
   }
 
@@ -127,11 +146,14 @@ final class DeliveryTests: XCTestCase {
         controls.tool = tool
         if tool != .select && tool != .mask { controls.selection = tool }
         let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
-        let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
         XCTAssertLessThanOrEqual(tools.width, layout.annotationBar.width, tool.title)
         XCTAssertLessThanOrEqual(tools.height, layout.annotationBar.height, tool.title)
-        XCTAssertLessThanOrEqual(actions.width, layout.actionBar.width, tool.title)
-        XCTAssertLessThanOrEqual(actions.height, layout.actionBar.height, tool.title)
+        for pinned in [false, true] {
+          controls.editingPin = pinned
+          let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
+          XCTAssertLessThanOrEqual(actions.width, layout.actionBar.width, tool.title)
+          XCTAssertLessThanOrEqual(actions.height, layout.actionBar.height, tool.title)
+        }
       }
     }
   }
