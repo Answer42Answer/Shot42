@@ -121,10 +121,10 @@ final class CanvasView: NSView {
   func positionBar() {
     guard !fixed else { return }
     controls.scroll = marks.isEmpty && crop.height * scale >= 100 && crop.width * scale >= 64
-    controls.compact = bounds.width < 660
-    let w: CGFloat = controls.compact ? 380 : 650
+    controls.compact = bounds.width < 686
+    let w: CGFloat = controls.compact ? 380 : 680
     let h: CGFloat =
-      (controls.tool == .select && selected == nil ? 66 : 114) + (controls.compact ? 35 : 0)
+      (controls.tool == .select && selected == nil ? 66 : 114) + (controls.compact ? 48 : 0)
     var y = crop.maxY + 1
     if y + h > bounds.height {
       y = crop.minY - h - 1

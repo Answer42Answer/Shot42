@@ -47,6 +47,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       "corner": 3, "weight": 3, "fontSize": 20, "step": 12, "pad": 4, "preview": true, "seconds": 6,
       "loupe": true,
     ])
+    ShotTheme.current().apply()
     MovieWorkspace.purgeAbandoned()
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = NSImage(
@@ -124,11 +125,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
-    let header = menu.addItem(withTitle: "Safe Shot", action: nil, keyEquivalent: "")
-    header.isEnabled = false
+    menu.addItem(.sectionHeader(title: movies.engaged ? "录屏" : "截图"))
     let commands = movies.engaged ? Action.controls : Action.shots + Action.movies
     for a in commands {
-      if a == .recordArea { menu.addItem(.separator()) }
+      if a == .recordArea { menu.addItem(.sectionHeader(title: "录屏")) }
       let key = BindingKey(value: a.shortcut)
       let conflict = keys.failed.contains(a)
       let m = menu.addItem(
@@ -147,14 +147,34 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       m.tag = a.id
       m.target = self
     }
-    if movies.engaged { return }
     menu.addItem(.separator())
-    menu.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o").target = self
-    menu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target =
-      self
+    let appearance = menu.addItem(withTitle: "外观", action: nil, keyEquivalent: "")
+    appearance.image = NSImage(
+      systemSymbolName: "circle.lefthalf.filled", accessibilityDescription: nil)
+    let choices = NSMenu(title: "外观")
+    for theme in ShotTheme.allCases {
+      let entry = choices.addItem(
+        withTitle: theme.title, action: #selector(selectTheme(_:)), keyEquivalent: "")
+      entry.target = self
+      entry.representedObject = theme.rawValue
+      entry.state = theme == ShotTheme.current() ? .on : .off
+      entry.image = NSImage(systemSymbolName: theme.symbol, accessibilityDescription: nil)
+    }
+    appearance.submenu = choices
+    if movies.engaged { return }
+    let open = menu.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o")
+    open.target = self
+    open.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+    let prefs = menu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+    prefs.target = self
+    prefs.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
     menu.addItem(.separator())
     menu.addItem(
       withTitle: "退出 Safe Shot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+  }
+  @objc private func selectTheme(_ sender: NSMenuItem) {
+    guard let value = sender.representedObject as? String else { return }
+    ShotTheme(rawValue: value)?.select()
   }
   @objc func trigger(_ sender: NSMenuItem) { if let a = Action(rawValue: sender.tag) { begin(a) } }
   @objc func showSettings() {
@@ -169,8 +189,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       let w = NSWindow(contentViewController: NSHostingController(rootView: view))
       w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
       w.title = "通用"
-      w.setContentSize(CGSize(width: 760, height: 518))
-      w.contentMinSize = CGSize(width: 730, height: 494)
+      w.setContentSize(CGSize(width: 840, height: min(650, currentScreen.visibleFrame.height - 90)))
+      w.contentMinSize = CGSize(width: 762, height: 500)
       w.toolbar = NSToolbar(identifier: "settings")
       w.toolbarStyle = .unified
       w.isReleasedWhenClosed = false
@@ -438,7 +458,12 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     scroller.allowsMagnification = true
     scroller.minMagnification = 0.02
     scroller.maxMagnification = 16
-    scroller.backgroundColor = .underPageBackgroundColor
+    let mat = NSHostingView(rootView: StudioMat())
+    mat.frame = box
+    mat.autoresizingMask = [.width, .height]
+    container.addSubview(mat)
+    scroller.drawsBackground = false
+    scroller.contentView.drawsBackground = false
     let canvas = CanvasView(
       image, scale: display.backingScaleFactor,
       fixed: true)
@@ -447,7 +472,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     canvas.attachBar(to: container)
     connect(canvas)
     w.contentView = container
-    w.contentMinSize = CGSize(width: 670, height: 380)
+    w.contentMinSize = CGSize(width: 690, height: 380)
     editor = w
     NSApp.activate(ignoringOtherApps: true)
     w.setFrameOrigin(

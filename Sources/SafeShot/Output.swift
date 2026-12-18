@@ -45,17 +45,21 @@ struct QuickView: View {
   @Environment(\.accessibilityReduceTransparency) var solid
   @State private var appear = false
   var body: some View {
-    VStack(spacing: 6) {
+    VStack(spacing: 8) {
       Image(decorative: safe.image, scale: 2).resizable().scaledToFit().frame(
         width: 244, height: 126
       )
-      .background(.black.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
+      .background(Color(nsColor: stageNS), in: RoundedRectangle(cornerRadius: 13))
       .clipShape(RoundedRectangle(cornerRadius: 13)).contentShape(Rectangle())
+      .overlay(
+        RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(
+          false)
+      )
       .onTapGesture { perform("edit") }
       .onDrag { safe.provider() }.help("点击继续编辑，拖动分享 PNG")
       HStack(spacing: 2) {
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(iris)
-        Text(title).font(.caption.bold())
+        Image(systemName: "checkmark.circle.fill").foregroundStyle(irisInk)
+        Text(title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
         Spacer()
         KeyButton(icon: "doc.on.doc", title: "复制") { perform("copy") }
         KeyButton(icon: "pencil", title: "编辑") { perform("edit") }

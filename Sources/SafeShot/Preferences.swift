@@ -140,32 +140,6 @@ final class HotKeys: ObservableObject {
   }
 }
 
-extension View {
-  @ViewBuilder func shotGlass(_ radius: CGFloat = 22, solid: Bool = false) -> some View {
-    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    if solid {
-      background(Color(nsColor: .windowBackgroundColor), in: shape).overlay(
-        shape.stroke(.primary.opacity(0.2)))
-    } else {
-      #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-          glassEffect(.regular, in: shape)
-        } else {
-          background(.regularMaterial, in: shape).overlay(shape.stroke(.white.opacity(0.3)))
-        }
-      #else
-        background(.regularMaterial, in: shape).overlay(shape.stroke(.white.opacity(0.3)))
-      #endif
-    }
-  }
-}
-let brandNS = NSColor(name: "Iris") { appearance in
-  appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-    ? NSColor(srgbRed: 0.70, green: 0.62, blue: 1, alpha: 1)
-    : NSColor(srgbRed: 0.38, green: 0.24, blue: 0.85, alpha: 1)
-}
-let iris = Color(red: 0.41, green: 0.28, blue: 0.90)
-
 struct Preferences: View {
   @ObservedObject var keys: HotKeys
   let openImage: () -> Void
@@ -212,10 +186,26 @@ struct Preferences: View {
             }
           })
       ) {
-        ForEach([0, 1, 8, 2, 3, 4, 5, 6, 7], id: \.self) { i in
-          Label(pages[i], systemImage: symbols[i]).tag(i).padding(.vertical, 4)
+        HStack(spacing: 9) {
+          Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Safe Shot").font(.system(size: 15, weight: .semibold))
+            Text(
+              Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+                ?? ""
+            )
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          }
+        }.padding(.vertical, 8).accessibilityElement(children: .combine).selectionDisabled()
+        sidePage(0)
+        Section("创作") {
+          ForEach([1, 8, 2, 3], id: \.self) { sidePage($0) }
         }
-      }.listStyle(.sidebar).navigationSplitViewColumnWidth(min: 174, ideal: 182, max: 195)
+        Section("工作流程") {
+          ForEach([4, 5, 6], id: \.self) { sidePage($0) }
+        }
+        Section { sidePage(7) }
+      }.listStyle(.sidebar).navigationSplitViewColumnWidth(min: 184, ideal: 202, max: 224)
     } detail: {
       Form {
         switch tab {
@@ -234,8 +224,8 @@ struct Preferences: View {
         .navigationTitle(pages[tab])
     }
     .navigationSplitViewStyle(.balanced)
-    .frame(minWidth: 730, idealWidth: 760, minHeight: 494, idealHeight: 518)
-    .tint(iris)
+    .frame(minWidth: 762, idealWidth: 840, minHeight: 500, idealHeight: 650)
+    .tint(irisInk)
     .onAppear { syncStatus() }
     #if DEBUG
       .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ReviewTab"))) { n in
@@ -253,33 +243,35 @@ struct Preferences: View {
     allowed = CGPreflightScreenCaptureAccess()
     login = SMAppService.mainApp.status
   }
-  var areaHint: String {
-    if keys.failed.contains(.area) { return "区域截图快捷键冲突，请从菜单栏截图，或在「快捷键」中更换组合键。" }
-    if Action.area.shortcut.isEmpty { return "在菜单栏选择「区域截图」后拖动框选。" }
-    return "在菜单栏选择截图方式，或按 " + BindingKey(value: Action.area.shortcut).name + " 框选区域。"
+  func sidePage(_ index: Int) -> some View {
+    Label(pages[index], systemImage: symbols[index]).tag(index).font(.body).padding(.vertical, 5)
   }
   @ViewBuilder var generalPage: some View {
-    Section {
-      HStack(spacing: 14) {
-        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
-        VStack(alignment: .leading, spacing: 5) {
-          Text("Safe Shot").font(.title2.bold())
-          Text("随心截取，只分享你想分享的。").foregroundStyle(.secondary)
+    ThemePicker()
+    Section("快速开始") {
+      HStack(spacing: 10) {
+        ForEach([Action.area, .recordArea]) { a in
+          Button {
+            launch(a)
+          } label: {
+            Label(a.title, systemImage: a == .area ? "viewfinder" : "record.circle")
+              .frame(maxWidth: .infinity)
+          }.help(keys.failed.contains(a) ? "快捷键冲突" : BindingKey(value: a.shortcut).name)
+        }
+        Button(action: openImage) {
+          Label("打开图片", systemImage: "photo").frame(maxWidth: .infinity)
+        }
+      }.controlSize(.large)
+      HStack {
+        Label {
+          Text(allowed ? "已允许截取屏幕" : "需要屏幕录制权限")
+        } icon: {
+          Image(systemName: allowed ? "checkmark.circle.fill" : "display")
+            .foregroundStyle(allowed ? Color.green : Color.orange)
         }
         Spacer()
-        Button("打开图片…", action: openImage)
-      }.padding(.vertical, 4)
-    }
-    Section("屏幕访问") {
-      HStack {
-        Label(
-          allowed ? "已允许截取屏幕" : "截图需要屏幕录制权限",
-          systemImage: allowed ? "checkmark.circle.fill" : "display")
-        Spacer()
-        Button(allowed ? "区域截图" : "请求权限") {
-          if allowed {
-            launch(.area)
-          } else {
+        if !allowed {
+          Button("请求权限") {
             _ = CGRequestScreenCaptureAccess()
             syncStatus()
             if !allowed,
@@ -290,13 +282,14 @@ struct Preferences: View {
               NSWorkspace.shared.open(url)
             }
           }
-        }.buttonStyle(.borderedProminent)
+        } else {
+          Button("设置快捷键") { tab = 4 }.buttonStyle(.link)
+        }
       }
-      Text(
-        allowed
-          ? areaHint
-          : "允许后请重新打开 Safe Shot。若开关已打开仍无效，请从录屏列表移除旧条目，再添加当前应用。编辑本地图片无需授权。"
-      ).foregroundStyle(.secondary).font(.callout)
+      if !allowed {
+        Text("授权后请重新打开 Safe Shot。编辑本地图片无需屏幕权限。")
+          .foregroundStyle(.secondary).font(.callout)
+      }
     }
     Section("启动") {
       Toggle(
@@ -336,8 +329,7 @@ struct Preferences: View {
           HStack {
             Label(a.title, systemImage: a.symbol)
             Spacer()
-            Text(keys.failed.contains(a) ? "快捷键冲突" : BindingKey(value: a.shortcut).name)
-              .foregroundStyle(.secondary)
+            KeyCap(text: keys.failed.contains(a) ? "快捷键冲突" : BindingKey(value: a.shortcut).name)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
           }.contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -352,7 +344,7 @@ struct Preferences: View {
       }
       Picker("线条粗细", selection: $weight) {
         ForEach([2, 3, 5, 8], id: \.self) { Text("\($0) pt").tag($0) }
-      }.pickerStyle(.segmented)
+      }.pickerStyle(.segmented).tint(iris)
       Stepper("字号  \(fontSize) pt", value: $fontSize, in: 10...120)
     }
     Section("编辑提示") {
@@ -365,7 +357,7 @@ struct Preferences: View {
       MaskSample(mode: mode, step: step, light: light, palette: palette)
       Picker("样式", selection: $mode) {
         ForEach(Mode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
-      }.pickerStyle(.segmented).labelsHidden()
+      }.pickerStyle(.segmented).tint(iris).labelsHidden()
       Picker("配色", selection: $palette) {
         ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
       }
@@ -437,14 +429,19 @@ struct Preferences: View {
       Section(items == Action.shots ? "截图" : "录屏") {
         ForEach(items) { a in
           HStack {
-            Text(a.title)
+            Label(a.title, systemImage: a.symbol)
             Spacer()
             if keys.failed.contains(a) {
               Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
-            Button(listening == a ? "按下组合键…" : BindingKey(value: a.shortcut).name) {
+            Button {
               record(a)
-            }.frame(width: 115)
+            } label: {
+              KeyCap(text: listening == a ? "按下组合键…" : BindingKey(value: a.shortcut).name)
+                .overlay(
+                  RoundedRectangle(cornerRadius: 6).strokeBorder(
+                    irisInk, lineWidth: listening == a ? 1.5 : 0))
+            }.buttonStyle(.plain).accessibilityLabel("更改" + a.title + "快捷键")
             Button {
               stop()
               keys.set(a, "")

@@ -37,8 +37,12 @@ final class Controls: ObservableObject {
   var updateMask: (() -> Void)?
   var history: ((Bool) -> Void)?
   let inks: [NSColor] = [
-    NSColor(srgbRed: 0.98, green: 0.22, blue: 0.29, alpha: 1), .systemOrange, .systemGreen,
-    .systemBlue, .systemPurple, .white, .black,
+    // Annotation colors are image data. Don't resolve them from the active UI appearance.
+    NSColor(srgbRed: 0.98, green: 0.22, blue: 0.29, alpha: 1),
+    NSColor(srgbRed: 1, green: 0.58, blue: 0.04, alpha: 1),
+    NSColor(srgbRed: 0.14, green: 0.74, blue: 0.33, alpha: 1),
+    NSColor(srgbRed: 0.03, green: 0.48, blue: 0.98, alpha: 1),
+    NSColor(srgbRed: 0.65, green: 0.29, blue: 0.88, alpha: 1), .white, .black,
   ]
 }
 struct PressFeedback: ButtonStyle {
@@ -56,28 +60,54 @@ struct KeyButton: View {
   let title: String
   var selected = false
   var primary = false
+  var showTitle = false
   let call: () -> Void
   @State private var hover = false
   @Environment(\.isEnabled) var enabled
   @Environment(\.accessibilityReduceMotion) var reduce
   var body: some View {
     Button(action: call) {
-      Image(systemName: icon).font(.system(size: 14, weight: .medium)).frame(width: 31, height: 31)
-        .foregroundStyle(primary ? Color.white : selected ? Color(nsColor: brandNS) : Color.primary)
-        .background(
-          primary
-            ? iris
-            : selected ? iris.opacity(0.17) : Color.primary.opacity(hover && enabled ? 0.10 : 0),
-          in: Circle()
-        )
-        .contentShape(Circle())
+      HStack(spacing: 5) {
+        Image(systemName: icon).font(.system(size: 14, weight: selected ? .semibold : .medium))
+        if showTitle { Text("复制").font(.callout.weight(.semibold)) }
+      }
+      .frame(width: showTitle ? 68 : 31, height: 31)
+      .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
+      .background(
+        primary
+          ? iris
+          : selected ? irisInk.opacity(0.16) : Color.primary.opacity(hover && enabled ? 0.10 : 0),
+        in: Capsule()
+      )
+      .overlay(Capsule().strokeBorder(irisInk.opacity(selected ? 0.44 : 0), lineWidth: 1))
+      .contentShape(Capsule())
     }.buttonStyle(PressFeedback()).help(title).accessibilityLabel(Text(title)).onHover {
       hover = $0
     }
+    .accessibilityAddTraits(selected ? .isSelected : [])
     .scaleEffect(hover && enabled && !reduce ? 1.07 : 1)
     .animation(reduce ? nil : .easeOut(duration: 0.13), value: hover)
   }
 }
+private struct TextureSwatch: View {
+  let mode: Mode
+  let palette: Int
+  let light: Bool
+  var body: some View {
+    let mask = Mask(
+      mode: mode, step: 5, pad: 0, light: light, seed: 381,
+      palette: Palette(rawValue: palette) ?? .iris)
+    if let r = try? Raster(34, 34),
+      (try? r.cover(CGRect(x: 0, y: 0, width: 34, height: 34), mask)) != nil,
+      let image = try? r.image()
+    {
+      Image(decorative: image, scale: 2).interpolation(.none)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.2)))
+    }
+  }
+}
+
 struct Toolbar: View {
   @ObservedObject var c: Controls
   @AppStorage("mode") var mode = 0
@@ -92,6 +122,7 @@ struct Toolbar: View {
   var tools: some View {
     HStack(spacing: 2) {
       ForEach(Tool.allCases, id: \.self) { t in
+        if t == .mask { rule }
         KeyButton(icon: t.symbol, title: t.title + "  " + t.key.uppercased(), selected: c.tool == t)
         {
           c.select?(t)
@@ -123,42 +154,53 @@ struct Toolbar: View {
       KeyButton(icon: "pin", title: "悬浮贴图") { c.action?(.pin) }
       KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
       KeyButton(icon: "xmark", title: "取消  Esc") { c.action?(.cancel) }
-      KeyButton(icon: "doc.on.doc", title: "复制  ↩", primary: true) { c.action?(.copy) }
+      KeyButton(icon: "doc.on.doc", title: "复制  ↩", primary: true, showTitle: !c.compact) {
+        c.action?(.copy)
+      }
     }
   }
   @ViewBuilder var body: some View {
     if #available(macOS 26, *) {
-      GlassEffectContainer(spacing: 5) { content }
+      GlassEffectContainer(spacing: 6) { content }
     } else {
       content
     }
   }
   var content: some View {
     VStack(spacing: 7) {
-      Group {
-        if c.compact {
-          VStack(spacing: 4) {
-            tools
-            actions
-          }
-        } else {
-          HStack(spacing: 2) {
-            tools
-            rule
-            actions
-          }
+      if c.compact {
+        VStack(spacing: 6) {
+          tools.padding(6).shotGlass(22, solid: solid)
+          actions.padding(6).shotGlass(22, solid: solid)
         }
-      }.padding(7).shotGlass(24, solid: solid)
+      } else {
+        HStack(spacing: 10) {
+          tools.padding(7).shotGlass(23, solid: solid)
+          actions.padding(7).shotGlass(23, solid: solid)
+        }
+      }
       if c.active != .select {
         HStack(spacing: 9) {
           if c.active == .mask {
-            Image(systemName: "lock.fill").foregroundStyle(iris).help("输出时覆盖选区内的原始像素")
+            Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help("输出时覆盖选区内的原始像素")
             ForEach(Mode.allCases, id: \.rawValue) { m in
-              Button(m.label) { mode = m.rawValue }
-                .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 5).padding(.vertical, 4)
-                .background(mode == m.rawValue ? iris.opacity(0.18) : .clear, in: Capsule())
+              Button {
+                mode = m.rawValue
+              } label: {
+                HStack(spacing: 5) {
+                  if !c.compact {
+                    TextureSwatch(mode: m, palette: palette, light: light)
+                  }
+                  Text(m.label).font(
+                    .system(size: 12, weight: mode == m.rawValue ? .semibold : .regular))
+                }
+                .padding(.horizontal, c.compact ? 4 : 7).frame(height: 27)
+                .background(mode == m.rawValue ? irisInk.opacity(0.14) : .clear, in: Capsule())
+                .contentShape(Capsule())
+              }.buttonStyle(PressFeedback())
+                .accessibilityAddTraits(mode == m.rawValue ? .isSelected : [])
             }
+            rule
             Menu {
               Picker("配色", selection: $palette) {
                 ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
@@ -227,7 +269,10 @@ struct Toolbar: View {
               KeyButton(icon: "trash", title: "删除标注  ⌫") { c.remove?() }
             }
           }
-        }.padding(.horizontal, 13).frame(height: 36).shotGlass(18, solid: solid)
+        }.padding(.horizontal, 13).frame(height: 39).frosted(20)
+          .overlay(
+            Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.75).allowsHitTesting(false)
+          )
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }
@@ -237,7 +282,7 @@ struct Toolbar: View {
       .onChange(of: pad) { _, _ in c.updateMask?() }
       .onChange(of: light) { _, _ in c.updateMask?() }
       .onChange(of: step) { _, _ in c.updateMask?() }
-      .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
+      .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
       .padding(10).fixedSize()
   }
 }

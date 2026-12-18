@@ -275,7 +275,7 @@ private struct Timeline: View {
             ForEach(0..<count, id: \.self) { index in
               Image(decorative: model.thumbnails[index], scale: 1)
                 .resizable().scaledToFill()
-                .frame(width: max(1, (width + 1) / CGFloat(count) - 1), height: 40)
+                .frame(width: max(1, (width + 1) / CGFloat(count) - 1), height: 50)
                 .clipped()
             }
           }
@@ -308,16 +308,17 @@ private struct Timeline: View {
           }
         }
         ForEach([a, b], id: \.self) { x in
-          RoundedRectangle(cornerRadius: 4).fill(iris).frame(width: 11)
+          RoundedRectangle(cornerRadius: 4).fill(iris).frame(width: 13)
             .overlay(Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: 14))
-            .offset(x: x - 5.5)
+            .offset(x: x - 6.5)
         }
-        Capsule().fill(.primary).frame(width: 2, height: 48)
+        Capsule().fill(.primary).frame(width: 2, height: 58)
           .overlay(Capsule().stroke(.background, lineWidth: 1))
           .overlay(alignment: .top) {
             Circle().fill(.primary).frame(width: 9, height: 9).offset(y: -3)
           }
-          .offset(x: model.time * factor - 1, y: -4).allowsHitTesting(false)
+          .offset(x: model.time * factor - 1, y: -4)
+          .frame(height: 50, alignment: .top).allowsHitTesting(false)
       }.contentShape(Rectangle().inset(by: -6))
         .gesture(
           DragGesture(minimumDistance: 0).onChanged { event in
@@ -341,7 +342,13 @@ private struct Timeline: View {
             dragging = nil
             model.scrubbing = false
           })
-    }.frame(height: 40).padding(.horizontal, 6).padding(.vertical, 5)
+    }.frame(height: 50).padding(.horizontal, 7).padding(.vertical, 6)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("时间轴")
+      .accessibilityValue(timeLabel(model.time, decimal: true))
+      .accessibilityAdjustableAction { direction in
+        model.seek(model.time + (direction == .increment ? 1 : -1) / Double(model.take.fps))
+      }
   }
 }
 struct StudioView: View {
@@ -349,93 +356,37 @@ struct StudioView: View {
   @Environment(\.accessibilityReduceTransparency) private var solid
   var body: some View {
     ZStack {
+      StudioMat()
       VStack(spacing: 0) {
         top
         Divider()
         ZStack {
-          Color(nsColor: .underPageBackgroundColor)
+          Color.clear
           PlayerPane(player: model.player)
             .aspectRatio(model.size, contentMode: .fit)
             .overlay { MaskDrawing(tool: model.tool, add: model.addMask) }
-            .clipShape(Rectangle()).shadow(color: .black.opacity(0.16), radius: 8, y: 3).padding(16)
+            .clipShape(Rectangle()).shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+            .padding(20)
         }
         Divider()
         VStack(spacing: 11) {
-          HStack(spacing: 12) {
-            Text(
-              timeLabel(model.time, decimal: true) + " / "
-                + timeLabel(model.duration, decimal: true)
-            ).monospacedDigit().font(.callout)
-            Spacer()
-            Button {
-              model.seek(model.time - 1 / Double(model.take.fps))
-            } label: {
-              Image(systemName: "backward.frame")
-            }.help("上一帧").keyboardShortcut(.leftArrow, modifiers: [])
-            Button {
-              model.play()
-            } label: {
-              Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: 22)
-            }.keyboardShortcut(.space, modifiers: []).accessibilityLabel(
-              model.playing ? "暂停播放" : "播放")
-            Button {
-              model.seek(model.time + 1 / Double(model.take.fps))
-            } label: {
-              Image(systemName: "forward.frame")
-            }.help("下一帧").keyboardShortcut(.rightArrow, modifiers: [])
-            Spacer()
-            ForEach(model.take.audio, id: \.kind) { track in
-              let kind = track.kind
-              Button {
-                model.toggleSound(kind)
-              } label: {
-                Label(
-                  kind.title,
-                  systemImage: model.edits.enabled.contains(kind)
-                    ? kind.symbol : kind == .system ? "speaker.slash.fill" : "mic.slash.fill")
-              }.foregroundStyle(model.edits.enabled.contains(kind) ? Color.primary : .secondary)
-                .help("切换导出音轨")
-            }
-            if model.take.audio.isEmpty {
-              Label("无音轨", systemImage: "speaker.slash").foregroundStyle(.secondary)
-            }
-          }
+          transport
           Timeline(model: model)
-          HStack(spacing: 10) {
-            Text(
-              timeLabel(model.lower, decimal: true) + " – " + timeLabel(model.upper, decimal: true)
-            ).monospacedDigit().foregroundStyle(.secondary)
-            Button("设为起点") { model.lower = min(model.time, max(0, model.upper - 0.04)) }
-              .keyboardShortcut("i", modifiers: [])
-            Button("设为终点") {
-              model.upper = max(model.time, min(model.duration, model.lower + 0.04))
-            }.keyboardShortcut("o", modifiers: [])
-            Button("全选") {
-              model.lower = 0
-              model.upper = model.duration
-            }
-            Spacer()
-            Button("保留选段") { model.cut(keep: true) }.disabled(!model.canCut)
-            Button {
-              model.cut(keep: false)
-            } label: {
-              Label("删除选段", systemImage: "scissors")
-            }.disabled(!model.canCut)
-          }
+          cuts
           HStack {
             if !model.notice.isEmpty {
-              Label(model.notice, systemImage: "exclamationmark.triangle.fill").foregroundStyle(
-                .orange
-              ).lineLimit(2).help(model.notice)
+              Label(model.notice, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange).lineLimit(2).help(model.notice)
             } else {
-              Text(hint).foregroundStyle(.secondary)
+              Label(hint, systemImage: model.tool == .watch ? "info.circle" : model.tool.icon)
+                .foregroundStyle(.secondary)
             }
             Spacer()
             if model.saved {
               Label("已导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
           }.font(.callout).frame(minHeight: 18)
-        }.padding(.horizontal, 24).padding(.vertical, 14)
+        }.padding(.horizontal, 26).padding(.vertical, 15).frosted()
       }.disabled(model.busy)
       if model.busy {
         Color(nsColor: .windowBackgroundColor).opacity(0.95)
@@ -445,33 +396,111 @@ struct StudioView: View {
           Button("取消") { model.cancel() }
         }.padding(26).shotGlass(20, solid: solid)
       }
-    }.tint(iris)
+    }.tint(irisInk)
   }
-  var top: some View {
-    HStack(spacing: 14) {
-      Button {
-        model.undo()
-      } label: {
-        Image(systemName: "arrow.uturn.backward")
-      }.disabled(!model.canUndo).help("撤销剪辑").keyboardShortcut("z", modifiers: .command)
-      Divider().frame(height: 18)
-      Picker("工具", selection: Binding(get: { model.tool }, set: { model.choose($0) })) {
-        ForEach(ShieldTool.allCases) { tool in Text(tool.rawValue).tag(tool) }
-      }.labelsHidden().pickerStyle(.segmented).frame(width: 265)
-      if model.totalMasks > 0 {
-        Label("\(model.totalMasks) 处", systemImage: "lock.shield.fill").font(.callout)
-          .foregroundStyle(iris)
+  private var top: some View {
+    ZStack {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("录屏剪辑").font(.headline)
+          Text("\(Int(model.size.width)) × \(Int(model.size.height))")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        Spacer()
+        KeyButton(icon: "arrow.uturn.backward", title: "撤销剪辑  ⌘Z") { model.undo() }
+          .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
+        Button {
+          model.export()
+        } label: {
+          Label("导出 MP4", systemImage: "square.and.arrow.up")
+            .fontWeight(.semibold).padding(.horizontal, 5)
+        }.keyboardShortcut("s", modifiers: .command).controlSize(.large).mainAction()
+      }.padding(.leading, 94).padding(.trailing, 22)
+      ShieldPicker(
+        selection: Binding(get: { model.tool }, set: { model.choose($0) }), includePlayback: true)
+    }.frame(height: 62).frosted()
+  }
+
+  private var transport: some View {
+    ZStack {
+      HStack(spacing: 9) {
+        Text(timeLabel(model.time, decimal: true)).fontWeight(.semibold)
+        Text("/").foregroundStyle(.tertiary)
+        Text(timeLabel(model.duration, decimal: true)).foregroundStyle(.secondary)
+        if model.totalMasks > 0 {
+          ShieldCount(count: model.totalMasks).padding(.leading, 6)
+        }
+        Spacer()
+        ForEach(model.take.audio, id: \.kind) { track in
+          audioControl(track.kind)
+        }
+        if model.take.audio.isEmpty {
+          Label("无音轨", systemImage: "speaker.slash").font(.callout).foregroundStyle(.secondary)
+        }
+      }.monospacedDigit()
+      HStack(spacing: 6) {
+        KeyButton(icon: "backward.frame", title: "向前一帧  ←") {
+          model.seek(model.time - 1 / Double(model.take.fps))
+        }.keyboardShortcut(.leftArrow, modifiers: [])
+        Button {
+          model.play()
+        } label: {
+          Image(systemName: model.playing ? "pause.fill" : "play.fill")
+            .font(.system(size: 14, weight: .bold)).offset(x: model.playing ? 0 : 1)
+            .foregroundStyle(.white).frame(width: 32, height: 32)
+            .background(iris, in: Circle())
+        }.buttonStyle(PressFeedback()).keyboardShortcut(.space, modifiers: [])
+          .accessibilityLabel(model.playing ? "暂停播放" : "播放").help("播放或暂停  空格")
+        KeyButton(icon: "forward.frame", title: "向后一帧  →") {
+          model.seek(model.time + 1 / Double(model.take.fps))
+        }.keyboardShortcut(.rightArrow, modifiers: [])
+      }.padding(.horizontal, 7).padding(.vertical, 4).shotGlass(20)
+    }
+  }
+
+  private func audioControl(_ kind: SoundSource) -> some View {
+    let on = model.edits.enabled.contains(kind)
+    return Button {
+      model.toggleSound(kind)
+    } label: {
+      Label(
+        kind.title,
+        systemImage: on ? kind.symbol : kind == .system ? "speaker.slash.fill" : "mic.slash.fill"
+      )
+      .font(.callout.weight(.medium)).foregroundStyle(on ? irisInk : Color.secondary)
+      .padding(.horizontal, 11).frame(height: 28)
+      .background(on ? irisInk.opacity(0.10) : .primary.opacity(0.045), in: Capsule())
+      .overlay(Capsule().strokeBorder(on ? irisInk.opacity(0.25) : .primary.opacity(0.10)))
+    }.buttonStyle(PressFeedback()).help(on ? "点击移除" + kind.title : "点击保留" + kind.title)
+      .accessibilityValue(on ? "开启" : "已静音")
+  }
+  private var cuts: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "selection.pin.in.out").foregroundStyle(irisInk)
+      Text(timeLabel(model.lower, decimal: true) + " – " + timeLabel(model.upper, decimal: true))
+        .monospacedDigit().font(.callout.weight(.medium))
+      Divider().frame(height: 16)
+      Button("设为起点") { model.lower = min(model.time, max(0, model.upper - 0.04)) }
+        .keyboardShortcut("i", modifiers: []).help("设为起点  I")
+      Button("设为终点") {
+        model.upper = max(model.time, min(model.duration, model.lower + 0.04))
+      }.keyboardShortcut("o", modifiers: []).help("设为终点  O")
+      Button("全选") {
+        model.lower = 0
+        model.upper = model.duration
       }
       Spacer()
-      Text("\(Int(model.size.width)) × \(Int(model.size.height))").font(.callout.monospacedDigit())
-        .foregroundStyle(.secondary)
       Button {
-        model.export()
+        model.cut(keep: true)
       } label: {
-        Label("导出 MP4", systemImage: "square.and.arrow.up")
-      }.keyboardShortcut("s", modifiers: .command)
-        .buttonStyle(.borderedProminent).tint(iris).controlSize(.large)
-    }.padding(.horizontal, 20).frame(height: 60)
+        Label("保留选段", systemImage: "crop")
+      }.disabled(!model.canCut)
+      Button {
+        model.cut(keep: false)
+      } label: {
+        Label("删除选段", systemImage: "scissors")
+      }.disabled(!model.canCut)
+    }.tint(.primary)
   }
   var hint: String {
     switch model.tool {

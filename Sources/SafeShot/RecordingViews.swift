@@ -101,7 +101,7 @@ struct RecordingPreferences: View {
           HStack {
             Label(a.title, systemImage: a.symbol)
             Spacer()
-            Text(BindingKey(value: a.shortcut).name).foregroundStyle(.secondary)
+            KeyCap(text: BindingKey(value: a.shortcut).name)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
           }.contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -109,7 +109,8 @@ struct RecordingPreferences: View {
     }
     Section("录制默认值") {
       HStack {
-        Toggle("麦克风", isOn: $microphone)
+        Text("麦克风")
+        Spacer()
         if micStatus == .notDetermined {
           Button("允许麦克风…") {
             Task {
@@ -128,6 +129,7 @@ struct RecordingPreferences: View {
               )!)
           }
         }
+        Toggle("麦克风", isOn: $microphone).labelsHidden()
       }.onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
       ) { _ in micStatus = AVCaptureDevice.authorizationStatus(for: .audio) }
@@ -149,119 +151,189 @@ struct RecordingPreferences: View {
   ForEach([0, 3, 5, 10], id: \.self) { n in Text(n == 0 ? "关闭" : "\(n) 秒").tag(n) }
 }
 
+struct ShieldPicker: View {
+  @Binding var selection: ShieldTool
+  var includePlayback = false
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Namespace private var highlight
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(includePlayback ? ShieldTool.allCases : [.fixed, .follow]) { tool in
+        Button {
+          withAnimation(reduce ? nil : .snappy(duration: 0.19)) { selection = tool }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: tool.icon).font(.system(size: 13, weight: .medium))
+            Text(tool.rawValue).font(.system(size: 12, weight: .medium))
+          }
+          .frame(width: tool == .watch ? 71 : 94, height: 30)
+          .foregroundStyle(tool == selection ? Color.white : Color.primary)
+          .background {
+            if selection == tool {
+              Capsule().fill(iris).matchedGeometryEffect(id: "tool", in: highlight)
+            }
+          }
+          .contentShape(Capsule())
+        }
+        .buttonStyle(PressFeedback()).accessibilityLabel(tool.rawValue)
+        .accessibilityAddTraits(tool == selection ? .isSelected : [])
+      }
+    }.padding(4).shotGlass(19)
+  }
+}
+
+struct ShieldCount: View {
+  let count: Int
+  var body: some View {
+    Label("已遮挡 \(count) 处", systemImage: "lock.shield.fill").labelStyle(.titleAndIcon)
+      .font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(irisInk)
+      .padding(.horizontal, 10).frame(height: 25)
+      .background(irisInk.opacity(0.095), in: Capsule())
+  }
+}
+
 struct RecordingSetup: View {
   @ObservedObject var model: MovieController
   let poster: CGImage
-  let target: CaptureTarget
+  let name: String
+
   var body: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 12) {
-        Image(systemName: "record.circle").font(.title2).foregroundStyle(.red)
-        Text(target.name).font(.title3.weight(.semibold)).lineLimit(1)
-        Text("\(target.width) × \(target.height)").monospacedDigit().foregroundStyle(.secondary)
-        Spacer()
-        Menu("重新选择") {
-          ForEach(Action.movies) { a in Button(a.title) { model.reselect(a) } }
-        }.fixedSize()
-      }.padding(.horizontal, 22).frame(height: 58)
-      Divider()
-      HStack(spacing: 0) {
-        VStack(spacing: 14) {
-          HStack {
-            Picker("遮挡方式", selection: $model.tool) {
-              ForEach([ShieldTool.fixed, .follow]) { t in Text(t.rawValue).tag(t) }
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 202)
-            Spacer()
-            Text("\(model.options.masks.count) 处").font(.callout.monospacedDigit()).foregroundStyle(
-              .secondary)
-            Button {
-              model.options.masks.removeLast()
-            } label: {
-              Image(systemName: "arrow.uturn.backward")
-            }.disabled(model.options.masks.isEmpty).help("撤销上一处遮挡")
-          }
-          ZStack {
-            RoundedRectangle(cornerRadius: 15).fill(Color(nsColor: .underPageBackgroundColor))
-            Image(decorative: poster, scale: 1).resizable().scaledToFit()
-              .overlay {
-                MaskDrawing(tool: model.tool, masks: model.options.masks) { mark in
-                  model.options.masks.append(mark)
-                }
-              }.clipShape(Rectangle()).shadow(color: .black.opacity(0.12), radius: 9, y: 2).padding(
-                14)
-          }
-          Label(
-            model.tool == .fixed ? "在预览上拖动打码。固定框全程保留，适合账号和侧栏。" : "框住有明显特征的目标。失去追踪后，剩余画面将全黑。",
-            systemImage: model.tool.icon
-          )
-          .font(.callout).foregroundStyle(.secondary).frame(
-            maxWidth: .infinity, alignment: .leading
-          ).fixedSize(horizontal: false, vertical: true)
-        }.padding(20)
-        Divider()
-        ScrollView {
-          VStack(alignment: .leading, spacing: 16) {
-            Text("录制声音").font(.headline)
-            audio(.microphone, $model.options.mic)
-            audio(.system, $model.options.system)
-            Text(model.options.system ? "包括其他应用和通知声音，录窗口时也一样。" : "仅启用你需要的声音。两路音轨可在剪辑时分别移除。")
-              .font(.callout).foregroundStyle(.secondary).fixedSize(
-                horizontal: false, vertical: true)
-            Divider()
-            Text("画面").font(.headline)
-            Toggle(isOn: $model.options.cursor) {
-              Label("显示鼠标指针", systemImage: "cursorarrow")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Picker(selection: $model.options.fps) {
-              Text("30 fps").tag(30)
-              Text("60 fps").tag(60)
-            } label: {
-              Text("帧率上限").frame(width: 80, alignment: .leading)
-            }
-            Picker(selection: $model.options.countdown) {
-              delayChoices
-            } label: {
-              Text("倒计时").frame(width: 80, alignment: .leading)
-            }
-            Divider()
-            Label("仅在本机处理", systemImage: "lock.shield").font(.headline)
-            Text("录前打码在编码前覆盖。未遮挡内容会写入临时文件，关闭剪辑后清理。")
-              .font(.callout).foregroundStyle(.secondary).fixedSize(
-                horizontal: false, vertical: true)
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .denied {
-              Button("打开麦克风设置") {
-                NSWorkspace.shared.open(
-                  URL(
-                    string:
-                      "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
-                )
-              }
-            }
-          }.toggleStyle(.switch).controlSize(.small).padding(20)
-        }.frame(width: 246)
-      }
-      Divider()
-      HStack(spacing: 14) {
-        if !model.message.isEmpty {
-          Text(model.message).font(.callout).foregroundStyle(.orange).lineLimit(3).textSelection(
-            .enabled)
-        } else {
-          Text(model.options.masks.isEmpty ? "尚未添加遮挡" : "已设置 \(model.options.masks.count) 处遮挡")
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(name).font(.headline).lineLimit(1).truncationMode(.middle)
+          Text("\(poster.width) × \(poster.height)").font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
         Spacer()
-        Button("取消") { model.dismissSetup() }.keyboardShortcut(.cancelAction)
-        Button {
-          model.start()
+        Menu {
+          ForEach(Action.movies) { a in
+            Button {
+              model.reselect(a)
+            } label: {
+              Label(a.title, systemImage: a.symbol)
+            }
+          }
         } label: {
-          Label("开始录制", systemImage: "record.circle.fill")
-        }
-        .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(.red)
-      }.controlSize(.large).padding(.horizontal, 20).frame(height: 70)
-    }.disabled(model.phase != .setup).tint(iris)
+          Label("重新选择", systemImage: "arrow.triangle.2.circlepath")
+        }.fixedSize()
+      }.padding(.leading, 94).padding(.trailing, 22).frame(height: 56).frosted()
+      Divider()
+      HStack(spacing: 0) {
+        preview
+        Divider()
+        ScrollView { inspector.padding(22) }.frame(width: 274).frosted()
+      }
+      Divider()
+      footer
+    }
+    .background { StudioMat() }
+    .disabled(model.phase != .setup)
+    .tint(irisInk)
   }
-  func audio(_ kind: SoundSource, _ binding: Binding<Bool>) -> some View {
+  private var preview: some View {
+    VStack(spacing: 16) {
+      HStack(spacing: 12) {
+        ShieldPicker(selection: $model.tool)
+        Spacer()
+        if !model.options.masks.isEmpty {
+          ShieldCount(count: model.options.masks.count)
+        }
+        KeyButton(icon: "arrow.uturn.backward", title: "撤销遮挡  ⌘Z") {
+          if !model.options.masks.isEmpty { model.options.masks.removeLast() }
+        }.disabled(model.options.masks.isEmpty).keyboardShortcut("z", modifiers: .command)
+      }
+      ZStack {
+        Color.clear
+        Image(decorative: poster, scale: 1).resizable().scaledToFit()
+          .overlay {
+            MaskDrawing(tool: model.tool, masks: model.options.masks) { mark in
+              model.options.masks.append(mark)
+            }
+          }
+          .clipShape(Rectangle()).shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+      }
+      Label(
+        model.tool == .fixed ? "拖动框选要遮住的内容，固定框会保留到录制结束。" : "框住特征明显的目标。跟丢后，后续画面会全部遮挡，声音继续录制。",
+        systemImage: model.tool == .fixed ? "cursorarrow.motionlines" : "scope"
+      )
+      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }.padding(.horizontal, 24).padding(.vertical, 18)
+  }
+
+  private var inspector: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      Text("声音").font(.headline)
+      audio(.microphone, $model.options.mic)
+      audio(.system, $model.options.system)
+      Text(model.options.system ? "录制窗口时也会收录其他应用和通知的声音。" : "两路声音可在剪辑时分别关闭。")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if AVCaptureDevice.authorizationStatus(for: .audio) == .denied && model.options.mic {
+        Button("打开麦克风设置") {
+          NSWorkspace.shared.open(
+            URL(
+              string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
+          )
+        }
+      }
+      Divider()
+      Text("画面").font(.headline)
+      Toggle(isOn: $model.options.cursor) {
+        Label("显示鼠标指针", systemImage: "cursorarrow").frame(maxWidth: .infinity, alignment: .leading)
+      }
+      HStack {
+        Label("帧率上限", systemImage: "speedometer")
+        Spacer()
+        Picker("帧率上限", selection: $model.options.fps) {
+          Text("30 fps").tag(30)
+          Text("60 fps").tag(60)
+        }.labelsHidden().pickerStyle(.segmented).tint(iris).fixedSize()
+      }
+      HStack {
+        Label("倒计时", systemImage: "timer")
+        Spacer()
+        Picker("倒计时", selection: $model.options.countdown) {
+          ForEach([0, 3, 5, 10], id: \.self) { n in Text(n == 0 ? "关" : "\(n)s").tag(n) }
+        }.labelsHidden().pickerStyle(.segmented).tint(iris).controlSize(.small).fixedSize()
+      }
+      Divider()
+      VStack(alignment: .leading, spacing: 8) {
+        Label("仅在本机处理", systemImage: "lock.shield").font(.subheadline.weight(.semibold))
+        Text("录前打码在编码前生效。其余画面和所选声音会写入临时文件，关闭剪辑后清理。")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+    }.toggleStyle(.switch)
+  }
+  private var footer: some View {
+    HStack(spacing: 14) {
+      if !model.message.isEmpty {
+        Label(model.message, systemImage: "exclamationmark.triangle.fill")
+          .font(.callout).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled)
+      } else {
+        Label(
+          soundSummary, systemImage: model.options.sounds.isEmpty ? "speaker.slash" : "waveform"
+        )
+        .foregroundStyle(.secondary)
+        Divider().frame(height: 15)
+        Text(model.options.countdown == 0 ? "立即开始" : "\(model.options.countdown) 秒后开始")
+          .foregroundStyle(.secondary)
+      }
+      Spacer()
+      Button("取消") { model.dismissSetup() }.keyboardShortcut(.cancelAction).buttonStyle(.plain)
+      Button {
+        model.start()
+      } label: {
+        Label("开始录制", systemImage: "record.circle.fill").fontWeight(.semibold)
+          .padding(.horizontal, 6)
+      }.keyboardShortcut(.defaultAction).controlSize(.large).mainAction(
+        Color(red: 0.86, green: 0.16, blue: 0.22))
+    }.padding(.horizontal, 24).frame(height: 68).frosted()
+  }
+  private var soundSummary: String {
+    model.options.sounds.isEmpty
+      ? "无声录制" : model.options.sounds.map(\.title).joined(separator: " + ")
+  }
+  private func audio(_ kind: SoundSource, _ binding: Binding<Bool>) -> some View {
     Toggle(isOn: binding) {
       Label(kind.title, systemImage: kind.symbol).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -279,8 +351,11 @@ struct FilmControls: View {
   var body: some View {
     HStack(spacing: 12) {
       if model.phase == .countdown || model.phase == .starting {
-        Text(model.remaining > 0 ? "\(model.remaining)" : "•").font(.title.bold().monospacedDigit())
-          .foregroundStyle(.red).frame(width: 28)
+        Text(model.remaining > 0 ? "\(model.remaining)" : "•").font(
+          .title3.bold().monospacedDigit()
+        )
+        .foregroundStyle(.red).frame(width: 31, height: 31)
+        .background(Color.red.opacity(0.12), in: Circle())
         Text(model.remaining > 0 ? "即将开始录制" : "正在连接画面…").font(.headline)
         Spacer()
         Button("取消") { model.stopOrShow() }
@@ -289,7 +364,8 @@ struct FilmControls: View {
         Text("正在整理录屏…").font(.headline)
         Spacer()
       } else {
-        Circle().fill(model.paused ? Color.orange : .red).frame(width: 10, height: 10)
+        Circle().fill(model.paused ? Color.orange : .red).frame(width: 9, height: 9)
+          .padding(5).background((model.paused ? Color.orange : .red).opacity(0.13), in: Circle())
         VStack(alignment: .leading, spacing: 0) {
           Text(timeLabel(model.elapsed)).monospacedDigit().font(.headline)
           Text(stateLabel).font(.caption)
@@ -304,19 +380,21 @@ struct FilmControls: View {
         }
         if !model.options.masks.isEmpty {
           Image(systemName: model.blocked ? "exclamationmark.shield.fill" : "lock.shield.fill")
-            .foregroundStyle(model.blocked ? Color.orange : iris)
+            .foregroundStyle(model.blocked ? Color.orange : irisInk)
         }
         Divider().frame(height: 19)
-        Button {
-          model.togglePause()
-        } label: {
-          Image(systemName: model.paused ? "play.fill" : "pause.fill").frame(width: 22, height: 22)
-        }.accessibilityLabel(model.paused ? "继续录制" : "暂停录制")
+        KeyButton(
+          icon: model.paused ? "play.fill" : "pause.fill",
+          title: model.paused ? "继续录制" : "暂停录制"
+        ) { model.togglePause() }
         Button {
           model.stopOrShow()
         } label: {
-          Label("停止", systemImage: "stop.fill")
-        }.buttonStyle(.borderedProminent).tint(.red)
+          Label("停止", systemImage: "stop.fill").font(.callout.weight(.semibold))
+            .foregroundStyle(.white).padding(.horizontal, 14).frame(height: 31)
+            .background(Color(red: 0.86, green: 0.16, blue: 0.22), in: Capsule())
+            .contentShape(Capsule())
+        }.buttonStyle(PressFeedback()).accessibilityLabel("停止")
       }
     }.padding(.horizontal, 16).frame(width: 380, height: 52).shotGlass(26, solid: solid).padding(8)
   }

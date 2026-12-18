@@ -96,8 +96,8 @@ import SwiftUI
     phase = .setup
     message = ""
     show(
-      RecordingSetup(model: self, poster: image, target: value), title: "新建录屏", screen: screen,
-      preferred: CGSize(width: 954, height: 660), minimum: CGSize(width: 790, height: 510))
+      RecordingSetup(model: self, poster: image, name: value.name), title: "新建录屏", screen: screen,
+      preferred: CGSize(width: 1010, height: 680), minimum: CGSize(width: 812, height: 532))
   }
   private func show<V: View>(
     _ content: V, title: String, screen: NSScreen, preferred: CGSize, minimum: CGSize
@@ -112,12 +112,22 @@ import SwiftUI
       styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
     )
     w.title = title
+    w.titlebarAppearsTransparent = true
+    w.titleVisibility = .hidden
+    w.styleMask.insert(.fullSizeContentView)
+    w.titlebarSeparatorStyle = .none
     w.isReleasedWhenClosed = false
     w.delegate = self
-    w.contentMinSize = minimum
-    let v = NSHostingView(rootView: content)
+    let v = NSHostingView(rootView: content.ignoresSafeArea(.container, edges: .top))
     v.sizingOptions = []
-    w.contentView = v
+    // An NSHostingView installed as contentView resets window size limits on layout.
+    // Let a plain AppKit container own the minimum, even across theme changes.
+    let wrapper = NSView(frame: w.contentView!.bounds)
+    v.autoresizingMask = [.width, .height]
+    v.frame = wrapper.bounds
+    wrapper.addSubview(v)
+    w.contentView = wrapper
+    w.minSize = minimum
     w.setFrameOrigin(CGPoint(x: space.midX - w.frame.width / 2, y: space.midY - w.frame.height / 2))
     w.isRestorable = false
     self.window = w
@@ -321,6 +331,29 @@ import SwiftUI
       }
     }
   }
+  #if DEBUG
+    // Exercise the production window chrome using synthetic media, never a live stream.
+    func reviewSetup(_ image: CGImage) -> NSWindow? {
+      phase = .setup
+      options = RecordOptions(mic: true, system: true)
+      options.masks = [FilmMask(rect: CGRect(x: 0.075, y: 0.46, width: 0.245, height: 0.092))]
+      show(
+        RecordingSetup(model: self, poster: image, name: "区域录屏"), title: "新建录屏",
+        screen: owner.currentScreen, preferred: CGSize(width: 1010, height: 680),
+        minimum: CGSize(width: 812, height: 532))
+      return window
+    }
+    func reviewMovie(_ model: StudioModel) -> NSWindow? {
+      reset()
+      studio = model
+      phase = .review
+      show(
+        StudioView(model: model), title: "录屏剪辑", screen: owner.currentScreen,
+        preferred: CGSize(width: 1100, height: 776), minimum: CGSize(width: 856, height: 590))
+      return window
+    }
+    func endReview() { reset() }
+  #endif
   private func updateStatus() {
     let symbol =
       canPause || phase == .countdown || phase == .starting
@@ -423,7 +456,7 @@ import SwiftUI
       phase = .review
       show(
         StudioView(model: model), title: "录屏剪辑", screen: target.screen,
-        preferred: CGSize(width: 1080, height: 754), minimum: CGSize(width: 830, height: 570))
+        preferred: CGSize(width: 1100, height: 776), minimum: CGSize(width: 856, height: 590))
     } catch {
       reset()
       owner.report(error)

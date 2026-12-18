@@ -1,5 +1,6 @@
 #if DEBUG
   import AppKit
+  import AVFoundation
 
   // Only the debug review bundle invokes this walkthrough. No desktop capture,
   // global event injection, TCC requests or general pasteboard writes.
@@ -33,25 +34,41 @@
         NSApp.terminate(nil)
       }
       do {
-        NSApp.appearance = NSAppearance(named: .aqua)
+        ShotTheme.light.select()
+        UserDefaults.standard.set(ShotMaterial.glass.rawValue, forKey: ShotMaterial.key)
         NSApp.activate(ignoringOtherApps: true)
         showSettings()
         guard let settings else { throw ShotError.render }
+        if CommandLine.arguments.contains("--studio-only") {
+          settings.orderOut(nil)
+          try await reviewMovies(Self.fixture(), snap: snap)
+          line("DONE")
+          return
+        }
         await snap(settings, "general")
+        ShotTheme.dark.select()
+        await snap(settings, "general-dark")
+        guard ShotTheme.current() == .dark,
+          settings.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        else { throw ShotError.render }
+        ShotTheme.system.select()
+        guard NSApp.appearance == nil else { throw ShotError.render }
+        ShotTheme.light.select()
         NotificationCenter.default.post(name: .init("ReviewTab"), object: 3)
         await snap(settings, "privacy")
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        ShotTheme.dark.select()
         await snap(settings, "privacy-dark")
         NotificationCenter.default.post(name: .init("ReviewTab"), object: 4)
         await snap(settings, "shortcuts")
-        NSApp.appearance = NSAppearance(named: .aqua)
+        ShotTheme.light.select()
         for (page, name) in [
-          (1, "capture"), (2, "annotations"), (5, "preview-settings"), (6, "export"), (7, "about"),
+          (1, "capture"), (8, "recording"), (2, "annotations"), (5, "preview-settings"),
+          (6, "export"), (7, "about"),
         ] {
           NotificationCenter.default.post(name: .init("ReviewTab"), object: page)
           await snap(settings, name)
         }
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        ShotTheme.dark.select()
         settings.orderOut(nil)
         let sample = try Self.fixture()
         edit(sample)
@@ -114,7 +131,17 @@
         key(canvas, 6, "z", .command)
         key(canvas, 46, "m")
         await snap(editor, "editor-dark")
-        NSApp.appearance = NSAppearance(named: .aqua)
+        let darkPNG = try canvas.result().png
+        UserDefaults.standard.set(ShotMaterial.frost.rawValue, forKey: ShotMaterial.key)
+        await snap(editor, "editor-frost")
+        UserDefaults.standard.set(ShotMaterial.solid.rawValue, forKey: ShotMaterial.key)
+        await snap(editor, "editor-solid")
+        ShotTheme.light.select()
+        UserDefaults.standard.set(ShotMaterial.glass.rawValue, forKey: ShotMaterial.key)
+        await snap(editor, "editor-light")
+        guard try canvas.result().png == darkPNG else { throw ShotError.render }
+        line("Dark to light and glass to opaque: identical PNG")
+        ShotTheme.light.select()
         key(canvas, 15, "r")
         await snap(editor, "editor")
         key(canvas, 17, "t")
@@ -219,6 +246,7 @@
         bar.orderFrontRegardless()
         await snap(bar, "scroll")
         bar.orderOut(nil)
+        try await reviewMovies(sample, snap: snap)
         if CommandLine.arguments.contains("--web") {
           try await WebReview.run(publicSite: false, log: line)
           do { try await WebReview.run(publicSite: true, log: line) } catch {
@@ -228,6 +256,79 @@
         line("DONE")
       } catch { line("FAIL \(error)") }
     }
+    private func reviewMovies(_ image: CGImage, snap: (NSWindow, String) async -> Void) async throws
+    {
+      defer { movies.endReview() }
+      guard let setup = movies.reviewSetup(image) else { throw ShotError.render }
+      await snap(setup, "setup")
+      ShotTheme.dark.select()
+      movies.tool = .follow
+      await snap(setup, "setup-dark")
+      setup.setFrame(
+        CGRect(origin: setup.frame.origin, size: CGSize(width: 812, height: 532)), display: true)
+      guard setup.minSize.width >= 812, setup.minSize.height >= 532 else {
+        throw FilmError("setup minimum \(setup.minSize) / \(setup.contentMinSize)")
+      }
+      await snap(setup, "setup-small")
+      movies.endReview()
+
+      let size = CGSize(width: image.width, height: image.height)
+      let options = RecordOptions(masks: [
+        FilmMask(rect: CGRect(x: 0.075, y: 0.46, width: 0.245, height: 0.092))
+      ])
+      let capture = try FilmCapture(size: size, options: options, reference: image)
+      let context = CIContext(options: [.cacheIntermediates: false])
+      let source = CIImage(cgImage: image)
+      let start = hostSeconds()
+      for index in 0..<32 {
+        var pixel: CVPixelBuffer?
+        guard
+          CVPixelBufferCreate(
+            nil, image.width, image.height, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pixel)
+            == kCVReturnSuccess,
+          let pixel
+        else { throw ShotError.render }
+        let bar = CIImage(color: CIColor(red: 0.42, green: 0.28, blue: 0.91))
+          .cropped(to: CGRect(x: 0, y: 0, width: 44 + index * 46, height: 7))
+        context.render(bar.composited(over: source), to: pixel)
+        try capture.push(pixel, hostTime: start + Double(index) / 4)
+        try await Task.sleep(for: .milliseconds(12))
+      }
+      guard let take = try await capture.finish(now: start + 8) else { throw ShotError.render }
+      let model = try await StudioModel.create(take)
+      model.lower = 1.3
+      model.upper = 6.2
+      model.seek(3.5)
+      guard let edit = movies.reviewMovie(model) else { throw ShotError.render }
+      try await Task.sleep(for: .milliseconds(480))
+      await snap(edit, "studio-dark")
+      ShotTheme.light.select()
+      await snap(edit, "studio")
+      let fixedButton = CGPoint(
+        x: edit.frame.midX - edit.frame.minX - 12, y: edit.frame.height - 31)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        guard
+          let e = NSEvent.mouseEvent(
+            with: type, location: fixedButton, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: edit.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+        else { throw ShotError.render }
+        edit.sendEvent(e)
+      }
+      try await Task.sleep(for: .milliseconds(230))
+      guard model.tool == .fixed else { throw FilmError("剪辑顶部固定打码没有收到点击") }
+      model.choose(.watch)
+      edit.setFrame(
+        CGRect(origin: edit.frame.origin, size: CGSize(width: 856, height: 590)), display: true)
+      guard edit.minSize.width >= 856, edit.minSize.height >= 590 else {
+        throw FilmError("editor minimum \(edit.minSize) / \(edit.contentMinSize)")
+      }
+      await snap(edit, "studio-small")
+      guard !model.thumbnails.isEmpty else { throw ShotError.render }
+      guard edit.frame.width >= 856, setup.frame.width >= 812 else { throw ShotError.render }
+    }
+
     static func fixture() throws -> CGImage {
       let r = try Raster(1520, 840)
       let c = r.context
