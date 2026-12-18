@@ -1,0 +1,17 @@
+2026-12-18, macOS 26.6.2
+
+Observed on 0.2.0: System Settings showed the Safe Shot screen recording switch enabled.
+The OS privacy log reported a failed code requirement match for studio.safeshot.mac and kTCCServiceScreenCapture.
+The old requirement and current ad hoc code hashes differed.
+The executable retained the same SHA-256 as the previous handoff.
+
+0.2.1 was signed locally with an Apple Development identity. Both codesign --verify --strict
+and an explicit Apple anchor + bundle identifier requirement succeeded outside the sandbox.
+Only ScreenCapture approval for studio.safeshot.mac was reset, after explicit confirmation.
+The user enabled the switch for the new build. No other approvals were reset.
+
+Identity continuity check: change the build number in an isolated copy and re-sign with the same identity.
+Installed CDHash         1329522c010e9faa6e372efabdd39877747eb9a3
+Temporary copy CDHash    39406a6b8a632fce089e05dc018c80171b77996f
+codesign --verify --strict -R against each other's designated requirement: both satisfied.
+These hashes identify the test builds only. The private key is managed by Keychain.

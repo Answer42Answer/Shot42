@@ -1,0 +1,80 @@
+import AppKit
+import XCTest
+
+@testable import SafeShot
+
+@MainActor final class CanvasInteractionTests: XCTestCase {
+  private func exercise(
+    _ body: (
+      CanvasView, (NSEvent.EventType, CGFloat, CGFloat) -> Void, (UInt16, String, Bool) -> Void
+    ) throws -> Void
+  ) throws {
+    _ = NSApplication.shared
+    let canvas = try CanvasView(Raster(1600, 960).image(), scale: 2)
+    let panel = ShotPanel(canvas.bounds)
+    panel.contentView = canvas
+    defer { panel.orderOut(nil) }
+    func pointer(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+      let event = NSEvent.mouseEvent(
+        with: type, location: canvas.convert(CGPoint(x: x, y: y), to: nil),
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: panel.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+      switch type {
+      case .leftMouseDown: canvas.mouseDown(with: event)
+      case .leftMouseDragged: canvas.mouseDragged(with: event)
+      case .leftMouseUp: canvas.mouseUp(with: event)
+      default: XCTFail("Unexpected event")
+      }
+    }
+    func key(_ code: UInt16, _ text: String, _ down: Bool) {
+      let e = NSEvent.keyEvent(
+        with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: panel.windowNumber, context: nil, characters: text,
+        charactersIgnoringModifiers: text,
+        isARepeat: false, keyCode: code)!
+      if down { canvas.keyDown(with: e) } else { canvas.keyUp(with: e) }
+    }
+    try body(canvas, pointer, key)
+  }
+
+  func testReleasePointIsIncludedEvenWhenDragEventsAreCoalesced() async throws {
+    try exercise { canvas, pointer, _ in
+      pointer(.leftMouseDown, 10, 20)
+      pointer(.leftMouseDragged, 150, 160)
+      pointer(.leftMouseUp, 200, 180)
+      XCTAssertEqual(canvas.crop, CGRect(x: 10, y: 20, width: 190, height: 160))
+      canvas.controls.tool = .mask
+      pointer(.leftMouseDown, 25, 30)
+      pointer(.leftMouseDragged, 55, 60)
+      XCTAssertThrowsError(try canvas.result())
+      pointer(.leftMouseUp, 127.5, 98.5)
+      XCTAssertEqual(canvas.marks.last?.box.maxX, 127.5)
+      let output = try Raster(canvas.result().image)
+      XCTAssertEqual(output.bytes[((157 - 1) * output.w + 234) * 4 + 3], 255)
+      canvas.history(false)
+      pointer(.leftMouseDown, 146, 97)
+      pointer(.leftMouseUp, 55, 73)
+      XCTAssertEqual(canvas.marks.last?.box, CGRect(x: 55, y: 73, width: 91, height: 24))
+    }
+  }
+
+  func testSpaceRepositionsDraftAndKeepsResizing() async throws {
+    try exercise { canvas, pointer, key in
+      pointer(.leftMouseDown, 30, 40)
+      pointer(.leftMouseDragged, 200, 140)
+      key(49, " ", true)
+      pointer(.leftMouseDragged, 230, 150)
+      XCTAssertEqual(canvas.crop, CGRect(x: 60, y: 50, width: 170, height: 100))
+      key(49, " ", false)
+      pointer(.leftMouseDragged, 300, 170)
+      pointer(.leftMouseUp, 300, 170)
+      XCTAssertEqual(canvas.crop, CGRect(x: 60, y: 50, width: 240, height: 120))
+      key(124, "", true)
+      XCTAssertEqual(canvas.crop.minX, 60.5)
+      let image = try canvas.result().image
+      XCTAssertEqual(image.width, 480)
+      XCTAssertEqual(image.height, 240)
+    }
+  }
+}

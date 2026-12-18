@@ -271,7 +271,7 @@ struct Preferences: View {
       Text(
         allowed
           ? "在菜单栏选择截图方式，或按 " + BindingKey(value: Action.area.shortcut).name + " 框选区域。"
-          : "允许后如系统提示，请退出并重新打开 Safe Shot。编辑本地图片无需授权。"
+          : "允许后请重新打开 Safe Shot。若开关已打开仍无效，请从录屏列表移除旧条目，再添加当前应用。编辑本地图片无需授权。"
       ).foregroundStyle(.secondary).font(.callout)
     }
     Section("启动") {

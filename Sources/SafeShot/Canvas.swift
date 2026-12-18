@@ -25,14 +25,15 @@ final class CanvasView: NSView {
 
   private var draft: Mark?
   private var anchor = CGPoint.zero
-  private var cursor = CGPoint.zero
+  private var cursor: CGPoint?
+  private var translationStart: (pointer: CGPoint, anchor: CGPoint, selection: CGRect)?
   private var old = CGRect.zero
   private var drag = -3  // -3 idle, -2 new, -1 move, 0..7 handle
   private var space = false
   private var flipBar = false
   private var touchingStyle = false
   private var toolbar: NSHostingView<Toolbar>!
-  private var cache: [UInt32: CGImage] = [:]
+  private var cache: [UInt32: (mask: Mask, image: CGImage)] = [:]
   var output: ((Output) -> Void)?
   var focusScreen: (() -> Void)?
   var wantLong = false
@@ -295,15 +296,21 @@ final class CanvasView: NSView {
         if a.isEmpty { continue }
         let box = a.applying(.init(scaleX: 1 / scale, y: 1 / scale))
         if !dirtyRect.intersects(box) { continue }
-        var image = cache[m.mask.seed]
+        let entry = cache[m.mask.seed]
+        var image = entry.flatMap { cached in
+          cached.mask == m.mask && cached.image.width == Int(a.width)
+            && cached.image.height == Int(a.height)
+            ? cached.image : nil
+        }
         if image == nil {
           do {
             let r = try Raster(Int(a.width), Int(a.height))
             try r.cover(CGRect(origin: .zero, size: a.size), m.mask)
             image = try r.image()
-            if draft?.mask.seed != m.mask.seed && cache.count < 24 && a.width * a.height < 1_500_000
+            if let image,
+              draft?.mask.seed != m.mask.seed && cache.count < 24 && a.width * a.height < 1_500_000
             {
-              cache[m.mask.seed] = image
+              cache[m.mask.seed] = (m.mask, image)
             }
           } catch {
             c.setFillColor(NSColor.black.cgColor)
@@ -355,16 +362,14 @@ final class CanvasView: NSView {
         at: CGPoint(x: bounds.midX - 147, y: 42))
     }
     if crop.isEmpty || drag == -2 || drag >= 0, !fixed, UserDefaults.standard.bool(forKey: "loupe"),
-      cursor != .zero
+      let cursor
     {
       let px = CGPoint(x: floor(cursor.x * scale), y: floor(cursor.y * scale))
       let target = CGRect(x: px.x - 7, y: px.y - 7, width: 15, height: 15)
       let clipped = target.intersection(
         CGRect(x: 0, y: 0, width: source.width, height: source.height))
       if !clipped.isEmpty, let piece = source.cropping(to: clipped) {
-        let box = CGRect(
-          x: cursor.x + 124 > bounds.width ? cursor.x - 114 : cursor.x + 18,
-          y: cursor.y + 124 > bounds.height ? cursor.y - 114 : cursor.y + 18, width: 90, height: 90)
+        let box = loupeFrame(at: cursor)
         c.saveGState()
         c.addPath(CGPath(roundedRect: box, cornerWidth: 14, cornerHeight: 14, transform: nil))
         c.clip()
@@ -406,22 +411,51 @@ final class CanvasView: NSView {
     (s as NSString).draw(at: CGPoint(x: rect.minX + 10, y: rect.minY + 5), withAttributes: attrs)
   }
   func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
+  private func loupeFrame(at p: CGPoint) -> CGRect {
+    let x = p.x + 124 > bounds.width ? p.x - 114 : p.x + 18
+    let y = p.y + 124 > bounds.height ? p.y - 114 : p.y + 18
+    return CGRect(x: max(2, x), y: max(2, y), width: 90, height: 90)
+  }
+  private func invalidateLoupe(_ p: CGPoint?) {
+    if !fixed, let p, crop.isEmpty {
+      setNeedsDisplay(loupeFrame(at: p).insetBy(dx: -3, dy: -3))
+    }
+  }
+  override func mouseExited(with event: NSEvent) {
+    invalidateLoupe(cursor)
+    cursor = nil
+  }
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
     for area in trackingAreas { removeTrackingArea(area) }
     addTrackingArea(
       NSTrackingArea(
-        rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved], owner: self))
+        rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited],
+        owner: self))
   }
   override func mouseMoved(with e: NSEvent) {
-    cursor = point(e)
+    invalidateLoupe(cursor)
+    let cursor = point(e)
+    self.cursor = cursor
     if crop.isEmpty {
       if !fixed && window?.isKeyWindow == false {
         window?.makeKey()
         window?.makeFirstResponder(self)
       }
       NSCursor.crosshair.set()
-      needsDisplay = true
+      invalidateLoupe(cursor)
+    } else if !locked && !space,
+      let i = handles.firstIndex(where: { hypot($0.x - cursor.x, $0.y - cursor.y) < 7 })
+    {
+      if i == 1 || i == 5 {
+        NSCursor.resizeUpDown.set()
+      } else if i == 3 || i == 7 {
+        NSCursor.resizeLeftRight.set()
+      } else {
+        NSCursor.crosshair.set()
+      }
+    } else if !locked && crop.contains(cursor) && (space || controls.tool == .select) {
+      NSCursor.openHand.set()
     } else if controls.tool != .select && crop.contains(cursor) {
       NSCursor.crosshair.set()
     } else {
@@ -434,6 +468,7 @@ final class CanvasView: NSView {
     window?.makeFirstResponder(self)
     focusScreen?()
     anchor = point(e)
+    cursor = anchor
     old = crop
     if controls.tool == .select, !space, !marks.isEmpty {
       let grip = selection?.grips.firstIndex { hypot($0.x - anchor.x, $0.y - anchor.y) < 7 / zoom }
@@ -494,8 +529,12 @@ final class CanvasView: NSView {
       dy: max(-r.minY, min(bounds.maxY - r.maxY, dy)))
   }
   override func mouseDragged(with e: NSEvent) {
-    cursor = point(e)
-    let p = CGPoint(x: max(0, min(cursor.x, bounds.width)), y: max(0, min(cursor.y, bounds.height)))
+    updateDrag(to: point(e))
+  }
+  private func updateDrag(to location: CGPoint) {
+    let p = CGPoint(
+      x: max(0, min(location.x, bounds.width)), y: max(0, min(location.y, bounds.height)))
+    cursor = p
     defer { needsDisplay = true }
     let clamped = CGPoint(
       x: max(crop.minX, min(crop.maxX, p.x)), y: max(crop.minY, min(crop.maxY, p.y)))
@@ -508,8 +547,19 @@ final class CanvasView: NSView {
       return
     }
     if var m = draft {
-      if m.tool == .pen { m.points.append(clamped) } else { m.points = [anchor, clamped] }
+      if m.tool == .pen {
+        if m.points.last != clamped { m.points.append(clamped) }
+      } else {
+        m.points = [anchor, clamped]
+      }
       draft = m
+      return
+    }
+    if drag == -2, let start = translationStart {
+      crop = moved(start.selection, dx: p.x - start.pointer.x, dy: p.y - start.pointer.y)
+      anchor = CGPoint(
+        x: start.anchor.x + crop.minX - start.selection.minX,
+        y: start.anchor.y + crop.minY - start.selection.minY)
       return
     }
     if drag == -1 {
@@ -526,6 +576,10 @@ final class CanvasView: NSView {
     }
   }
   override func mouseUp(with e: NSEvent) {
+    // A fast drag may end beyond the last delivered mouseDragged event.
+    // Include that last physical point in the redaction and in its preview.
+    if isEditing && cursor != point(e) { updateDrag(to: point(e)) }
+    translationStart = nil
     if manipulation != nil {
       manipulation = nil
       if let m = moving {
@@ -569,9 +623,18 @@ final class CanvasView: NSView {
     keyDown(with: e)
     return true
   }
-  override func keyUp(with e: NSEvent) { if e.keyCode == 49 { space = false } }
+  override func keyUp(with e: NSEvent) {
+    if e.keyCode == 49 {
+      space = false
+      translationStart = nil
+    }
+  }
   override func keyDown(with e: NSEvent) {
     let k = e.charactersIgnoringModifiers?.lowercased() ?? ""
+    if e.keyCode == 49, drag == -2, let cursor {
+      if !e.isARepeat && !crop.isEmpty { translationStart = (cursor, anchor, crop) }
+      return
+    }
     if e.keyCode == 48 && !fixed && !crop.isEmpty {
       flipBar.toggle()
       positionBar()

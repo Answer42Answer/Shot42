@@ -8,7 +8,8 @@ enum ShotError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .render: return "无法安全绘制这张图片，已停止导出。"
-    case .permission: return "请在系统设置的「屏幕与系统录音」中允许 Safe Shot 访问屏幕，然后重新打开应用。"
+    case .permission:
+      return "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Safe Shot，然后重新打开。若开关已开启仍无效，请移除旧条目并重新添加当前应用。"
     case .lost: return "没有找到目标窗口或屏幕。请重新截图。"
     case .large: return "图像过大，请缩小范围或分段截图。"
     case .paste: return "剪贴板暂不可用，请重试。"

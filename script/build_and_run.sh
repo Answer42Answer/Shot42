@@ -13,12 +13,38 @@ case "$mode" in
   run|--verify|--build-only|--settings|--request-access|--debug|--logs) ;;
   *) echo "usage: $0 [--verify|--build-only|--settings|--request-access|--debug|--logs]"; exit 2 ;;
 esac
-if [[ -d "$app" ]]; then xcrun swift script/relaunch.swift "$app"; fi
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 "$bin/SafeShot" "$app/Contents/MacOS/SafeShot"
-cp Resources/Info.plist "$app/Contents/Info.plist"
-iconutil -c icns Resources/SafeShot.iconset -o "$app/Contents/Resources/SafeShot.icns"
-codesign --force --sign "${SAFE_SHOT_SIGN_IDENTITY:--}" --identifier studio.safeshot.mac "$app"
+# Prepare and sign a separate bundle first. A missing identity must not
+# stop the installed app or silently downgrade it to ad hoc signing.
+identity="${SAFE_SHOT_SIGN_IDENTITY:-}"
+if [[ -z "$identity" && -f .safeshot-signing ]]; then
+  IFS= read -r identity < .safeshot-signing
+  if [[ ! "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]; then
+    echo "本机签名配置无效，已保留原应用。" >&2
+    exit 1
+  fi
+fi
+mkdir -p "$PWD/dist" "$PWD/.build"
+work=$(mktemp -d "$PWD/.build/package.XXXXXX")
+candidate="$work/Safe Shot.app"
+mkdir -p "$candidate/Contents/MacOS" "$candidate/Contents/Resources"
+install -m 755 "$bin/SafeShot" "$candidate/Contents/MacOS/SafeShot"
+cp Resources/Info.plist "$candidate/Contents/Info.plist"
+iconutil -c icns Resources/SafeShot.iconset -o "$candidate/Contents/Resources/SafeShot.icns"
+codesign --force --sign "${identity:--}" --identifier studio.safeshot.mac "$candidate"
+codesign --verify --strict "$candidate"
+if [[ -d "$app" ]]; then
+  old_requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
+  if [[ -n "$old_requirement" ]] && ! codesign --verify -R "=$old_requirement" "$candidate"; then
+    echo "新包与已安装版本的签名身份不一致，未替换应用。请使用相同的签名证书。" >&2
+    exit 1
+  fi
+  xcrun swift script/relaunch.swift "$app"
+  mv "$app" "$work/previous.bundle"
+fi
+if ! mv "$candidate" "$app"; then
+  if [[ -d "$work/previous.bundle" ]]; then mv "$work/previous.bundle" "$app"; fi
+  exit 1
+fi
 codesign --verify --strict "$app"
 echo "$app"
 case "$mode" in

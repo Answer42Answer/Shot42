@@ -1,0 +1,70 @@
+PASS 10000 redactions, bounds, 97 offsets, fixed bars, invalid matches
+Building for debugging...
+Build complete! (7.20秒)
+Test Suite 'All tests' started at 2026-12-18 11:01:33.407.
+Test Suite 'NativeTests.xctest' started at 2026-12-18 11:01:33.408.
+Test Suite 'CanvasInteractionTests' started at 2026-12-18 11:01:33.408.
+Test Case '-[NativeTests.CanvasInteractionTests testReleasePointIsIncludedEvenWhenDragEventsAreCoalesced]' started.
+Test Case '-[NativeTests.CanvasInteractionTests testReleasePointIsIncludedEvenWhenDragEventsAreCoalesced]' passed (0.793 seconds).
+Test Case '-[NativeTests.CanvasInteractionTests testSpaceRepositionsDraftAndKeepsResizing]' started.
+Test Case '-[NativeTests.CanvasInteractionTests testSpaceRepositionsDraftAndKeepsResizing]' passed (0.449 seconds).
+Test Suite 'CanvasInteractionTests' passed at 2026-12-18 11:01:34.651.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 1.242 (1.243) seconds
+Test Suite 'DisplayTests' started at 2026-12-18 11:01:34.651.
+Test Case '-[NativeTests.DisplayTests testLiveDisplayPipeline]' started.
+Test Case '-[NativeTests.DisplayTests testLiveDisplayPipeline]' passed (3.218 seconds).
+Test Suite 'DisplayTests' passed at 2026-12-18 11:01:37.869.
+	 Executed 1 test, with 0 failures (0 unexpected) in 3.218 (3.218) seconds
+Test Suite 'PrivacyTests' started at 2026-12-18 11:01:37.869.
+Test Case '-[NativeTests.PrivacyTests testEveryPixelAgainstTransparentEdgesAndOverlappingAnnotations]' started.
+Test Case '-[NativeTests.PrivacyTests testEveryPixelAgainstTransparentEdgesAndOverlappingAnnotations]' passed (0.104 seconds).
+Test Case '-[NativeTests.PrivacyTests testOnlyFlattenedPNGCrossesOutputBoundaries]' started.
+Test Case '-[NativeTests.PrivacyTests testOnlyFlattenedPNGCrossesOutputBoundaries]' passed (0.005 seconds).
+Test Case '-[NativeTests.PrivacyTests testRejectInvalidMasksAndRasterDimensions]' started.
+Test Case '-[NativeTests.PrivacyTests testRejectInvalidMasksAndRasterDimensions]' passed (0.000 seconds).
+Test Suite 'PrivacyTests' passed at 2026-12-18 11:01:37.979.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.109 (0.110) seconds
+Test Suite 'SafeShotTests' started at 2026-12-18 11:01:37.979.
+Test Case '-[NativeTests.SafeShotTests testClipAtEdge]' started.
+Test Case '-[NativeTests.SafeShotTests testClipAtEdge]' passed (0.000 seconds).
+Test Case '-[NativeTests.SafeShotTests testPNGDoesNotDependOnHiddenPixels]' started.
+Test Case '-[NativeTests.SafeShotTests testPNGDoesNotDependOnHiddenPixels]' passed (0.033 seconds).
+Test Case '-[NativeTests.SafeShotTests testSeams]' started.
+Test Case '-[NativeTests.SafeShotTests testSeams]' passed (0.062 seconds).
+Test Suite 'SafeShotTests' passed at 2026-12-18 11:01:38.074.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.095 (0.095) seconds
+Test Suite 'WorkflowTests' started at 2026-12-18 11:01:38.074.
+Test Case '-[NativeTests.WorkflowTests testHistoryAndMaskImmutability]' started.
+Test Case '-[NativeTests.WorkflowTests testHistoryAndMaskImmutability]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testNegativeScreenCoordinatesAndDifferentScales]' started.
+Test Case '-[NativeTests.WorkflowTests testNegativeScreenCoordinatesAndDifferentScales]' passed (0.000 seconds).
+Test Case '-[NativeTests.WorkflowTests testPinnedChromeAndRecoveryAfterDroppedFrames]' started.
+Test Case '-[NativeTests.WorkflowTests testPinnedChromeAndRecoveryAfterDroppedFrames]' passed (0.232 seconds).
+Test Case '-[NativeTests.WorkflowTests testResourceLimits]' started.
+Test Case '-[NativeTests.WorkflowTests testResourceLimits]' passed (0.001 seconds).
+Test Case '-[NativeTests.WorkflowTests testShortcutKeyMapping]' started.
+Test Case '-[NativeTests.WorkflowTests testShortcutKeyMapping]' passed (0.001 seconds).
+Test Suite 'WorkflowTests' passed at 2026-12-18 11:01:38.309.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.234 (0.235) seconds
+Test Suite 'NativeTests.xctest' passed at 2026-12-18 11:01:38.309.
+	 Executed 14 tests, with 0 failures (0 unexpected) in 4.897 (4.900) seconds
+Test Suite 'All tests' passed at 2026-12-18 11:01:38.309.
+	 Executed 14 tests, with 0 failures (0 unexpected) in 4.897 (4.901) seconds
+LIVE origin candidates [200] display (0.0, 0.0, 1728.0, 1117.0) content (0.0, 0.0, 1728.0, 1117.0) target (109.0, 99.0, 642.0, 412.0)
+LIVE display (0.0, 0.0, 1728.0, 1117.0) @2.0x full 3456x2234, region 1280x820, window 1280x820, stitched 1020
+LIVE origin candidates [200] display (-397.0, -1080.0, 1920.0, 1080.0) content (0.0, 0.0, 1920.0, 1080.0) target (-288.0, -980.0, 642.0, 410.0)
+LIVE display (-397.0, 1117.0, 1920.0, 1080.0) @2.0x full 3840x2160, region 1280x820, window 1280x820, stitched 1020
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+Building for production...
+Build complete! (9.25秒)
+SwiftPM 生成的二进制标记为 SDK 14，改用本机 SDK 重新链接以启用新版 AppKit。
+Building for production...
+Build of product 'SafeShot' complete! (8.80s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+已验证链接 SDK 27，最低运行系统为 macOS 14。
+.build/package.47lywz/Safe Shot.app: replacing existing signature
+dist/Safe Shot.app
