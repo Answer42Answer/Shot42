@@ -329,10 +329,31 @@ struct ScrollBarView: View {
   }
 }
 
+// Leave the page live under the opening. The display filter excludes this app,
+// and the overlay must never take focus or intercept the user's scroll events.
+final class ScrollShade: NSView {
+  override var isFlipped: Bool { true }
+  let opening: CGRect
+
+  init(size: CGSize, opening: CGRect) {
+    self.opening = opening
+    super.init(frame: CGRect(origin: .zero, size: size))
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
+    context.clear(dirtyRect)
+    SelectionOverlay.dim(in: context, bounds: bounds, opening: opening)
+    SelectionOverlay.outline(in: context, opening: opening)
+  }
+}
+
 @MainActor final class ScrollSession {
   let source: ScrollSource
   let panel: ShotPanel
-  let border: ShotPanel
+  let shade: ShotPanel
   let status = ProgressModel()
   var task: Task<Void, Never>?
   let worker = ScrollWorker()
@@ -353,13 +374,10 @@ struct ScrollBarView: View {
       CGRect(
         x: max(screen.minX, min(screen.maxX - 476, source.frame.midX - 238)),
         y: y, width: 476, height: 86))
-    border = ShotPanel(source.frame.insetBy(dx: -2, dy: -2))
-    border.ignoresMouseEvents = true
-    let outline = NSView(frame: CGRect(origin: .zero, size: border.frame.size))
-    outline.wantsLayer = true
-    outline.layer?.borderColor = NSColor.systemPurple.cgColor
-    outline.layer?.borderWidth = 2
-    border.contentView = outline
+    shade = ShotPanel(source.screen.frame)
+    shade.acceptsKeys = false
+    shade.ignoresMouseEvents = true
+    shade.contentView = ScrollShade(size: source.screen.frame.size, opening: source.area)
     panel.isMovableByWindowBackground = true
     panel.contentView = NSHostingView(
       rootView: ScrollBarView(
@@ -431,7 +449,7 @@ struct ScrollBarView: View {
     onWillEnd = nil
     task?.cancel()
     panel.orderOut(nil)
-    border.orderOut(nil)
+    shade.orderOut(nil)
     if !keep {
       onEnd?(nil)
       return

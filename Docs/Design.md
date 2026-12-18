@@ -14,7 +14,7 @@
 
 参考 [CleanShot X 的快捷预览](https://cleanshot.com/features)，最常用的复制、编辑、贴图和另存为放在预览卡片底部。拖出图片只提供处理后的 PNG。没有上传按钮，预览消失后不写截图历史。
 
-参考 [Apple 工具栏设计指南](https://developer.apple.com/design/human-interface-guidelines/toolbars) 和 [Liquid Glass 自定义视图](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)，主栏按绘制、撤销和输出分组，属性栏随工具变化。macOS 26 起将相邻的玻璃控件放进 GlassEffectContainer，旧系统使用原生材质。降低透明度时改用实色，减少动态效果时停用面板过渡、缩放和弹簧动画。
+参考 [Apple 工具栏设计指南](https://developer.apple.com/design/human-interface-guidelines/toolbars) 和 [Liquid Glass 自定义视图](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)，选区和独立编辑器共用一排图标。安全打码与标注并列，右侧是长图、贴图、保存、关闭和完成。撤销、重做和缩放保留快捷键。属性栏随工具变化。macOS 26 起将相邻的玻璃控件放进 GlassEffectContainer，旧系统使用原生材质。降低透明度时改用实色，减少动态效果时停用面板过渡、缩放和弹簧动画。
 
 ## 隐私取舍
 

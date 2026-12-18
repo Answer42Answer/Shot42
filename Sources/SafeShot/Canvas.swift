@@ -31,8 +31,6 @@ final class CanvasView: NSView {
   private var drag = -3  // -3 idle, -2 new, -1 move, 0..7 handle
   private var space = false
   private var flipBar = false
-  private var bars: SelectionLayout?
-  private var actions: NSHostingView<ShotActions>!
   private var windowShot: (image: CGImage, source: ScrollSource)?
   var selectedWindow: ScrollSource? {
     guard let windowShot, crop == windowShot.source.area else { return nil }
@@ -99,25 +97,17 @@ final class CanvasView: NSView {
         x: 0, y: 0, width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale))
     controls.select = { [weak self] in self?.choose($0) }
     controls.updateMask = { [weak self] in self?.updateMask() }
-    controls.history = { [weak self] in self?.history($0) }
     controls.action = { [weak self] action in
       self?.finishText()
       self?.output?(action)
     }
     controls.change = { [weak self] in self?.changeStyle() }
     controls.remove = { [weak self] in self?.removeSelected() }
-    controls.zoom = { [weak self] factor in self?.zoomTo(factor) }
     controls.editor = fixed
     toolbar = NSHostingView(rootView: Toolbar(c: controls))
     toolbar.sizingOptions = []
     toolbar.isHidden = true
-    actions = NSHostingView(rootView: ShotActions(c: controls))
-    actions.sizingOptions = []
-    actions.isHidden = !fixed
-    if !fixed {
-      addSubview(actions)
-      addSubview(toolbar)
-    }
+    if !fixed { addSubview(toolbar) }
     if fixed { crop = bounds }
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -157,10 +147,8 @@ final class CanvasView: NSView {
     edits = EditHistory(marks: layers)
     refresh()
   }
-  func attachBars(to container: NSView, layout: EditorLayout) {
+  func attachToolbar(to container: NSView, layout: EditorLayout) {
     controls.compact = layout.annotationBar.width < EditorLayout.toolWidth
-    actions.frame = layout.actionBar
-    container.addSubview(actions)
     toolbar.frame = layout.annotationBar
     toolbar.isHidden = false
     container.addSubview(toolbar)
@@ -205,8 +193,6 @@ final class CanvasView: NSView {
     guard !fixed else { return }
     guard !crop.isEmpty, !isEditing else {
       toolbar.isHidden = true
-      actions.isHidden = true
-      bars = nil
       return
     }
     controls.scroll = ScrollSource.supports(
@@ -223,11 +209,8 @@ final class CanvasView: NSView {
     let layout = SelectionLayout(
       crop: crop, bounds: available,
       expanded: controls.active != .select, flipped: flipBar)
-    bars = layout
-    actions.frame = layout.actions
     toolbar.frame = layout.tools
     toolbar.isHidden = false
-    actions.isHidden = false
     needsDisplay = true
   }
   func refresh() {
@@ -363,15 +346,8 @@ final class CanvasView: NSView {
     c.interpolationQuality = fixed ? .high : .none
     drawImage(source, bounds, c)
     if !fixed {
-      c.beginPath()
-      c.addRect(bounds)
-      if !crop.isEmpty {
-        c.addRect(crop)
-      } else if let target = hoverTarget {
-        c.addRect(target.rect)
-      }
-      c.setFillColor(NSColor.black.withAlphaComponent(0.45).cgColor)
-      c.fillPath(using: .evenOdd)
+      SelectionOverlay.dim(
+        in: c, bounds: bounds, opening: crop.isEmpty ? hoverTarget?.rect ?? .zero : crop)
       if crop.isEmpty, let target = hoverTarget {
         let r = target.rect.intersection(bounds)
         c.setFillColor(brandNS.withAlphaComponent(0.055).cgColor)
@@ -448,12 +424,7 @@ final class CanvasView: NSView {
         c.restoreGState()
       }
       if !fixed {
-        c.setStrokeColor(NSColor.black.withAlphaComponent(0.25).cgColor)
-        c.setLineWidth(2)
-        c.stroke(crop.insetBy(dx: -1, dy: -1))
-        c.setStrokeColor(NSColor.white.cgColor)
-        c.setLineWidth(1)
-        c.stroke(crop.insetBy(dx: -0.5, dy: -0.5))
+        SelectionOverlay.outline(in: c, opening: crop)
         if !locked && controls.tool == .select {
           for p in handles {
             c.setFillColor(NSColor.white.cgColor)
@@ -527,16 +498,14 @@ final class CanvasView: NSView {
     c.restoreGState()
   }
   func badgeFrame(_ preferred: CGRect) -> CGRect {
-    guard let bars, !toolbar.isHidden else { return preferred }
-    func clear(_ r: CGRect) -> Bool {
-      bounds.contains(r) && !r.intersects(bars.tools) && !r.intersects(bars.actions)
-    }
+    guard !fixed, !toolbar.isHidden else { return preferred }
+    let bar = toolbar.frame
+    func clear(_ r: CGRect) -> Bool { bounds.contains(r) && !r.intersects(bar) }
     if clear(preferred) { return preferred }
     let gap: CGFloat = 7
     let positions = [
-      crop.maxY + gap, bars.actions.minY - preferred.height - gap,
-      bars.tools.maxY + gap, crop.minY + gap, crop.maxY - preferred.height - gap,
-      bars.actions.maxY + gap, bars.tools.minY - preferred.height - gap,
+      crop.maxY + gap, bar.minY - preferred.height - gap, bar.maxY + gap,
+      crop.minY + gap, crop.maxY - preferred.height - gap,
     ]
     for y in positions {
       let candidate = preferred.offsetBy(dx: 0, dy: y - preferred.minY)
@@ -714,8 +683,6 @@ final class CanvasView: NSView {
       crop = .zero
     }
     toolbar.isHidden = true
-    actions.isHidden = true
-    bars = nil
     if drag == -1 { NSCursor.closedHand.set() }
     if drag == -2 { flipBar = false }
     needsDisplay = true

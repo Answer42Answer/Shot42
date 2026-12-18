@@ -17,6 +17,41 @@
       XCTAssertTrue(done())
     }
 
+    func testLiveShadeMatchesStillSelectionAndLeavesEveryCapturedPixelClear() async throws {
+      _ = NSApplication.shared
+      let size = CGSize(width: 320, height: 240)
+      let panel = ShotPanel(CGRect(origin: .zero, size: size))
+      for area in [
+        CGRect(x: 40, y: 20, width: 200, height: 120),
+        CGRect(x: -28, y: 80, width: 140, height: 192),
+        CGRect(origin: .zero, size: size),
+      ] {
+        let view = ScrollShade(size: size, opening: area)
+        panel.contentView = view
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let raster = try Raster(XCTUnwrap(bitmap.cgImage))
+        let scale = CGFloat(raster.w) / size.width
+        var clear = true
+        var dimmed = true
+        let outer = area.insetBy(dx: -2, dy: -2)
+        for y in 0..<raster.h {
+          for x in 0..<raster.w {
+            let point = CGPoint(x: (CGFloat(x) + 0.5) / scale, y: (CGFloat(y) + 0.5) / scale)
+            let alpha = raster.bytes[4 * (y * raster.w + x) + 3]
+            if area.contains(point) {
+              if alpha != 0 { clear = false }
+            } else if !outer.contains(point), !(114...116).contains(alpha) {
+              dimmed = false
+            }
+          }
+        }
+        XCTAssertTrue(clear, "The scrolling opening must be completely transparent")
+        XCTAssertTrue(dimmed, "The surrounding area must match the 45% still selection shade")
+      }
+      XCTAssertFalse(panel.isVisible)
+    }
+
     func testFloatingCaptureContinuesFromFirstPixelsAndCancelRestoresEditor() async throws {
       _ = NSApplication.shared
       let screen = try XCTUnwrap(NSScreen.main)
@@ -71,7 +106,13 @@
       c.controls.action?(.scroll)
       let initial = try XCTUnwrap(app.scrolling)
       XCTAssertEqual(initial.source.area, crop)
-      XCTAssertEqual(initial.border.frame, source.frame.insetBy(dx: -2, dy: -2))
+      XCTAssertEqual(initial.shade.frame, screen.frame)
+      XCTAssertTrue(initial.shade.ignoresMouseEvents)
+      XCTAssertFalse(initial.shade.canBecomeKey)
+      XCTAssertFalse(initial.shade.canBecomeMain)
+      let shade = try XCTUnwrap(initial.shade.contentView as? ScrollShade)
+      XCTAssertEqual(shade.opening, crop)
+      XCTAssertEqual(initial.shade.convertToScreen(shade.convert(crop, to: nil)), source.frame)
       try await waitUntil { initial.status.ready }
       XCTAssertEqual(reads, 0)
       initial.end(false)

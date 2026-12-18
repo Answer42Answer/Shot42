@@ -69,11 +69,11 @@
       XCTAssertNil(f.app.quick)
       XCTAssertNil(f.app.editor)
       XCTAssertEqual(c.crop, CGRect(x: 80, y: 120, width: 200, height: 220))
-      let top = try XCTUnwrap(c.subviews.compactMap { $0 as? NSHostingView<ShotActions> }.first)
-      let bottom = try XCTUnwrap(c.subviews.compactMap { $0 as? NSHostingView<Toolbar> }.first)
-      XCTAssertFalse(top.isHidden)
+      let toolbars = c.subviews.compactMap { $0 as? NSHostingView<Toolbar> }
+      XCTAssertEqual(toolbars.count, 1)
+      let bottom = try XCTUnwrap(toolbars.first)
       XCTAssertFalse(bottom.isHidden)
-      XCTAssertLessThan(top.frame.maxY, c.crop.minY)
+      XCTAssertTrue(bottom.rootView.c === c.controls)
       XCTAssertGreaterThan(bottom.frame.minY, c.crop.maxY)
       XCTAssertTrue(c.controls.scroll)
       c.layoutSubtreeIfNeeded()
@@ -95,7 +95,6 @@
       try f.drag(650, 184, 703, 197)  // Right edge, well away from the center handle.
       try f.drag(703, 360, 720, 378)
       XCTAssertEqual(c.crop, CGRect(x: 450, y: 140, width: 270, height: 238))
-      XCTAssertTrue(c.bounds.contains(top.frame))
       XCTAssertTrue(c.bounds.contains(bottom.frame))
       XCTAssertEqual(f.board.changeCount, untouched)
       let expected = try SafeImage(source: c.source, crop: c.crop, scale: 2, marks: [])
@@ -290,7 +289,7 @@
       XCTAssertEqual(f.board.changeCount, count)
     }
 
-    func testBothToolbarsFitAtScreenEdges() async throws {
+    func testUnifiedToolbarFitsAndMovesAtScreenEdges() async throws {
       _ = NSApplication.shared
       for width in [400.0, 800.0, 1600.0] {
         let s = CGRect(x: 0, y: 32, width: width, height: 618)
@@ -299,7 +298,6 @@
         controls.scroll = true
         for tool in Tool.allCases {
           controls.tool = tool
-          let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
           let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
           for area in [
             CGRect(x: 0, y: 12, width: 150, height: 170),
@@ -308,11 +306,15 @@
             for flipped in [false, true] {
               let bars = SelectionLayout(
                 crop: area, bounds: s, expanded: tool != .select, flipped: flipped)
-              XCTAssertTrue(s.contains(bars.actions))
               XCTAssertTrue(s.contains(bars.tools))
-              XCTAssertFalse(bars.actions.intersects(bars.tools))
-              XCTAssertLessThanOrEqual(actions.width, bars.actions.width)
-              XCTAssertLessThanOrEqual(actions.height, bars.actions.height)
+              if area == s {
+                XCTAssertFalse(bars.tools.contains(CGPoint(x: s.midX, y: s.minY + 1)))
+                XCTAssertFalse(bars.tools.contains(CGPoint(x: s.midX, y: s.maxY - 1)))
+                XCTAssertEqual(bars.tools.midY < s.midY, flipped)
+              } else if !flipped {
+                XCTAssertFalse(area.intersects(bars.tools))
+                XCTAssertEqual(bars.tools.minY > area.maxY, area.midY < s.midY)
+              }
               XCTAssertLessThanOrEqual(tools.width, bars.tools.width)
               XCTAssertLessThanOrEqual(tools.height, bars.tools.height)
             }

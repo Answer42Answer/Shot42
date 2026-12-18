@@ -51,6 +51,36 @@ import XCTest
     XCTAssertFalse(panel.isVisible)
   }
 
+  func testHistoryAndZoomShortcutsWithSingleToolbar() async throws {
+    _ = NSApplication.shared
+    let canvas = try CanvasView(Raster(800, 580).image(), scale: 2, fixed: true)
+    let layout = EditorLayout(
+      image: canvas.bounds.size, available: CGRect(x: 0, y: 0, width: 1024, height: 720))
+    let panel = layout.makePanel(for: canvas)
+    let scroller = try XCTUnwrap(canvas.enclosingScrollView)
+    func command(_ key: String, code: UInt16, shift: Bool = false) throws {
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: shift ? [.command, .shift] : .command,
+          timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: key,
+          charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+      canvas.keyDown(with: event)
+    }
+    let mark = Mark(
+      tool: .highlight, points: [.zero, CGPoint(x: 60, y: 30)], width: 3, color: .red)
+    canvas.commit(mark)
+    try command("z", code: 6)
+    XCTAssertTrue(canvas.marks.isEmpty)
+    try command("Z", code: 6, shift: true)
+    XCTAssertEqual(canvas.marks, [mark])
+    let initial = scroller.magnification
+    try command("=", code: 24)
+    XCTAssertGreaterThan(scroller.magnification, initial)
+    try command("-", code: 27)
+    XCTAssertEqual(scroller.magnification, initial, accuracy: 0.001)
+    XCTAssertFalse(panel.isVisible)
+  }
+
   func testFirstLayoutIsBorderlessAndFittedBeforeDisplay() async throws {
     _ = NSApplication.shared
     let available = CGRect(x: 0, y: 0, width: 1050, height: 730)
@@ -75,12 +105,11 @@ import XCTest
       XCTAssertEqual(scroll.magnification, layout.zoom, accuracy: 0.0001)
       XCTAssertEqual(scroll.frame, layout.viewport)
       let views = try XCTUnwrap(panel.contentView).subviews
-      let top = try XCTUnwrap(views.compactMap { $0 as? NSHostingView<ShotActions> }.first)
-      let bottom = try XCTUnwrap(views.compactMap { $0 as? NSHostingView<Toolbar> }.first)
-      XCTAssertTrue(top.rootView.c === canvas.controls && bottom.rootView.c === canvas.controls)
-      XCTAssertEqual(top.frame, layout.actionBar)
+      let toolbars = views.compactMap { $0 as? NSHostingView<Toolbar> }
+      XCTAssertEqual(toolbars.count, 1)
+      let bottom = try XCTUnwrap(toolbars.first)
+      XCTAssertTrue(bottom.rootView.c === canvas.controls)
       XCTAssertEqual(bottom.frame, layout.annotationBar)
-      XCTAssertGreaterThanOrEqual(top.frame.minY, scroll.frame.maxY)
       XCTAssertLessThanOrEqual(bottom.frame.maxY, scroll.frame.minY)
       let visible = clip.documentVisibleRect
       XCTAssertEqual(visible.minY, 0, accuracy: 0.01)
@@ -99,7 +128,6 @@ import XCTest
       canvas.controls.tool = .mask
       panel.contentView?.layoutSubtreeIfNeeded()
       XCTAssertEqual(scroll.frame, layout.viewport)
-      XCTAssertEqual(top.frame, layout.actionBar)
       XCTAssertEqual(bottom.frame, layout.annotationBar)
       XCTAssertEqual(visible, clip.documentVisibleRect)
     }
@@ -166,7 +194,7 @@ import XCTest
       XCTAssertLessThanOrEqual(alpha(frame.minX - 23, frame.midY), 2)
       XCTAssertEqual(alpha(frame.midX, frame.midY), 0)
       XCTAssertEqual(alpha(frame.midX, layout.annotationBar.midY), 0)
-      XCTAssertEqual(alpha(frame.midX, layout.actionBar.midY), 0)
+      XCTAssertLessThanOrEqual(alpha(frame.midX, layout.panel.height - 1), 2)
       XCTAssertEqual(try canvas.result().png, original)
     }
     XCTAssertFalse(panel.isVisible)

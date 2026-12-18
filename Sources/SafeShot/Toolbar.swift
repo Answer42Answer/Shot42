@@ -11,7 +11,6 @@ final class Controls: ObservableObject {
   var editingPin = false
   var change: (() -> Void)?
   var remove: (() -> Void)?
-  var zoom: ((CGFloat) -> Void)?
   var active: Tool { selection ?? tool }
   init() { loadDefaults() }
   func loadDefaults() {
@@ -37,7 +36,6 @@ final class Controls: ObservableObject {
   var action: ((Output) -> Void)?
   var select: ((Tool) -> Void)?
   var updateMask: (() -> Void)?
-  var history: ((Bool) -> Void)?
   let inks: [NSColor] = [
     // Annotation colors are image data. Don't resolve them from the active UI appearance.
     NSColor(srgbRed: 0.98, green: 0.22, blue: 0.29, alpha: 1),
@@ -57,34 +55,33 @@ struct PressFeedback: ButtonStyle {
   }
 }
 
-struct KeyButton: View {
-  let icon: String
+struct KeyButton<Icon: View>: View {
+  @ViewBuilder let icon: () -> Icon
   let title: String
   var selected = false
   var primary = false
-  var caption: String?
+  var compact = false
   let call: () -> Void
   @State private var hover = false
   @Environment(\.isEnabled) var enabled
   @Environment(\.accessibilityReduceMotion) var reduce
   var body: some View {
     Button(action: call) {
-      HStack(spacing: 5) {
-        Image(systemName: icon).font(.system(size: 14, weight: selected ? .semibold : .medium))
-        if let caption { Text(caption).font(.callout.weight(.semibold)) }
-      }
-      .frame(width: caption == nil ? 31 : 68, height: 31)
-      .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
-      .background(
-        primary
-          ? iris
-          : selected ? irisInk.opacity(0.16) : Color.primary.opacity(hover && enabled ? 0.10 : 0),
-        in: Capsule()
-      )
-      .overlay {
-        if selected { Circle().strokeBorder(irisInk.opacity(0.44), lineWidth: 1) }
-      }
-      .contentShape(Capsule())
+      icon()
+        .font(.system(size: compact ? 13 : 14, weight: selected ? .semibold : .medium))
+        .frame(width: compact ? 23 : 31, height: compact ? 23 : 31)
+        .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
+        .background(
+          primary
+            ? iris
+            : selected ? irisInk.opacity(0.16) : Color.primary.opacity(hover && enabled ? 0.10 : 0),
+          in: Capsule()
+        )
+        .overlay {
+          if selected { Circle().strokeBorder(irisInk.opacity(0.44), lineWidth: 1) }
+        }
+        .frame(height: 31)
+        .contentShape(Rectangle())
     }.buttonStyle(PressFeedback()).help(title).accessibilityLabel(Text(title)).onHover {
       hover = $0
     }
@@ -93,6 +90,47 @@ struct KeyButton: View {
     .animation(reduce ? nil : .easeOut(duration: 0.13), value: hover)
   }
 }
+extension KeyButton where Icon == Image {
+  init(
+    icon: String, title: String, selected: Bool = false, primary: Bool = false,
+    compact: Bool = false, call: @escaping () -> Void
+  ) {
+    self.init(
+      icon: { Image(systemName: icon) }, title: title, selected: selected,
+      primary: primary, compact: compact, call: call)
+  }
+}
+
+// A broad chisel nib and a swath of ink distinguish the marker from the fine pen.
+private struct HighlighterIcon: View {
+  var body: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 1)
+        .fill(Color(red: 1, green: 0.81, blue: 0.05))
+        .frame(width: 14, height: 3.5).offset(x: -3, y: 8)
+      Path { p in
+        p.move(to: CGPoint(x: 5.5, y: 10))
+        p.addLine(to: CGPoint(x: 14, y: 1.5))
+        p.addQuadCurve(to: CGPoint(x: 16, y: 1.5), control: CGPoint(x: 15, y: 0.5))
+        p.addLine(to: CGPoint(x: 18.5, y: 4))
+        p.addQuadCurve(to: CGPoint(x: 18.5, y: 6), control: CGPoint(x: 19.5, y: 5))
+        p.addLine(to: CGPoint(x: 10, y: 14.5))
+        p.closeSubpath()
+        p.move(to: CGPoint(x: 8, y: 7.5))
+        p.addLine(to: CGPoint(x: 12.5, y: 12))
+      }.stroke(style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+      Path { p in
+        p.move(to: CGPoint(x: 6.25, y: 10.5))
+        p.addLine(to: CGPoint(x: 9.5, y: 13.75))
+        p.addLine(to: CGPoint(x: 7.5, y: 15.75))
+        p.addLine(to: CGPoint(x: 2, y: 15.75))
+        p.addLine(to: CGPoint(x: 5, y: 12.75))
+        p.closeSubpath()
+      }.fill()
+    }.frame(width: 20, height: 20).accessibilityHidden(true)
+  }
+}
+
 private struct TextureSwatch: View {
   let mode: Mode
   let palette: Int
@@ -131,64 +169,6 @@ private struct ToolbarDivider: View {
   var body: some View { Divider().frame(height: 18).padding(.horizontal, 3) }
 }
 
-struct ShotActions: View {
-  @ObservedObject var c: Controls
-  @Environment(\.accessibilityReduceTransparency) private var solid
-  var body: some View {
-    buttons.padding(7).shotGlass(23, solid: solid)
-      .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
-      .padding(10).fixedSize()
-      .accessibilityElement(children: .contain).accessibilityLabel("截图操作")
-  }
-
-  private var buttons: some View {
-    HStack(spacing: 2) {
-      if c.editor { PanelGrip().frame(width: 22, height: 30) }
-      KeyButton(icon: "arrow.uturn.backward", title: "撤销  ⌘Z") { c.history?(false) }.disabled(
-        !c.undo)
-      KeyButton(icon: "arrow.uturn.forward", title: "重做  ⇧⌘Z") { c.history?(true) }.disabled(
-        !c.redo)
-      ToolbarDivider()
-      if c.editor {
-        Menu {
-          Button("适合宽度    ⌘1") { c.zoom?(0) }
-          Button("实际大小    ⌘0") { c.zoom?(1) }
-          Button("放大    ⌘+") { c.zoom?(1.25) }
-          Button("缩小    ⌘−") { c.zoom?(0.8) }
-        } label: {
-          Image(systemName: "magnifyingglass").frame(width: 26, height: 30)
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("缩放")
-        .help("缩放")
-      }
-      if c.scroll {
-        KeyButton(
-          icon: "arrow.up.and.down.square",
-          title: c.hasMarks ? "撤销全部标注后可截长图" : "在原截图范围内继续滚动截图",
-          caption: c.compact ? nil : "长图"
-        ) { c.action?(.scroll) }.disabled(c.hasMarks)
-      }
-      KeyButton(
-        icon: c.editingPin ? "pin.fill" : "pin",
-        title: c.editingPin ? "更新贴图并贴回原位" : "悬浮贴图",
-        caption: c.editingPin ? "贴回" : (!c.editor && !c.compact ? "贴图" : nil)
-      ) { c.action?(.pin) }
-      KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S") { c.action?(.save) }
-      ToolbarDivider()
-      KeyButton(icon: "xmark", title: c.editingPin ? "取消编辑并恢复原贴图  Esc" : "取消  Esc") {
-        c.action?(.cancel)
-      }
-      KeyButton(
-        icon: "doc.on.doc", title: c.editingPin ? "更新贴图并复制  ↩" : "完成并复制  ↩",
-        primary: true,
-        caption: "完成"
-      ) {
-        c.action?(.copy)
-      }
-    }
-  }
-}
-
 struct Toolbar: View {
   @ObservedObject var c: Controls
   @AppStorage("mode") var mode = 0
@@ -200,18 +180,40 @@ struct Toolbar: View {
   @Environment(\.accessibilityReduceTransparency) var solid
   var animation: Animation? { reduce ? nil : .spring(response: 0.26, dampingFraction: 0.85) }
   var tools: some View {
-    HStack(spacing: 2) {
+    HStack(spacing: c.compact ? 0 : 2) {
       ForEach(Tool.allCases, id: \.self) { t in
         let title =
           t == .select
           ? (c.editor ? "选择标注或拖动图片移动窗口" : "拖动选区或选择标注") : t.title
-        if t == .mask { ToolbarDivider() }
         KeyButton(
-          icon: t.symbol, title: title + "  " + t.key.uppercased(), selected: c.active == t
-        ) {
-          c.select?(t)
-        }
+          icon: {
+            if t == .highlight { HighlighterIcon() } else { Image(systemName: t.symbol) }
+          },
+          title: title + "  " + t.key.uppercased(), selected: c.active == t, compact: c.compact
+        ) { c.select?(t) }
       }
+      ToolbarDivider()
+      if c.scroll {
+        KeyButton(
+          icon: "arrow.up.and.down.square",
+          title: c.hasMarks ? "撤销全部标注后可截长图" : "长图 · 在选区内继续滚动截图",
+          compact: c.compact
+        ) { c.action?(.scroll) }.disabled(c.hasMarks)
+      }
+      KeyButton(
+        icon: c.editingPin ? "pin.fill" : "pin",
+        title: c.editingPin ? "更新贴图并贴回原位" : "悬浮贴图", compact: c.compact
+      ) { c.action?(.pin) }
+      KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S", compact: c.compact) {
+        c.action?(.save)
+      }
+      KeyButton(
+        icon: "xmark", title: c.editingPin ? "取消编辑并恢复原贴图  Esc" : "关闭  Esc", compact: c.compact
+      ) { c.action?(.cancel) }
+      KeyButton(
+        icon: "checkmark", title: c.editingPin ? "更新贴图并复制  ↩" : "完成并复制  ↩",
+        primary: true, compact: c.compact
+      ) { c.action?(.copy) }
     }
   }
   @ViewBuilder var body: some View {
@@ -224,7 +226,7 @@ struct Toolbar: View {
   var content: some View {
     VStack(spacing: 7) {
       tools.padding(7).shotGlass(23, solid: solid)
-        .accessibilityElement(children: .contain).accessibilityLabel("标注工具")
+        .accessibilityElement(children: .contain).accessibilityLabel("标注和截图操作")
       if c.active != .select {
         HStack(spacing: 5) {
           if c.active == .mask {
@@ -233,17 +235,15 @@ struct Toolbar: View {
               Button {
                 mode = m.rawValue
               } label: {
-                HStack(spacing: 3) {
-                  if !c.compact {
-                    TextureSwatch(mode: m, palette: palette, light: light)
+                TextureSwatch(mode: m, palette: palette, light: light)
+                  .frame(width: 29, height: 29)
+                  .background(mode == m.rawValue ? irisInk.opacity(0.14) : .clear, in: Circle())
+                  .overlay {
+                    if mode == m.rawValue { Circle().strokeBorder(irisInk, lineWidth: 1) }
                   }
-                  Text(m.label).font(
-                    .system(size: 12, weight: mode == m.rawValue ? .semibold : .regular))
-                }
-                .padding(.horizontal, 4).frame(height: 27)
-                .background(mode == m.rawValue ? irisInk.opacity(0.14) : .clear, in: Capsule())
-                .contentShape(Capsule())
+                  .contentShape(Rectangle())
               }.buttonStyle(PressFeedback())
+                .help(m.label).accessibilityLabel(Text(m.label))
                 .accessibilityAddTraits(mode == m.rawValue ? .isSelected : [])
             }
             ToolbarDivider()

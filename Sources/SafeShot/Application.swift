@@ -625,7 +625,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
     bindScrollKeys(session)
-    presentShot(session.border, .reveal)
+    presentShot(session.shade, .reveal)
     presentShot(session.panel, .scrollControls)
     if !session.status.panelKeysOnly && NSApp.isActive { returnToApp?.activate(options: []) }
     session.start(firstFrame: firstFrame)

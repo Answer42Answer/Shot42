@@ -1,68 +1,65 @@
 import AppKit
 
-// The selection canvas is flipped. Keep both bars clear of the eight resize
-// handles, stacking them on the side with room near a display edge.
+// Both the still canvas and the live scrolling overlay use display-local, top-left points.
+enum SelectionOverlay {
+  static func dim(in context: CGContext, bounds: CGRect, opening: CGRect) {
+    context.beginPath()
+    context.addRect(bounds)
+    if opening.intersects(bounds) { context.addRect(opening.intersection(bounds)) }
+    context.setFillColor(NSColor.black.withAlphaComponent(0.45).cgColor)
+    context.fillPath(using: .evenOdd)
+  }
+
+  static func outline(in context: CGContext, opening: CGRect) {
+    context.setStrokeColor(NSColor.black.withAlphaComponent(0.25).cgColor)
+    context.setLineWidth(2)
+    context.stroke(opening.insetBy(dx: -1, dy: -1))
+    context.setStrokeColor(NSColor.white.cgColor)
+    context.setLineWidth(1)
+    context.stroke(opening.insetBy(dx: -0.5, dy: -0.5))
+  }
+}
+
 struct SelectionLayout {
-  let actions: CGRect
   let tools: CGRect
 
   init(crop: CGRect, bounds: CGRect, expanded: Bool, flipped: Bool) {
     let width = min(EditorLayout.toolWidth, bounds.width)
+    let height = expanded ? EditorLayout.expandedHeight : 70
     let x = min(bounds.maxX - width, max(bounds.minX, floor(crop.midX - width / 2)))
-    let top: CGFloat = 66
-    let bottom: CGFloat = expanded ? 116 : 70
     let gap: CGFloat = 8
-    let above = crop.minY - gap
     let below = crop.maxY + gap
-    let roomAbove = above - bounds.minY
-    let roomBelow = bounds.maxY - below
-    let combined = top + bottom
-    let a: CGFloat
-    let b: CGFloat
-    if flipped {
-      // Tab moves both controls out of the way for very large selections.
-      let upper = roomBelow >= roomAbove
-      a = upper ? bounds.minY : bounds.maxY - combined
-      b = a + top
-    } else if roomAbove >= top && roomBelow >= bottom {
-      a = above - top
-      b = below
-    } else if roomBelow >= combined {
-      a = below
-      b = below + top
-    } else if roomAbove >= combined {
-      a = above - combined
-      b = above - bottom
+    let above = crop.minY - gap - height
+    let bottom = bounds.maxY - height
+    let y: CGFloat
+    if below <= bottom {
+      y = flipped ? bounds.minY : below
+    } else if above >= bounds.minY {
+      y = flipped ? bottom : above
     } else {
-      // On a near-full-screen selection, inset any bar that has to overlap
-      // the picture. The edge and center handle must stay draggable.
-      a =
-        roomAbove >= top
-        ? above - top
-        : min(max(bounds.minY, crop.minY + gap), bounds.maxY - combined)
-      b =
-        roomBelow >= bottom
-        ? below
-        : min(bounds.maxY - bottom, max(a + top, crop.maxY - gap - bottom))
+      // Inset from a full-height selection so the middle resize handles stay usable.
+      y =
+        flipped
+        ? min(bottom, max(bounds.minY, crop.minY + gap))
+        : max(bounds.minY, min(bottom, crop.maxY - gap - height))
     }
-    actions = CGRect(x: x, y: a, width: width, height: top)
-    tools = CGRect(x: x, y: b, width: width, height: bottom)
+    tools = CGRect(x: x, y: y, width: width, height: height)
   }
 }
 
 struct EditorLayout {
-  static let toolWidth: CGFloat = 428
+  static let toolWidth: CGFloat = 540
+  static let expandedHeight: CGFloat = 116
   static let shadowInset: CGFloat = 24
   let panel: CGRect
   let viewport: CGRect
-  let actionBar: CGRect
   let annotationBar: CGRect
   let zoom: CGFloat
 
   init(image: CGSize, available: CGRect, displayScale: CGFloat = 1, anchor: CGRect? = nil) {
     // Reserve the second row below the tools so changing tools never moves the image.
-    let top: CGFloat = 70
-    let bottom: CGFloat = 116
+    let top = Self.shadowInset
+    let bottom = Self.expandedHeight
     let toolbarWidth = min(available.width, Self.toolWidth)
     let width = max(1, available.width - 2 * Self.shadowInset)
     let height = max(1, available.height - top - bottom - 8)
@@ -77,8 +74,7 @@ struct EditorLayout {
     let panelHeight = top + ceil(h) + bottom
     annotationBar = CGRect(x: barX, y: 0, width: toolbarWidth, height: bottom)
     viewport = CGRect(x: floor((total - w) / 2), y: bottom, width: w, height: h)
-    actionBar = CGRect(x: barX, y: bottom + ceil(h), width: toolbarWidth, height: top)
-    // Place the screenshot over its source when there is room for both toolbars.
+    // Place the screenshot over its source when there is room for the toolbar.
     // Keep the controls on this display when the selection touches an edge.
     let x: CGFloat
     let y: CGFloat
@@ -124,7 +120,7 @@ struct EditorLayout {
     let shadow = EditorShadow(frame: container.bounds)
     container.addSubview(shadow)
     container.addSubview(scroller)
-    canvas.attachBars(to: container, layout: self)
+    canvas.attachToolbar(to: container, layout: self)
     canvas.presentSelection()
     w.contentView = container
     w.initialFirstResponder = canvas

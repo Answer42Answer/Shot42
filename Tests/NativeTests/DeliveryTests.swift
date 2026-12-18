@@ -76,12 +76,10 @@ final class DeliveryTests: XCTestCase {
       let layout = EditorLayout(image: size, available: screen)
       XCTAssertTrue(screen.contains(layout.panel))
       XCTAssertEqual(layout.viewport.minY, layout.annotationBar.maxY)
-      XCTAssertGreaterThanOrEqual(layout.actionBar.minY, layout.viewport.maxY)
-      XCTAssertEqual(layout.actionBar.maxY, layout.panel.height)
-      for bar in [layout.actionBar, layout.annotationBar] {
-        XCTAssertEqual(bar.midX, layout.viewport.midX, accuracy: 0.5)
-        XCTAssertLessThanOrEqual(bar.width, 430)
-      }
+      XCTAssertEqual(
+        layout.panel.height - layout.viewport.maxY, EditorLayout.shadowInset, accuracy: 1)
+      XCTAssertEqual(layout.annotationBar.midX, layout.viewport.midX, accuracy: 0.5)
+      XCTAssertLessThanOrEqual(layout.annotationBar.width, EditorLayout.toolWidth)
       XCTAssertGreaterThanOrEqual(layout.viewport.minX, EditorLayout.shadowInset)
       XCTAssertGreaterThanOrEqual(
         layout.panel.width - layout.viewport.maxX, EditorLayout.shadowInset)
@@ -150,15 +148,12 @@ final class DeliveryTests: XCTestCase {
         controls.compact = layout.annotationBar.width < EditorLayout.toolWidth
         controls.tool = tool
         if tool != .select && tool != .mask { controls.selection = tool }
-        let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
-        XCTAssertLessThanOrEqual(tools.width, layout.annotationBar.width, tool.title)
-        XCTAssertLessThanOrEqual(tools.height, layout.annotationBar.height, tool.title)
         for mode in ["edit", "pin", "scroll"] {
           controls.editingPin = mode == "pin"
           controls.scroll = mode == "scroll"
-          let actions = NSHostingView(rootView: ShotActions(c: controls)).fittingSize
-          XCTAssertLessThanOrEqual(actions.width, layout.actionBar.width, "\(mode) \(tool.title)")
-          XCTAssertLessThanOrEqual(actions.height, layout.actionBar.height, tool.title)
+          let tools = NSHostingView(rootView: Toolbar(c: controls)).fittingSize
+          XCTAssertLessThanOrEqual(tools.width, layout.annotationBar.width, "\(mode) \(tool.title)")
+          XCTAssertLessThanOrEqual(tools.height, layout.annotationBar.height, tool.title)
         }
       }
     }
