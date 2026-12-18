@@ -37,7 +37,8 @@ private final class MovieWindow: NSWindow {
   private(set) var poster: CGImage?
   private var window: NSWindow?
   private var control: ShotPanel?
-  private var outline: ShotPanel?
+  private let shade = RecordingShade()
+  private var followedWindow: SCWindow?
   private var maskPlane: ShotPanel?
   private var selectionFrame = CGRect.zero
   private var session: FilmCapture?
@@ -108,6 +109,7 @@ private final class MovieWindow: NSWindow {
       audioFilter: display.filter)
     let image = try await value.poster()
     target = value
+    followedWindow = source
     poster = image
     tool = .watch
     let d = UserDefaults.standard
@@ -138,24 +140,17 @@ private final class MovieWindow: NSWindow {
     host.sizingOptions = []
     bar.contentView = host
     window = bar
-    showSelection()
+    updatePlane()
     NSApp.activate(ignoringOtherApps: true)
     bar.makeKeyAndOrderFront(nil)
   }
 
-  private func showSelection() {
-    if selectionFrame != target?.screen.frame {
-      let border = ShotPanel(selectionFrame.insetBy(dx: -2, dy: -2))
-      border.ignoresMouseEvents = true
-      let line = NSView(frame: CGRect(origin: .zero, size: border.frame.size))
-      line.wantsLayer = true
-      line.layer?.borderWidth = 2
-      line.layer?.borderColor = NSColor.controlAccentColor.cgColor
-      border.contentView = line
-      outline = border
-      border.orderFrontRegardless()
+  private func showLiveSelection() {
+    if let followedWindow {
+      shade.show(selectionFrame) { RecordingShade.liveFrame(of: followedWindow) }
+    } else {
+      shade.show(selectionFrame)
     }
-    updatePlane()
   }
 
   func chooseShield(_ mode: ShieldTool) {
@@ -167,7 +162,13 @@ private final class MovieWindow: NSWindow {
 
   private func updatePlane() {
     removePlane()
-    guard tool != .watch, let poster else { return }
+    guard tool != .watch, let poster else {
+      showLiveSelection()
+      return
+    }
+    // While drawing masks, the opening must fit the frozen poster, even for
+    // windows that are partly off screen. Resume following on return to live.
+    shade.show(selectionFrame)
     // Only the mask gesture needs a frozen image. It exactly fills the chosen
     // region, so normalized coordinates never include a toolbar or letterbox.
     let panel = ShotPanel(selectionFrame)
@@ -274,6 +275,8 @@ private final class MovieWindow: NSWindow {
     window = nil
     removePlane()
     hideControls()
+    shade.stop()
+    followedWindow = nil
     phase = .idle
     session = nil
     trackingHold = false
@@ -328,7 +331,6 @@ private final class MovieWindow: NSWindow {
       remaining = options.countdown
       window?.orderOut(nil)
       removePlane()
-      hideControls()
       previousApp?.activate(options: [])
       phase = .countdown
       showControls(target)
@@ -420,7 +422,7 @@ private final class MovieWindow: NSWindow {
         hideControls()
         closing = false
         phase = .setup
-        showSelection()
+        updatePlane()
         message = error.localizedDescription
         updateStatus()
         bringForward()
@@ -458,21 +460,11 @@ private final class MovieWindow: NSWindow {
     owner.item.button?.contentTintColor = symbol == "viewfinder" ? nil : .systemRed
   }
   private func showControls(_ target: CaptureTarget) {
+    showLiveSelection()
     let visible = target.screen.visibleFrame
     var position = CGPoint(x: visible.midX - 198, y: visible.minY + 18)
-    if let area = target.area, area.size != target.screen.frame.size {
-      let r = ScreenSpace(
-        frame: target.screen.frame, primaryHeight: NSScreen.screens.first!.frame.height
-      ).global(area)
-      let border = ShotPanel(r.insetBy(dx: -2, dy: -2))
-      border.ignoresMouseEvents = true
-      let line = NSView(frame: CGRect(origin: .zero, size: border.frame.size))
-      line.wantsLayer = true
-      line.layer?.borderWidth = 2
-      line.layer?.borderColor = brandNS.cgColor
-      border.contentView = line
-      outline = border
-      border.orderFrontRegardless()
+    let r = shade.frame ?? selectionFrame
+    if r.intersects(visible), !r.contains(visible) {
       position.x = max(visible.minX, min(r.midX - 198, visible.maxX - 396))
       if r.minY >= visible.minY + 80 {
         position.y = r.minY - 76
@@ -490,12 +482,9 @@ private final class MovieWindow: NSWindow {
     bar.orderFrontRegardless()
   }
   private func hideControls() {
-    for p in [control, outline] {
-      p?.orderOut(nil)
-      p?.contentView = nil
-    }
+    control?.orderOut(nil)
+    control?.contentView = nil
     control = nil
-    outline = nil
   }
   func togglePause() {
     guard canPause, let session else { return }
@@ -510,7 +499,7 @@ private final class MovieWindow: NSWindow {
       launch?.cancel()
       hideControls()
       phase = .setup
-      showSelection()
+      updatePlane()
       updateStatus()
       bringForward()
     } else if (phase == .starting || canPause) && window != nil && session != nil {
@@ -530,6 +519,8 @@ private final class MovieWindow: NSWindow {
   }
   private func finish(_ sink: FilmCapture, discard: Bool) async {
     phase = .finishing
+    shade.stop()
+    followedWindow = nil
     timer?.invalidate()
     timer = nil
     updateStatus()

@@ -26,7 +26,7 @@
         CGRect(x: -28, y: 80, width: 140, height: 192),
         CGRect(origin: .zero, size: size),
       ] {
-        let view = ScrollShade(size: size, opening: area)
+        let view = CaptureShade(size: size, opening: area)
         panel.contentView = view
         let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -110,7 +110,7 @@
       XCTAssertTrue(initial.shade.ignoresMouseEvents)
       XCTAssertFalse(initial.shade.canBecomeKey)
       XCTAssertFalse(initial.shade.canBecomeMain)
-      let shade = try XCTUnwrap(initial.shade.contentView as? ScrollShade)
+      let shade = try XCTUnwrap(initial.shade.contentView as? CaptureShade)
       XCTAssertEqual(shade.opening, crop)
       XCTAssertEqual(initial.shade.convertToScreen(shade.convert(crop, to: nil)), source.frame)
       try await waitUntil { initial.status.ready }

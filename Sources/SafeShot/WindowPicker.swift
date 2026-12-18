@@ -76,10 +76,7 @@ final class WindowPicker: NSView {
   override func draw(_ dirtyRect: NSRect) {
     guard let c = NSGraphicsContext.current?.cgContext else { return }
     let target = windows.first { $0.id == active }
-    c.addRect(bounds)
-    if let r = target?.rect { c.addRect(r) }
-    c.setFillColor(NSColor.black.withAlphaComponent(0.42).cgColor)
-    c.fillPath(using: .evenOdd)
+    SelectionOverlay.dim(in: c, bounds: bounds, opening: target?.rect ?? .zero)
     guard let target else { return }
     let r = target.rect
     // A fully transparent pixel of a borderless panel passes the click

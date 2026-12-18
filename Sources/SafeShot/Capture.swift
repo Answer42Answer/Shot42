@@ -329,11 +329,29 @@ struct ScrollBarView: View {
   }
 }
 
-// Leave the page live under the opening. The display filter excludes this app,
-// and the overlay must never take focus or intercept the user's scroll events.
-final class ScrollShade: NSView {
+// A click-through overlay shared by scrolling screenshots and movie capture.
+// Its opening uses the same display-local top-left origin as the selection canvas.
+final class CaptureShade: NSView {
   override var isFlipped: Bool { true }
-  let opening: CGRect
+  var opening: CGRect {
+    didSet {
+      guard oldValue != opening else { return }
+      // Include both outlines when the target window moves or resizes.
+      for rect in [oldValue, opening] {
+        setNeedsDisplay(rect.insetBy(dx: -3, dy: -3).intersection(bounds))
+      }
+    }
+  }
+
+  static func panel(screen: CGRect, opening: CGRect) -> ShotPanel {
+    let panel = ShotPanel(screen)
+    panel.acceptsKeys = false
+    panel.ignoresMouseEvents = true
+    // A new panel on another display must stay behind the movable controls.
+    panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
+    panel.contentView = CaptureShade(size: screen.size, opening: opening)
+    return panel
+  }
 
   init(size: CGSize, opening: CGRect) {
     self.opening = opening
@@ -374,10 +392,7 @@ final class ScrollShade: NSView {
       CGRect(
         x: max(screen.minX, min(screen.maxX - 476, source.frame.midX - 238)),
         y: y, width: 476, height: 86))
-    shade = ShotPanel(source.screen.frame)
-    shade.acceptsKeys = false
-    shade.ignoresMouseEvents = true
-    shade.contentView = ScrollShade(size: source.screen.frame.size, opening: source.area)
+    shade = CaptureShade.panel(screen: source.screen.frame, opening: source.area)
     panel.isMovableByWindowBackground = true
     panel.contentView = NSHostingView(
       rootView: ScrollBarView(

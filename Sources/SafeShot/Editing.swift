@@ -1,6 +1,6 @@
 import AppKit
 
-// Both the still canvas and the live scrolling overlay use display-local, top-left points.
+// Still screenshots, scrolling screenshots and recording use display-local, top-left points.
 enum SelectionOverlay {
   static func dim(in context: CGContext, bounds: CGRect, opening: CGRect) {
     context.beginPath()
