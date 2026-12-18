@@ -176,7 +176,9 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   private let dimensions: CGSize
   var onInterruption: ((String) -> Void)?
   var onFirstFrame: (() -> Void)?
-  private var trackingCutoff: Double?
+  var onTrackingHold: ((Bool) -> Void)?
+  private var holdStart: Double?
+  private var recoveredGaps = 0
   var onAudio: ((SoundSource) -> Void)?
 
   init(size: CGSize, options: RecordOptions, reference: CGImage?) throws {
@@ -329,8 +331,10 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
     guard CVPixelBufferGetWidth(image) == Int(dimensions.width),
       CVPixelBufferGetHeight(image) == Int(dimensions.height)
     else { throw FilmError("画面大小改变，录制已停止。") }
-    clock.begin(at: hostTime)
-    guard let time = clock.timestamp(hostTime), time > lastTime + 0.0001 else { return }
+    // The first verified frame establishes the recording clock for video and audio.
+    guard let time = clock.start == nil ? 0 : clock.timestamp(hostTime),
+      time > lastTime + 0.0001
+    else { return }
     var frame = image
     if !options.masks.isEmpty {
       var next: CVPixelBuffer?
@@ -339,22 +343,29 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       else { throw FilmError("遮挡缓存不足，录制已停止。") }
       do {
         try guardLayer.render(image, into: next)
-      } catch {
-        guard guardLayer.blocked else { throw error }
-        trackingCutoff = time
-        let reason =
-          lastFrame == nil
-          ? "第一帧未能定位追踪目标，未录制。请重新框选特征明显的区域，或使用固定打码。"
-          : error.localizedDescription
-        interrupt(reason)
-        throw FilmError(reason)
+      } catch TrackingIssue.unconfirmed {
+        // Leave the previous verified sample on screen. Its duration runs to
+        // the next verified PTS. Never append the raw buffer or a black frame.
+        if holdStart == nil {
+          holdStart = time
+          onTrackingHold?(true)
+        }
+        return
       }
       frame = next
     }
     guard adaptor.append(frame, withPresentationTime: filmTime(time)) else {
       throw writer.error ?? FilmError("写入画面失败。")
     }
-    if lastFrame == nil { onFirstFrame?() }
+    if holdStart != nil {
+      if lastFrame != nil { recoveredGaps += 1 }
+      holdStart = nil
+      onTrackingHold?(false)
+    }
+    if lastFrame == nil {
+      clock.begin(at: hostTime)
+      onFirstFrame?()
+    }
     lastFrame = frame
     lastTime = time
   }
@@ -378,9 +389,18 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       writer.cancelWriting()
       for sink in audio.values { sink.writer.cancelWriting() }
       if discard { return nil }
+      if holdStart != nil {
+        throw FilmError("第一帧未能定位追踪目标，未录制。请重新框选特征明显的区域，或使用固定打码。")
+      }
       throw failure ?? FilmError("没有收到有效画面，请检查窗口是否仍可见。")
     }
-    let finalTime = trackingCutoff ?? max(lastTime + 1 / Double(options.fps), end)
+    if recoveredGaps > 0 {
+      warnings.append("追踪恢复了 \(recoveredGaps) 次。重新定位期间画面停留在上一帧，请检查成片和声音。")
+    }
+    if holdStart != nil {
+      warnings.append("停止时追踪目标仍不可见，已裁去末尾未确认的部分。")
+    }
+    let finalTime = holdStart ?? max(lastTime + 1 / Double(options.fps), end)
     if let lastFrame, finalTime - lastTime > 0.10, input.isReadyForMoreMediaData {
       _ = adaptor.append(
         lastFrame, withPresentationTime: filmTime(finalTime - 1 / Double(options.fps)))

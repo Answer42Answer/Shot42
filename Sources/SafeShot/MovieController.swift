@@ -32,6 +32,7 @@ private final class MovieWindow: NSWindow {
   @Published var received = Set<SoundSource>()
   @Published var elapsed = 0.0
   @Published var message = ""
+  @Published private(set) var trackingHold = false
   private(set) var target: CaptureTarget?
   private(set) var poster: CGImage?
   private var window: NSWindow?
@@ -275,6 +276,7 @@ private final class MovieWindow: NSWindow {
     hideControls()
     phase = .idle
     session = nil
+    trackingHold = false
     target = nil
     poster = nil
     elapsed = 0
@@ -300,6 +302,7 @@ private final class MovieWindow: NSWindow {
   }
   func start() {
     guard phase == .setup, let target, let poster else { return }
+    trackingHold = false
     message = ""
     phase = .authorizing
     launch = Task { [weak self] in
@@ -364,6 +367,12 @@ private final class MovieWindow: NSWindow {
             guard let self, let sink, self.session === sink else { return }
             self.message = info
             self.stopOrShow()
+          }
+        }
+        sink.onTrackingHold = { [weak self, weak sink] holding in
+          Task { @MainActor in
+            guard let self, let sink, self.session === sink else { return }
+            self.trackingHold = holding
           }
         }
         sink.onFirstFrame = { [weak self, weak sink] in

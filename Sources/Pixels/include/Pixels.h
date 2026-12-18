@@ -11,3 +11,10 @@ int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
 int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h);
 int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
                     int mode,int step,uint32_t seed,int light,int palette);
+
+// Sparse color samples in a top-down patch. Search a BGRA frame with row padding.
+// Returns 1 for a unique translation, 0 for no match and -1 for ambiguous candidates.
+typedef struct { int x, y; uint8_t r, g, b; } SSProbe;
+int ss_locate(const uint8_t *bgra, int w, int h, int stride,
+              const SSProbe *probes, int count, int pw, int ph,
+              int left, int top, int right, int bottom, int *outX, int *outY);

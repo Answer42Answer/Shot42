@@ -4,7 +4,9 @@ import XCTest
 @testable import SafeShot
 
 final class FilmTests: XCTestCase {
-  static func buffer(x: Int = 48, secret: UInt8 = 100, show: Bool = true) throws -> CVPixelBuffer {
+  static func buffer(x: Int = 48, top: Int = 40, secret: UInt8 = 100, show: Bool = true) throws
+    -> CVPixelBuffer
+  {
     var b: CVPixelBuffer?
     XCTAssertEqual(
       CVPixelBufferCreate(
@@ -20,7 +22,7 @@ final class FilmTests: XCTestCase {
     if show {
       for y in 40..<102 {
         for i in 0..<104 {
-          let p = data + y * row + (x + i) * 4
+          let p = data + (y - 40 + top) * row + (x + i) * 4
           p[0] = UInt8((i * 17 + y * 7) % 200)
           p[1] = (i / 9 + y / 14) % 2 == 0 ? 200 : 20
           p[2] = secret
@@ -71,7 +73,28 @@ final class FilmTests: XCTestCase {
     XCTAssertEqual(ptr[220 * row + 4 * 100], 255)
     XCTAssertThrowsError(try VideoGuard([FilmMask(rect: .zero)], reference: nil))
   }
-  func testTrackerStopsWhenObjectDisappears() throws {
+  func testRegionTracksFastDiagonalWindowDragsAndReversals() throws {
+    let ci = CIImage(cvPixelBuffer: try Self.buffer(secret: 0))
+    let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
+    let filter = try VideoGuard([FilmMask(rect: Self.box, follows: true)], reference: ref)
+    let out = try Self.buffer()
+    for (x, y) in [(48, 40), (66, 59), (155, 92), (343, 185), (72, 8), (2, 202), (191, 61)] {
+      try filter.render(Self.buffer(x: x, top: y, secret: 0), into: out)
+      XCTAssertFalse(filter.blocked, "lost at (\(x), \(y))")
+      CVPixelBufferLockBaseAddress(out, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
+      let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self)
+      let row = CVPixelBufferGetBytesPerRow(out)
+      for j in y..<(y + 62) {
+        XCTAssertTrue(
+          (x..<(x + 104)).allSatisfy { (85...216).contains(p[j * row + 4 * $0 + 2]) },
+          "uncovered row \(j) at (\(x), \(y))")
+      }
+      XCTAssertEqual(p[(y > 100 ? 0 : 269) * row + 4 * 479], 255)
+    }
+  }
+
+  func testTrackerBlocksMissingFramesAndReacquiresMovingTarget() throws {
     let ci = CIImage(cvPixelBuffer: try Self.buffer())
     let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
     let filter = try VideoGuard([FilmMask(rect: Self.box, follows: true)], reference: ref)
@@ -88,8 +111,8 @@ final class FilmTests: XCTestCase {
     }
     XCTAssertThrowsError(try filter.render(Self.buffer(show: false), into: out))
     XCTAssertTrue(filter.blocked)
-    XCTAssertThrowsError(try filter.render(Self.buffer(), into: out))
-    XCTAssertTrue(filter.blocked)
+    try filter.render(Self.buffer(x: 260, top: 112), into: out)
+    XCTAssertFalse(filter.blocked)
   }
   func testTrackingLossPreservesVerifiedMovieWithoutBlackTail() async throws {
     let ci = CIImage(cvPixelBuffer: try Self.buffer())
@@ -103,12 +126,12 @@ final class FilmTests: XCTestCase {
       try capture.push(Self.buffer(x: 48 + max(0, i - 12) * 2), hostTime: t + Double(i) / 30)
       try await Task.sleep(for: .milliseconds(8))
     }
-    XCTAssertThrowsError(try capture.push(Self.buffer(show: false), hostTime: t + 0.8))
-    XCTAssertTrue(issue.contains("追踪"))
-    try capture.push(Self.buffer(), hostTime: t + 1.5)
+    try capture.push(Self.buffer(show: false), hostTime: t + 0.8)
+    XCTAssertTrue(issue.isEmpty)
+    try capture.push(Self.buffer(show: false), hostTime: t + 1.5)
     let finished = try await capture.finish(now: t + 6)
     let take = try XCTUnwrap(finished)
-    XCTAssertTrue(take.warnings.contains(issue))
+    XCTAssertTrue(take.warnings.contains { $0.contains("裁去末尾") })
     let asset = AVURLAsset(url: take.workspace.source)
     let tracks = try await asset.loadTracks(withMediaType: .video)
     let track = try XCTUnwrap(tracks.first)
@@ -138,6 +161,93 @@ final class FilmTests: XCTestCase {
     print("TRACK decoded \(count) verified frames, no black tail")
   }
 
+  func testLiveDragHoldsAndResumesInTheSameMovie() async throws {
+    let ci = CIImage(cvPixelBuffer: try Self.buffer(secret: 0))
+    let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
+    let capture = try FilmCapture(
+      size: ci.extent.size,
+      options: .init(masks: [FilmMask(rect: Self.box, follows: true)]), reference: ref)
+    let t = hostSeconds()
+    var holds = [Bool]()
+    var starts = 0
+    capture.onFirstFrame = { starts += 1 }
+    capture.onTrackingHold = { holds.append($0) }
+    capture.onInterruption = { XCTFail("Unexpected interruption \($0)") }
+    let frames = [
+      (48, 40), (86, 60), (171, 84), (223, 150), (301, 165), (72, 20), (0, 0), (0, 0), (0, 0),
+      (303, 121), (277, 142), (190, 139), (86, 147), (43, 54), (43, 54),
+    ]
+    for (i, pos) in frames.enumerated() {
+      try capture.push(
+        Self.buffer(x: pos.0, top: pos.1, secret: 0, show: pos.0 > 0),
+        hostTime: t + Double(i) / 30)
+      try await Task.sleep(for: .milliseconds(15))
+    }
+    XCTAssertEqual(starts, 1)
+    XCTAssertEqual(holds, [true, false])
+    let result = try await capture.finish(now: t + 0.5)
+    let take = try XCTUnwrap(result)
+    XCTAssertTrue(take.warnings.contains { $0.contains("恢复") })
+    let asset = AVURLAsset(url: take.workspace.source)
+    let tracks = try await asset.loadTracks(withMediaType: .video)
+    let track = try XCTUnwrap(tracks.first)
+    let duration = try await track.load(.timeRange).duration.seconds
+    XCTAssertEqual(duration, 0.5, accuracy: 0.01)
+    let reader = try AVAssetReader(asset: asset)
+    let decoder = AVAssetReaderTrackOutput(
+      track: track,
+      outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+      ])
+    reader.add(decoder)
+    XCTAssertTrue(reader.startReading())
+    var decoded = [Int]()
+    while let sample = decoder.copyNextSampleBuffer(), let frame = sample.imageBuffer {
+      let i = Int((sample.presentationTimeStamp.seconds * 30).rounded())
+      guard frames.indices.contains(i), frames[i].0 > 0 else {
+        XCTFail("Unverified frame at \(i)")
+        continue
+      }
+      decoded.append(i)
+      CVPixelBufferLockBaseAddress(frame, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+      let p = CVPixelBufferGetBaseAddress(frame)!.assumingMemoryBound(to: UInt8.self)
+      let row = CVPixelBufferGetBytesPerRow(frame)
+      let (x, y) = frames[i]
+      XCTAssertTrue(
+        (y..<(y + 62)).allSatisfy { j in
+          (x..<(x + 104)).allSatisfy { p[j * row + 4 * $0 + 2] > 40 }
+        }, "Unmasked pixels in frame \(i)")
+      XCTAssertGreaterThan(p[260 * row + 4 * 465], 230)
+    }
+    XCTAssertEqual(reader.status, .completed)
+    XCTAssertTrue(decoded.contains(5) && decoded.contains(9) && decoded.contains(14))
+    print("DRAG decoded verified frames: \(decoded)")
+  }
+
+  func testInitialMissWaitsForFirstVerifiedFrame() async throws {
+    let ci = CIImage(cvPixelBuffer: try Self.buffer())
+    let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
+    let capture = try FilmCapture(
+      size: ci.extent.size,
+      options: .init(masks: [FilmMask(rect: Self.box, follows: true)]), reference: ref)
+    var holds = [Bool]()
+    var starts = 0
+    capture.onInterruption = { XCTFail($0) }
+    capture.onFirstFrame = { starts += 1 }
+    capture.onTrackingHold = { holds.append($0) }
+    let t = hostSeconds()
+    try capture.push(Self.buffer(show: false), hostTime: t)
+    XCTAssertEqual(starts, 0)
+    try capture.push(Self.buffer(x: 265, top: 178), hostTime: t + 0.5)
+    XCTAssertEqual(starts, 1)
+    XCTAssertEqual(holds, [true, false])
+    let finished = try await capture.finish(now: t + 1)
+    let take = try XCTUnwrap(finished)
+    let duration = try await AVURLAsset(url: take.workspace.source).load(.duration)
+    XCTAssertEqual(duration.seconds, 0.5, accuracy: 0.01)
+  }
+
   func testMissingFirstTargetDoesNotCreateBlackMovie() async throws {
     let ci = CIImage(cvPixelBuffer: try Self.buffer())
     let ref = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
@@ -146,7 +256,7 @@ final class FilmTests: XCTestCase {
       options: .init(masks: [
         FilmMask(rect: Self.box, follows: true)
       ]), reference: ref)
-    XCTAssertThrowsError(try capture.push(Self.buffer(show: false), hostTime: hostSeconds()))
+    try capture.push(Self.buffer(show: false), hostTime: hostSeconds())
     do {
       _ = try await capture.finish()
       XCTFail("No verified frame was captured")

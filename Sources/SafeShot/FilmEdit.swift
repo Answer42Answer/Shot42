@@ -54,7 +54,7 @@ struct ShieldPath {
         if let tracker { return tracker.next(buffer) }
         let ci = CIImage(cvPixelBuffer: buffer)
         guard let first = context.createCGImage(ci, from: ci.extent) else { throw ShotError.render }
-        tracker = try FilmTracker(box: box, referenceImage: first, context: context)
+        tracker = try FilmTracker(box: box, referenceImage: first)
         return box
       }
       guard let target else {

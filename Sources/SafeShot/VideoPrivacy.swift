@@ -60,28 +60,30 @@ struct FilmMask: Equatable, Identifiable {
   }
 }
 
-// A stopped tracker never attempts automatic reacquisition. A high Vision
-// confidence alone is not enough to follow identical neighbouring cells.
+// Check the original patch on every frame. Use Vision for local changes in scale
+// only while tracking is continuous; reacquisition needs an unambiguous translation.
 final class FilmTracker {
   private let sequence = VNSequenceRequestHandler()
-  private let context: CIContext
   private var request: VNTrackObjectRequest
   private var previous: CGRect
   private let original: CGRect
+  private let motion: WindowMotion
   private var velocity = CGPoint.zero
-  private var reference = [Int]()
+  private var reference: [Int] { motion.reference }
   private(set) var lost = false
   private var contrast = 0
 
-  init(box: CGRect, referenceImage: CGImage, context: CIContext) throws {
+  init(box: CGRect, referenceImage: CGImage) throws {
     guard FilmMask(rect: box).valid else { throw FilmError("追踪框无效。") }
-    self.context = context
     previous = box
     original = box
+    guard let patch = WindowMotion(image: referenceImage, box: box) else {
+      throw FilmError("追踪取样范围无效。")
+    }
+    motion = patch
     request = VNTrackObjectRequest(
       detectedObjectObservation: VNDetectedObjectObservation(boundingBox: FilmMask.flip(box)))
     request.trackingLevel = .accurate
-    reference = try signature(CIImage(cgImage: referenceImage), box)
     let mean = reference.reduce(0, +) / reference.count
     contrast = reference.reduce(0) { $0 + abs($1 - mean) }
     guard (reference.max() ?? 0) - (reference.min() ?? 0) >= 28 else {
@@ -93,27 +95,10 @@ final class FilmTracker {
     }
   }
 
-  private func signature(_ image: CIImage, _ box: CGRect) throws -> [Int] {
-    let r = try FilmMask.pixels(box, in: image.extent, padding: 0)
-    let t = image.cropped(to: r).transformed(by: .init(translationX: -r.minX, y: -r.minY))
-      .transformed(by: .init(scaleX: 24 / r.width, y: 16 / r.height))
-    var bytes = [UInt8](repeating: 0, count: 24 * 16 * 4)
-    bytes.withUnsafeMutableBytes {
-      context.render(
-        t, toBitmap: $0.baseAddress!, rowBytes: 96,
-        bounds: CGRect(x: 0, y: 0, width: 24, height: 16), format: .RGBA8,
-        colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+  private func matches(_ buffer: CVPixelBuffer, _ box: CGRect, precise: Bool) -> Bool {
+    guard FilmMask(rect: box).valid, let values = motion.signature(in: buffer, at: box) else {
+      return false
     }
-    return stride(from: 0, to: bytes.count, by: 4).map { i in
-      let r = Int(bytes[i])
-      let g = Int(bytes[i + 1])
-      let b = Int(bytes[i + 2])
-      return (r + g * 2 + b) / 4
-    }
-  }
-  private func matches(_ image: CIImage, _ box: CGRect, precise: Bool) throws -> Bool {
-    guard FilmMask(rect: box).valid else { return false }
-    let values = try signature(image, box)
     let difference = zip(reference, values).reduce(0) { $0 + abs($1.0 - $1.1) }
     // Keep flat areas from matching a mostly white field after the text has gone.
     let variation = (values.max() ?? 0) - (values.min() ?? 0)
@@ -123,17 +108,31 @@ final class FilmTracker {
   }
 
   func next(_ buffer: CVPixelBuffer) -> CGRect? {
-    guard !lost else { return nil }
+    let recovering = lost
     lost = true
-    let frame = CIImage(cvPixelBuffer: buffer)
     do {
       // Screen content often stays still for minutes. In particular, a screenshot
       // followed by an identical stream frame need not produce a Vision motion result.
-      if try matches(frame, previous, precise: true) {
+      if !recovering, matches(buffer, previous, precise: true) {
         lost = false
         return previous.insetBy(dx: -original.width * 0.12, dy: -original.height * 0.15)
           .intersection(FilmMask.unit)
       }
+      switch motion.locate(in: buffer, near: previous, recovering: recovering) {
+      case .found(let box):
+        // Independently verify the whole patch before accepting sparse color probes.
+        if matches(buffer, box, precise: recovering) {
+          velocity = CGPoint(x: box.midX - previous.midX, y: box.midY - previous.midY)
+          previous = box
+          request.inputObservation = VNDetectedObjectObservation(boundingBox: FilmMask.flip(box))
+          lost = false
+          return box.insetBy(dx: -original.width * 0.12, dy: -original.height * 0.15)
+            .intersection(FilmMask.unit)
+        }
+      case .ambiguous: return nil
+      case .missing: break
+      }
+      guard !recovering else { return nil }
       try sequence.perform([request], on: buffer)
       guard let result = request.results?.first as? VNDetectedObjectObservation,
         result.confidence >= 0.65
@@ -152,8 +151,8 @@ final class FilmTracker {
       let span = previous.union(next).insetBy(
         dx: -original.width * 0.12, dy: -original.height * 0.15)
       guard
-        try matches(frame, next, precise: false)
-          || (span.contains(predicted) && matches(frame, predicted, precise: false))
+        matches(buffer, next, precise: false)
+          || (span.contains(predicted) && matches(buffer, predicted, precise: false))
       else { return nil }
       velocity = CGPoint(x: next.midX - previous.midX, y: next.midY - previous.midY)
       request.inputObservation = result
@@ -163,6 +162,8 @@ final class FilmTracker {
     } catch { return nil }
   }
 }
+
+enum TrackingIssue: Error { case unconfirmed }
 
 final class VideoGuard {
   private let fixed: [CGRect]
@@ -174,21 +175,16 @@ final class VideoGuard {
     fixed = masks.filter { !$0.follows }.map(\.rect)
     for m in masks where m.follows {
       guard let reference else { throw FilmError("缺少追踪参考帧。") }
-      followers.append(try FilmTracker(box: m.rect, referenceImage: reference, context: context))
+      followers.append(try FilmTracker(box: m.rect, referenceImage: reference))
     }
   }
   func render(_ input: CVPixelBuffer, into output: CVPixelBuffer) throws {
-    // Never hand an unverified frame to the writer, even if a caller retries.
-    let failure = FilmError("追踪中断，已停在最后一帧可确认的画面。")
-    guard !blocked else { throw failure }
-    var boxes = fixed
-    for tracker in followers {
-      guard let r = tracker.next(input) else {
-        blocked = true
-        throw failure
-      }
-      boxes.append(r)
-    }
+    // Update all targets even if one is obscured. An incomplete set of boxes
+    // must never reach the writer.
+    let tracked = followers.compactMap { $0.next(input) }
+    blocked = tracked.count != followers.count
+    guard !blocked else { throw TrackingIssue.unconfirmed }
+    let boxes = fixed + tracked
     let source = CIImage(cvPixelBuffer: input)
     let frame = try FilmMask.cover(source, boxes: boxes)
     guard CVPixelBufferGetWidth(output) == CVPixelBufferGetWidth(input),

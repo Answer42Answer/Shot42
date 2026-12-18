@@ -34,5 +34,22 @@ int main(void){
     assert(ss_shift(a,a+4*W*5,W,H)==-1);
     memset(a,0,sizeof a); memset(b,255,sizeof b);
     assert(ss_shift(a,b,W,H)==-1);
-    puts("PASS 10000 redactions, bounds, 97 offsets, fixed bars, invalid matches");
+    // Two identical patches in a padded BGRA frame must not select one arbitrarily.
+    SSProbe probes[16];
+    uint8_t pixels[32*8*4];
+    memset(pixels, 255, sizeof pixels);
+    for (int i = 0; i < 16; i++) {
+        probes[i] = (SSProbe){i%4, i/4, 128, (uint8_t)(i*8), 42};
+        uint8_t *p = pixels + (32*(2+i/4) + 6+i%4)*4;
+        p[0]=42; p[1]=(uint8_t)(i*8); p[2]=128;
+    }
+    int x=0,y=0;
+    assert(ss_locate(pixels,26,8,128,probes,16,4,4,-1,-1,30,8,&x,&y)==1);
+    assert(x==6 && y==2);
+    for(int i=2;i<6;i++) memcpy(pixels+128*i+80,pixels+128*i+24,16);
+    assert(ss_locate(pixels,26,8,128,probes,16,4,4,0,0,26,8,&x,&y)==-1);
+    assert(!ss_locate(pixels,26,8,88,probes,16,4,4,0,0,26,8,&x,&y));
+    probes[15].x=4;
+    assert(!ss_locate(pixels,26,8,128,probes,16,4,4,0,0,26,8,&x,&y));
+    puts("PASS 10000 redactions, bounds, 97 offsets, fixed bars, invalid and ambiguous matches");
 }

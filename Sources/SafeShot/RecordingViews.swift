@@ -151,7 +151,7 @@ struct RecordingPreferences: View {
       }
     }
     SettingsCard("本机隐私", "lock.shield") {
-      Text("在录屏工具栏选固定或追踪打码，直接在目标画面上框选。跟丢时停止录制，只保留已确认的片段。")
+      Text("在录屏工具栏选固定或追踪打码，直接在目标画面上框选。目标暂时消失时画面会定格，找回后继续。")
       Text("剪辑使用本机临时文件，关闭编辑器后清理。只有导出的视频会保留。").foregroundStyle(.secondary)
     }
   }
@@ -249,7 +249,7 @@ struct RecordingSetup: View {
   private var hint: String {
     if !model.message.isEmpty { return model.message }
     if model.phase == .authorizing { return "正在确认录制权限…" }
-    if model.tool == .follow { return "框选特征明显的目标，跟丢时会停止录制。可拖动浮条让出位置。" }
+    if model.tool == .follow { return "框选特征明显的目标，跟丢时会定格并重新定位。" }
     if model.tool == .fixed { return "拖动框选固定遮挡，点击「固定」返回实况。" }
     if model.options.system { return "系统声音会包含其他应用和通知的声音。" }
     return ""
@@ -348,9 +348,11 @@ struct FilmControls: View {
   @Environment(\.accessibilityReduceTransparency) var solid
   private var stateLabel: String {
     if model.paused { return "已暂停" }
+    if model.trackingHold { return "定格 · 寻找目标" }
     return model.received.count < model.options.sounds.count ? "等待声音…" : "正在录制"
   }
   var body: some View {
+    let waiting = model.paused || model.trackingHold
     HStack(spacing: 12) {
       if model.phase == .countdown || model.phase == .starting {
         Text(model.remaining > 0 ? "\(model.remaining)" : "•").font(
@@ -358,7 +360,8 @@ struct FilmControls: View {
         )
         .foregroundStyle(.red).frame(width: 31, height: 31)
         .background(Color.red.opacity(0.12), in: Circle())
-        Text(model.remaining > 0 ? "即将开始录制" : "正在连接画面…").font(.headline)
+        Text(model.remaining > 0 ? "即将开始录制" : (model.trackingHold ? "正在定位目标…" : "正在连接画面…")).font(
+          .headline)
         Spacer()
         Button("取消") { model.stopOrShow() }
       } else if model.phase == .finishing {
@@ -366,12 +369,13 @@ struct FilmControls: View {
         Text("正在整理录屏…").font(.headline)
         Spacer()
       } else {
-        Circle().fill(model.paused ? Color.orange : .red).frame(width: 9, height: 9)
-          .padding(5).background((model.paused ? Color.orange : .red).opacity(0.13), in: Circle())
+        Circle().fill(waiting ? Color.orange : .red).frame(width: 9, height: 9)
+          .padding(5).background((waiting ? Color.orange : .red).opacity(0.13), in: Circle())
         VStack(alignment: .leading, spacing: 0) {
           Text(timeLabel(model.elapsed)).monospacedDigit().font(.headline)
-          Text(stateLabel).font(.caption)
-            .foregroundStyle(.secondary)
+          Text(stateLabel).font(.caption).lineLimit(1)
+            .foregroundStyle(waiting ? Color.orange : Color.secondary)
+            .help(model.trackingHold ? "画面停在上一帧，已开启的声音仍会录制。请让目标重新出现在录制范围内。" : stateLabel)
         }.frame(minWidth: 70, alignment: .leading)
         Spacer(minLength: 2)
         ForEach(model.options.sounds) { kind in

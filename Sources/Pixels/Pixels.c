@@ -132,3 +132,74 @@ int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h) {
     }
     return error<=count*3 && changed*50<=count ? winner : -1;
 }
+
+int ss_locate(const uint8_t *bgra, int w, int h, int stride,
+              const SSProbe *probes, int count, int pw, int ph,
+              int left, int top, int right, int bottom, int *outX, int *outY) {
+    if (!bgra || !probes || !outX || !outY || count < 16 || count > 256 ||
+        w < 1 || w > 32768 || h < 1 || h > 32768 || stride < 4*w ||
+        pw < 1 || ph < 1 || pw > w || ph > h) return 0;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > w-pw) right = w-pw;
+    if (bottom > h-ph) bottom = h-ph;
+    size_t offsets[256];
+    for (int i = 0; i < count; i++) {
+        if (probes[i].x < 0 || probes[i].x >= pw || probes[i].y < 0 || probes[i].y >= ph)
+            return 0;
+        offsets[i] = (size_t)probes[i].y * stride + 4 * probes[i].x;
+    }
+    // Reject uniform desktop areas before the full comparison. Pick the
+    // strongest channel of the first high-contrast pair, tolerating two outliers.
+    int channel = 0, range = -1;
+    int anchors[3] = {0, 0, 0};
+    for (int c = 0; c < 3; c++) {
+        int colors[4];
+        for (int k = 0; k < 4; k++) {
+            SSProbe v = probes[k == 3 ? 1 : k*2];
+            colors[k] = c == 0 ? v.b : c == 1 ? v.g : v.r;
+        }
+        int delta = distance_int(colors[0] - colors[3]);
+        if (delta > range) {
+            range = delta;
+            channel = c;
+            for (int k = 0; k < 3; k++) anchors[k] = colors[k];
+        }
+    }
+    const size_t a = offsets[0] + channel, b = offsets[2] + channel, c = offsets[4] + channel;
+    // Capped RGB error limits the effect of a cursor or caret over part of the text.
+    // Reject unrelated patches after a handful of the high contrast probes.
+    const int limit = 27 * count, margin = 6 * count;
+    int best = limit + margin + 1, runner = best, bx = 0, by = 0;
+    for (int y = top; y <= bottom; y++) {
+        const uint8_t *row = bgra + (size_t)y * stride;
+        for (int x = left; x <= right; x++) {
+            const uint8_t *base = row + 4*x;
+            if (distance_int(base[a] - anchors[0]) > 42 &&
+                distance_int(base[b] - anchors[1]) > 42 &&
+                distance_int(base[c] - anchors[2]) > 42) continue;
+            int total = 0, i = 0;
+            for (; i < count; i++) {
+                const uint8_t *p = base + offsets[i];
+                int cost = distance_int(p[2] - probes[i].r) + distance_int(p[1] - probes[i].g)
+                         + distance_int(p[0] - probes[i].b);
+                total += cost < 180 ? cost : 180;
+                if ((i == 1 && total > 240) || (i == 7 && total > 440) ||
+                    total > limit + margin || total > best + margin) break;
+            }
+            if (i != count) continue;
+            // Positions within the same small overscan band describe one location.
+            int distinct = distance_int(x-bx) > 4 || distance_int(y-by) > 4;
+            if (total < best) {
+                if (distinct) runner = best;
+                best = total; bx = x; by = y;
+            } else if (distinct && total < runner) {
+                runner = total;
+            }
+        }
+    }
+    if (best > limit) return 0;
+    if (runner <= best + margin) return -1;
+    *outX = bx; *outY = by;
+    return 1;
+}
