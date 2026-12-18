@@ -96,7 +96,7 @@
       app.begin(.scroll, fromShortcut: true)
       let second = try XCTUnwrap(app.scrolling)
       try await waitUntil { second.status.summary.contains("280 px") }
-      second.end(true)
+      second.handle(.enter)
       try await waitUntil { app.scrolling == nil }
       let joined = try canvas(app)
       XCTAssertFalse(joined === c)

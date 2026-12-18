@@ -79,6 +79,7 @@ struct BindingKey {
   }
 }
 final class HotKeys: ObservableObject {
+  let scrollKeys = ScrollKeys()
   private var refs: [Action: EventHotKeyRef] = [:]
   private var handler: EventHandlerRef?
   @Published var failed = Set<Action>()
@@ -105,13 +106,16 @@ final class HotKeys: ObservableObject {
         let status = GetEventParameter(
           event, EventParamName(kEventParamDirectObject),
           EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
-        if status == noErr, key.signature == 0x5353_4854, let action = Action(rawValue: Int(key.id))
-        {
-          Unmanaged<HotKeys>.fromOpaque(opaque).takeUnretainedValue().invoke?(action)
+        guard status == noErr else { return OSStatus(eventNotHandledErr) }
+        let keys = Unmanaged<HotKeys>.fromOpaque(opaque).takeUnretainedValue()
+        if keys.scrollKeys.handle(key) { return noErr }
+        if key.signature == 0x5353_4854, let action = Action(rawValue: Int(key.id)) {
+          keys.invoke?(action)
           return noErr
         }
         return OSStatus(eventNotHandledErr)
       }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+    if handler != nil { scrollKeys.register = ScrollKeys.reserve }
     for action in Action.allCases { _ = set(action, action.shortcut) }
   }
   private func register(_ action: Action, _ value: String) -> EventHotKeyRef? {

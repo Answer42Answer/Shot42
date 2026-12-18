@@ -1,5 +1,6 @@
 #if DEBUG
   import AppKit
+  import Carbon.HIToolbox
   import SwiftUI
   import XCTest
 
@@ -176,6 +177,117 @@
       XCTAssertFalse(c.canStartScroll)
       c.controls.action?(.cancel)
       XCTAssertEqual(f.board.changeCount, untouched)
+    }
+
+    func testScrollHotKeysExitOrFinishWithoutPanelFocus() async throws {
+      let f = try Fixture()
+      defer { f.finish() }
+      let keys = f.app.keys.scrollKeys
+      var active = [ScrollKey: EventHotKeyID]()
+      keys.register = { key, id in
+        XCTAssertNil(active[key])
+        active[key] = id
+        return { active[key] = nil }
+      }
+      let untouched = f.board.changeCount
+      try f.drag(80, 130, 390, 365)
+      f.app.begin(.scroll, fromShortcut: true)
+      let session = try XCTUnwrap(f.app.scrolling)
+      XCTAssertFalse(session.panel.isKeyWindow)
+      XCTAssertFalse(session.status.panelKeysOnly)
+      XCTAssertEqual(Set(active.keys), Set(ScrollKey.allCases))
+      let oldEnter = try XCTUnwrap(active[.enter])
+      let escape = try XCTUnwrap(active[.escape])
+      XCTAssertFalse(keys.handle(EventHotKeyID(signature: 0x5353_4854, id: escape.id)))
+      XCTAssertTrue(keys.handle(escape))
+      XCTAssertTrue(active.isEmpty)
+      XCTAssertTrue(session.ended)
+      XCTAssertNil(f.app.scrolling)
+      XCTAssertNil(f.app.editor)
+      XCTAssertTrue(f.app.panels.isEmpty)
+      XCTAssertEqual(f.board.changeCount, untouched)
+      XCTAssertFalse(keys.handle(escape))
+
+      // A key queued just before cancellation must never complete a later capture.
+      f.app.panels = [f.panel]
+      let expected = try f.canvas.result().png
+      f.app.begin(.scroll, fromShortcut: true)
+      let next = try XCTUnwrap(f.app.scrolling)
+      XCTAssertFalse(keys.handle(oldEnter))
+      XCTAssertFalse(next.ended)
+      for _ in 0..<100 where !next.status.ready { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertTrue(next.status.ready)
+      let enter = try XCTUnwrap(active[.enter])
+      XCTAssertTrue(keys.handle(enter))
+      XCTAssertTrue(active.isEmpty, "Release before encoding or showing the editor")
+      XCTAssertFalse(keys.handle(enter))
+      for _ in 0..<100 where f.app.scrolling != nil { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertNil(f.app.scrolling)
+      XCTAssertEqual(f.board.data(forType: .png), expected)
+      XCTAssertNotNil(f.app.editor)
+    }
+
+    func testLocalScrollCommandsAndEarlyKeypadEnter() async throws {
+      let f = try Fixture()
+      defer { f.finish() }
+      var registered = Set<ScrollKey>()
+      f.app.keys.scrollKeys.register = { key, _ in
+        guard key != .keypadEnter else { return nil }
+        registered.insert(key)
+        return { registered.remove(key) }
+      }
+      try f.drag(80, 130, 390, 365)
+      f.app.begin(.scroll, fromShortcut: true)
+      let session = try XCTUnwrap(f.app.scrolling)
+      XCTAssertTrue(session.status.panelKeysOnly)
+      let original = try f.canvas.result().png
+      func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeats: Bool = false) throws
+        -> NSEvent
+      {
+        try XCTUnwrap(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: session.panel.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: repeats, keyCode: code))
+      }
+      XCTAssertNil(ScrollKey(event: try key(36, .command)))
+      XCTAssertNil(ScrollKey(event: try key(53, .option)))
+      XCTAssertNil(ScrollKey(event: try key(49)))
+      XCTAssertEqual(ScrollKey(event: try key(36)), .enter)
+      session.panel.sendEvent(try key(53, repeats: true))
+      XCTAssertFalse(session.ended)
+      XCTAssertFalse(session.status.ready)
+      session.panel.sendEvent(try key(76, .numericPad))
+      for _ in 0..<100 where f.app.scrolling != nil { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertNil(f.app.scrolling)
+      XCTAssertTrue(registered.isEmpty)
+      XCTAssertEqual(f.board.data(forType: .png), original)
+    }
+
+    func testLocalEscapeCancelsWithoutClipboardAndBackKeepsSelection() async throws {
+      let f = try Fixture()
+      defer { f.finish() }
+      let count = f.board.changeCount
+      try f.drag(100, 135, 360, 320)
+      f.app.begin(.scroll, fromShortcut: true)
+      let first = try XCTUnwrap(f.app.scrolling)
+      let bar = try XCTUnwrap(first.panel.contentView as? NSHostingView<ScrollBarView>)
+      XCTAssertEqual(bar.rootView.backTitle, "返回选区")
+      bar.rootView.cancel()
+      XCTAssertTrue(f.app.panels.first === f.panel)
+      f.app.begin(.scroll, fromShortcut: true)
+      let session = try XCTUnwrap(f.app.scrolling)
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [],
+          timestamp: 0, windowNumber: session.panel.windowNumber, context: nil,
+          characters: "\u{1b}",
+          charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+      session.panel.sendEvent(event)
+      XCTAssertNil(f.app.scrolling)
+      XCTAssertTrue(f.app.panels.isEmpty)
+      XCTAssertNil(f.app.editor)
+      XCTAssertEqual(f.board.changeCount, count)
     }
 
     func testBothToolbarsFitAtScreenEdges() async throws {

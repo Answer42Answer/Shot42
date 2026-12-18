@@ -133,6 +133,15 @@ final class ShotPanel: NSPanel {
   override var canBecomeKey: Bool { acceptsKeys }
   override var canBecomeMain: Bool { acceptsKeys }
   var escape: (() -> Void)?
+  var scrollKey: ((ScrollKey) -> Void)?
+  override func sendEvent(_ event: NSEvent) {
+    // A focused button must not turn Return into a click on the wrong action.
+    if let scrollKey, let key = ScrollKey(event: event) {
+      if !event.isARepeat { scrollKey(key) }
+      return
+    }
+    super.sendEvent(event)
+  }
   override func cancelOperation(_ sender: Any?) { escape?() }
   override func keyDown(with event: NSEvent) {
     if event.keyCode == 53 { escape?() } else { super.keyDown(with: event) }
@@ -258,6 +267,7 @@ final class ProgressModel: ObservableObject {
   @Published var label = "准备中…"
   @Published var problem = false
   @Published var ready = false
+  @Published var panelKeysOnly = false
   private var missedSince: TimeInterval?
 
   func receive(_ update: ScrollWorker.Update, at now: TimeInterval) {
@@ -285,6 +295,7 @@ struct ScrollBarView: View {
   @ObservedObject var status: ProgressModel
   let finish: () -> Void
   let cancel: () -> Void
+  var backTitle: String? = nil
   @Environment(\.accessibilityReduceTransparency) var solid
   var body: some View {
     HStack(spacing: 12) {
@@ -295,17 +306,25 @@ struct ScrollBarView: View {
         ProgressView().controlSize(.small)
       }
       VStack(alignment: .leading, spacing: 4) {
-        Text(status.summary).font(.headline).monospacedDigit()
-        Text(status.label).font(.callout).foregroundStyle(
+        HStack(spacing: 9) {
+          Text(status.summary).font(.headline).monospacedDigit()
+          Text("Esc 退出").font(.caption).foregroundStyle(.secondary)
+        }.lineLimit(1)
+        Text(status.panelKeysOnly && !status.problem ? "快捷键冲突，点工具条后再按键" : status.label).font(
+          .callout
+        ).foregroundStyle(
           status.problem ? Color.orange : .secondary
         ).lineLimit(2)
       }
       Spacer(minLength: 0)
-      Button("取消", action: cancel)
-      Button(status.problem ? "保留已拼接" : "完成", action: finish).buttonStyle(.borderedProminent).tint(
-        iris
-      ).disabled(
-        !status.ready)
+      Button(backTitle ?? "取消", action: cancel)
+      Button(action: finish) {
+        HStack(spacing: 5) {
+          Text(status.problem ? "保留已拼接" : "完成")
+          Image(systemName: "return").font(.caption).accessibilityHidden(true)
+        }
+      }.buttonStyle(.borderedProminent).tint(iris).disabled(!status.ready)
+        .help("按回车或小键盘 Enter 完成长截图")
     }.padding(.horizontal, 16).frame(width: 460, height: 70).shotGlass(22, solid: solid).padding(8)
   }
 }
@@ -317,9 +336,12 @@ struct ScrollBarView: View {
   let status = ProgressModel()
   var task: Task<Void, Never>?
   let worker = ScrollWorker()
-  var ended = false
+  private(set) var ended = false
+  private(set) var exitRequested = false
+  private var finishWhenReady = false
+  var onWillEnd: (() -> Void)?
   var onEnd: ((CGImage?) -> Void)?
-  init(source: ScrollSource) {
+  init(source: ScrollSource, backTitle: String? = nil) {
     self.source = source
     let screen = source.screen.visibleFrame
     let box = source.frame.intersection(screen)
@@ -341,10 +363,28 @@ struct ScrollBarView: View {
     panel.isMovableByWindowBackground = true
     panel.contentView = NSHostingView(
       rootView: ScrollBarView(
-        status: status, finish: { [weak self] in self?.end(true) },
-        cancel: { [weak self] in self?.end(false) }))
-    panel.escape = { [weak self] in self?.end(false) }
+        status: status, finish: { [weak self] in self?.handle(.enter) },
+        cancel: { [weak self] in self?.end(false) }, backTitle: backTitle))
+    panel.escape = { [weak self] in self?.handle(.escape) }
+    panel.scrollKey = { [weak self] in self?.handle($0) }
   }
+
+  func handle(_ key: ScrollKey) {
+    guard !ended else { return }
+    switch key {
+    case .escape:
+      // Esc leaves the entire capture. The back button restores a prior selection.
+      exitRequested = true
+      end(false)
+    case .enter, .keypadEnter:
+      if status.ready {
+        end(true)
+      } else if !status.problem {
+        finishWhenReady = true
+      }
+    }
+  }
+
   func start(firstFrame: CGImage? = nil) {
     task = Task { [weak self] in
       var seed = firstFrame
@@ -366,6 +406,10 @@ struct ScrollBarView: View {
           guard !Task.isCancelled else { return }
           let now = ProcessInfo.processInfo.systemUptime
           self.status.receive(update, at: now)
+          if self.finishWhenReady && self.status.ready {
+            self.end(true)
+            return
+          }
           // Budget capture and matching together instead of adding a full sleep
           // after each frame. Keep enough overlap during trackpad momentum.
           let interval = update.delta == 0 && update.thumbnail == nil ? 0.10 : 0.065
@@ -383,6 +427,8 @@ struct ScrollBarView: View {
   func end(_ keep: Bool) {
     guard !ended else { return }
     ended = true
+    onWillEnd?()
+    onWillEnd = nil
     task?.cancel()
     panel.orderOut(nil)
     border.orderOut(nil)

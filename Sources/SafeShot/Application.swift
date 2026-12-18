@@ -164,7 +164,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     alert.window.level = .popUpMenu
     alert.addButton(withTitle: "继续使用")
     alert.addButton(withTitle: "退出")
-    return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    // A modal confirmation must have normal access to Return and Escape.
+    keys.scrollKeys.stop()
+    if alert.runModal() == .alertSecondButtonReturn { return .terminateNow }
+    if let scrolling, !scrolling.ended { bindScrollKeys(scrolling) }
+    return .terminateCancel
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
@@ -582,12 +586,19 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     NSCursor.arrow.set()
     if restoreFocus { returnFocus() }
   }
+  private func bindScrollKeys(_ session: ScrollSession) {
+    let registered = keys.scrollKeys.start { [weak session] key in session?.handle(key) }
+    session.status.panelKeysOnly = !registered
+    session.onWillEnd = { [weak keys] in keys?.scrollKeys.stop() }
+  }
+
   private func startScroll(_ source: ScrollSource, firstFrame: CGImage? = nil) {
     guard source.isCurrent else {
       feedback("显示器已改变")
       return
     }
-    let session = ScrollSession(source: source)
+    let backTitle = firstFrame == nil ? nil : (editor == nil ? "返回选区" : "返回大图")
+    let session = ScrollSession(source: source, backTitle: backTitle)
     // Retain the original editor while stitching so cancel restores the same placement and zoom.
     if let editor {
       editor.orderOut(nil)
@@ -600,7 +611,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     session.onEnd = { [weak self, weak session] image in
       guard let self, let session, self.scrolling === session else { return }
       self.scrolling = nil
-      if let image {
+      if session.exitRequested {
+        self.closeCapture()
+      } else if let image {
         self.completeCapture(image, on: source.screen)
       } else if let editor = self.editor {
         self.presentShot(editor, .editor)
@@ -611,9 +624,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         self.returnFocus()
       }
     }
+    bindScrollKeys(session)
     presentShot(session.border, .reveal)
     presentShot(session.panel, .scrollControls)
-    if NSApp.isActive { returnToApp?.activate(options: []) }
+    if !session.status.panelKeysOnly && NSApp.isActive { returnToApp?.activate(options: []) }
     session.start(firstFrame: firstFrame)
   }
 
