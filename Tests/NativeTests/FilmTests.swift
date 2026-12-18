@@ -263,17 +263,35 @@ final class FilmTests: XCTestCase {
     } catch { XCTAssertTrue(error.localizedDescription.contains("第一帧")) }
   }
 
-  func testPostTrackingCutoffRespectsEarlierEdits() throws {
-    var edits = FilmEdits(duration: 8, audio: [])
+  func testPostTrackingNeverChangesPreviousCutsOrAudio() throws {
+    var edits = FilmEdits(duration: 8, audio: [.microphone])
     try edits.apply(2, 4, keep: false)
-    var path = ShieldPath(samples: [.init(time: 0, box: Self.box)], lostAt: 5)
+    let spans = edits.spans
+    let path = ShieldPath(
+      samples: [
+        .init(time: 0, box: Self.box), .init(time: 0.01, box: FilmMask.unit),
+        .init(time: 4, box: Self.box), .init(time: 5, box: FilmMask.unit),
+      ], gaps: [.init(start: 0.01, end: 2), .init(start: 5, end: 8)])
     try edits.addTrack(path)
-    XCTAssertEqual(edits.duration, 3)
+    XCTAssertEqual(edits.spans, spans)
+    XCTAssertEqual(edits.enabled, [.microphone])
+    XCTAssertEqual(edits.duration, 6)
     XCTAssertEqual(edits.sourceTime(2.5), 4.5)
-    XCTAssertEqual(try edits.boxes(at: edits.duration), [Self.box])
-    path.lostAt = 0.01
-    XCTAssertThrowsError(try edits.addTrack(path))
-    XCTAssertEqual(edits.duration, 3)
+    XCTAssertEqual(try edits.boxes(at: 2.5), [Self.box])
+    XCTAssertEqual(try edits.boxes(at: edits.duration), [FilmMask.unit])
+    XCTAssertEqual(edits.reviewGaps.map(\.start), [0.01, 3])
+    try edits.apply(3.5, 4.5, keep: false)
+    XCTAssertEqual(edits.reviewGaps.count, 3)
+    let gap = edits.reviewGaps[1]
+    try edits.tracks[0].repair(
+      gap.source,
+      with: ShieldPath(samples: [
+        .init(time: gap.source.start, box: Self.box)
+      ]))
+    XCTAssertEqual(try edits.boxes(at: 3.2), [Self.box])
+    XCTAssertEqual(try edits.boxes(at: 4.1), [FilmMask.unit])
+    XCTAssertEqual(edits.reviewGaps.count, 2)
+    XCTAssertEqual(edits.duration, 5)
   }
 
   static func sample(_ start: Double, frequency: Double) throws -> CMSampleBuffer {
@@ -343,14 +361,19 @@ final class FilmTests: XCTestCase {
     if system { XCTAssertGreaterThan(sound, 0.035) } else { XCTAssertLessThan(sound, 0.005) }
   }
 
-  private func recordedSample() async throws -> FilmTake {
+  private func recordedSample(
+    missing: IndexSet = [], jumpAt: Int = 60, secret: UInt8 = 100, newColor: UInt8? = nil
+  ) async throws -> FilmTake {
     let capture = try FilmCapture(
       size: CGSize(width: 480, height: 270), options: RecordOptions(mic: true, system: true),
       reference: nil)
     let start = hostSeconds() - 2
     for i in 0..<60 {
       let t = start + Double(i) / 30
-      try capture.push(Self.buffer(x: 48 + i), hostTime: t)
+      try capture.push(
+        Self.buffer(
+          x: 48 + i + (i >= jumpAt ? 200 : 0), secret: (i >= jumpAt ? newColor : nil) ?? secret,
+          show: !missing.contains(i)), hostTime: t)
       capture.consumeAudio(try Self.sample(t, frequency: 440), kind: .microphone)
       capture.consumeAudio(try Self.sample(t, frequency: 660), kind: .system)
       try await Task.sleep(for: .milliseconds(6))
@@ -419,12 +442,173 @@ final class FilmTests: XCTestCase {
     XCTAssertFalse(model.canDelete)
   }
 
+  func testPostGuardsEveryNearbyFrameButExcludesDeletedGaps() throws {
+    let right = Self.box.offsetBy(dx: 0.6, dy: 0)
+    let path = ShieldPath(
+      samples: [
+        .init(time: 0, box: Self.box), .init(time: 0.491, box: right),
+        .init(time: 0.493, box: Self.box), .init(time: 0.5, box: FilmMask.unit),
+        .init(time: 0.8, box: right),
+      ], gaps: [.init(start: 0.5, end: 0.8)])
+    var edits = FilmEdits(duration: 1, audio: [])
+    try edits.addTrack(path)
+    XCTAssertEqual(try edits.boxes(at: 0.48, tolerance: 0.04), [FilmMask.unit])
+    try edits.apply(0.5, 0.8, keep: false)
+    XCTAssertTrue(edits.reviewGaps.isEmpty)
+    XCTAssertEqual(try edits.boxes(at: 0.49, tolerance: 0.008), [Self.box, right])
+    XCTAssertEqual(try edits.boxes(at: 0.5, tolerance: 0.03), [Self.box, right])
+    XCTAssertEqual(try edits.boxes(at: 0.7, tolerance: 0.03), [right])
+  }
+
+  @MainActor func testPostCanReanchorAfterAppearanceChangeWithoutExposingPrefix() async throws {
+    let take = try await recordedSample(
+      missing: IndexSet(integersIn: 12..<24), jumpAt: 24, secret: 0, newColor: 255)
+    let model = try await StudioModel.create(take)
+    defer { model.close() }
+    let fixed = FilmMask(rect: CGRect(x: 0.7, y: 0.65, width: 0.1, height: 0.1))
+    model.addMask(fixed)
+    try await settle(model)
+    model.choose(.follow)
+    model.addMask(FilmMask(rect: Self.box, follows: true))
+    try await settle(model)
+    let gap = try XCTUnwrap(model.nextGap)
+    XCTAssertEqual(gap.start, 0.4, accuracy: 0.04)
+    XCTAssertEqual(gap.end, 2, accuracy: 0.04)
+    let review = try await model.reviewMix(for: gap)
+    XCTAssertNotNil(review.video, "Other masks must stay active during review")
+    let rect = Self.box.offsetBy(dx: 224.0 / 480, dy: 0)
+    model.repair(gap, mask: FilmMask(rect: rect, follows: true), from: 0.8 - gap.start)
+    try await settle(model)
+    XCTAssertEqual(model.duration, 2, accuracy: 0.005)
+    XCTAssertEqual(model.reviewGaps.count, 1)
+    XCTAssertEqual(try XCTUnwrap(model.nextGap).end, 0.8, accuracy: 0.04)
+    XCTAssertEqual(try model.edits.boxes(at: 0.6), [FilmMask.unit])
+    let boxes = try model.edits.boxes(at: 1.8)
+    XCTAssertTrue(boxes.contains(fixed.rect))
+    XCTAssertTrue(boxes.contains { $0.width < 0.35 && $0.contains(CGPoint(x: 0.74, y: 0.25)) })
+    model.undo()
+    try await settle(model)
+    XCTAssertEqual(try model.edits.boxes(at: 1.8), [FilmMask.unit])
+  }
+
+  func testPostTrackingSkipsDeletedFramesAndReacquiresAcrossCut() async throws {
+    let take = try await recordedSample(missing: IndexSet(integersIn: 12..<24), jumpAt: 24)
+    var edits = FilmEdits(duration: 2, audio: [.system, .microphone])
+    try edits.apply(0.385, 0.815, keep: false)
+    let path = try await ShieldPath.analyze(
+      take.workspace.source, box: Self.box, spans: edits.spans
+    ) { _ in }
+    XCTAssertTrue(path.gaps.isEmpty, "\(path.gaps)")
+    XCTAssertFalse(path.samples.contains { $0.time >= 0.385 && $0.time < 0.815 })
+    try edits.addTrack(path)
+    XCTAssertEqual(edits.duration, 1.57, accuracy: 0.001)
+    let moved = try XCTUnwrap(edits.boxes(at: 0.39).first)
+    XCTAssertTrue(moved.contains(CGPoint(x: 0.68, y: 0.25)))
+    XCTAssertLessThan(moved.width, 0.35)
+    let mix = try await FilmMix.make(take, edits)
+    let url = take.workspace.folder.appendingPathComponent("tracked-after-cut.mp4")
+    try await mix.export(to: url) { _ in }
+    let exported = AVURLAsset(url: url)
+    let length = try await exported.load(.duration)
+    let tones = try await exported.loadTracks(withMediaType: .audio)
+    XCTAssertEqual(length.seconds, 1.57, accuracy: 0.04)
+    try verifyTones(exported, XCTUnwrap(tones.first), system: true)
+    print("POST CUT decoded audio, duration \(length.seconds)")
+  }
+
+  @MainActor func testPostTrackingRecoversAndExportsThroughFinalGap() async throws {
+    var missing = IndexSet(integersIn: 12..<24)
+    missing.insert(integersIn: 48..<60)
+    let take = try await recordedSample(missing: missing, jumpAt: 24, secret: 0)
+    let model = try await StudioModel.create(take)
+    defer { model.close() }
+    model.lower = 0.17
+    model.upper = 1.77
+    model.choose(.follow)
+    model.addMask(FilmMask(rect: Self.box, follows: true))
+    try await settle(model)
+    XCTAssertEqual(model.lower, 0.17)
+    XCTAssertEqual(model.upper, 1.77)
+    XCTAssertEqual(model.duration, 2, accuracy: 0.005)
+    XCTAssertEqual(model.edits.enabled, [.microphone, .system])
+    let gaps = model.reviewGaps
+    XCTAssertEqual(gaps.count, 2, "\(gaps)")
+    guard gaps.count == 2 else { return }
+    XCTAssertEqual(gaps[0].start, 0.4, accuracy: 0.04)
+    XCTAssertEqual(gaps[0].end, 0.8, accuracy: 0.04)
+    XCTAssertEqual(gaps[1].start, 1.6, accuracy: 0.04)
+    XCTAssertEqual(gaps[1].end, 2, accuracy: 0.005)
+    XCTAssertEqual(try model.edits.boxes(at: 0.6), [FilmMask.unit])
+    XCTAssertEqual(try model.edits.boxes(at: 1.91), [FilmMask.unit])
+    let moved = try XCTUnwrap(model.edits.boxes(at: 1.2).first)
+    XCTAssertTrue(moved.contains(CGPoint(x: 0.70, y: 0.25)))
+    XCTAssertLessThan(moved.width, 0.35)
+    let mix = try await FilmMix.make(take, model.edits)
+    let dst = take.workspace.folder.appendingPathComponent("follow.mp4")
+    try await mix.export(to: dst) { _ in }
+    let asset = AVURLAsset(url: dst)
+    let duration = try await asset.load(.duration)
+    XCTAssertEqual(duration.seconds, 2, accuracy: 0.04)
+    let sounds = try await asset.loadTracks(withMediaType: .audio)
+    try verifyTones(asset, XCTUnwrap(sounds.first), system: true)
+    let video = try await asset.loadTracks(withMediaType: .video)
+    let reader = try AVAssetReader(asset: asset)
+    let decoder = AVAssetReaderTrackOutput(
+      track: try XCTUnwrap(video.first),
+      outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    reader.add(decoder)
+    XCTAssertTrue(reader.startReading())
+    var times = [Double]()
+    while let sample = decoder.copyNextSampleBuffer(), let frame = sample.imageBuffer {
+      let t = sample.presentationTimeStamp.seconds
+      times.append(t)
+      CVPixelBufferLockBaseAddress(frame, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+      let p = CVPixelBufferGetBaseAddress(frame)!.assumingMemoryBound(to: UInt8.self)
+      let row = CVPixelBufferGetBytesPerRow(frame)
+      let background = p[row * 235 + 25 * 4 + 2]
+      if (0.47...0.73).contains(t) || t >= 1.7 {
+        XCTAssertLessThan(background, 235, "missing cover at \(t)")
+      } else if t < 0.3 || (0.90...1.50).contains(t) {
+        XCTAssertGreaterThan(background, 240, "unnecessary full-frame cover at \(t)")
+        let x = 48 + Int((t * 30).rounded()) + (t >= 0.8 ? 200 : 0)
+        XCTAssertTrue(
+          (x + 2...x + 101).allSatisfy { p[row * 60 + $0 * 4 + 2] > 45 }, "unmasked at \(t)")
+      }
+    }
+    XCTAssertEqual(reader.status, .completed)
+    XCTAssertGreaterThan(times.count, 52)
+    XCTAssertGreaterThan(try XCTUnwrap(times.last), 1.93)
+    print("POST decoded \(times.count) frames, duration \(duration.seconds), gaps \(gaps)")
+    let review = try await model.reviewMix(for: gaps[0])
+    XCTAssertNil(review.mix)
+    XCTAssertEqual(review.duration, 0.4, accuracy: 0.04)
+    let strip = try await review.strip(count: 3)
+    XCTAssertEqual(strip.count, 3)
+    model.repair(gaps[0], mask: FilmMask(rect: Self.box))
+    try await settle(model)
+    XCTAssertEqual(model.reviewGaps.count, 1)
+    XCTAssertEqual(try model.edits.boxes(at: 0.6), [Self.box])
+    XCTAssertEqual(try model.edits.boxes(at: 1.9), [FilmMask.unit])
+    model.undo()
+    try await settle(model)
+    XCTAssertEqual(model.reviewGaps.count, 2)
+    model.redo()
+    try await settle(model)
+    model.repair(gaps[1], mask: nil)
+    try await settle(model)
+    XCTAssertTrue(model.reviewGaps.isEmpty)
+    XCTAssertTrue(try model.edits.boxes(at: 1.9).isEmpty)
+    XCTAssertEqual(model.duration, 2, accuracy: 0.005)
+    XCTAssertEqual(model.edits.enabled, [.microphone, .system])
+  }
+
   func testMovieWithTwoAudioSourcesCutAndRedaction() async throws {
     let take = try await recordedSample()
     XCTAssertEqual(take.audio.count, 2)
     XCTAssertTrue(take.warnings.isEmpty)
     let path = try await ShieldPath.analyze(take.workspace.source, box: Self.box) { _ in }
-    XCTAssertNil(path.lostAt)
+    XCTAssertTrue(path.gaps.isEmpty, "\(path.gaps)")
     XCTAssertGreaterThan(path.samples.count, 20)
     var edits = FilmEdits(duration: 2, audio: [.system, .microphone])
     try edits.apply(0.4, 1.2, keep: false)

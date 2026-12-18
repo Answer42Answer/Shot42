@@ -69,9 +69,8 @@ final class FilmTracker {
   private let original: CGRect
   private let motion: WindowMotion
   private var velocity = CGPoint.zero
-  private var reference: [Int] { motion.reference }
   private(set) var lost = false
-  private var contrast = 0
+  private(set) var ambiguous = false
 
   init(box: CGRect, referenceImage: CGImage) throws {
     guard FilmMask(rect: box).valid else { throw FilmError("追踪框无效。") }
@@ -84,9 +83,7 @@ final class FilmTracker {
     request = VNTrackObjectRequest(
       detectedObjectObservation: VNDetectedObjectObservation(boundingBox: FilmMask.flip(box)))
     request.trackingLevel = .accurate
-    let mean = reference.reduce(0, +) / reference.count
-    contrast = reference.reduce(0) { $0 + abs($1 - mean) }
-    guard (reference.max() ?? 0) - (reference.min() ?? 0) >= 28 else {
+    guard patch.variation >= 28 else {
       throw FilmError("追踪目标缺少明显特征，请扩大选框或改用固定遮挡。")
     }
     try sequence.perform([request], on: referenceImage)
@@ -95,25 +92,15 @@ final class FilmTracker {
     }
   }
 
-  private func matches(_ buffer: CVPixelBuffer, _ box: CGRect, precise: Bool) -> Bool {
-    guard FilmMask(rect: box).valid, let values = motion.signature(in: buffer, at: box) else {
-      return false
-    }
-    let difference = zip(reference, values).reduce(0) { $0 + abs($1.0 - $1.1) }
-    // Keep flat areas from matching a mostly white field after the text has gone.
-    let variation = (values.max() ?? 0) - (values.min() ?? 0)
-    guard variation >= 20 else { return false }
-    if precise { return difference <= min(reference.count * 6, contrast / 4) }
-    return difference <= min(reference.count * 32, max(reference.count * 4, contrast))
-  }
-
-  func next(_ buffer: CVPixelBuffer) -> CGRect? {
-    let recovering = lost
+  func next(_ buffer: CVPixelBuffer, afterCut: Bool = false) -> CGRect? {
+    // The frame on the other side of a cut is not a motion prediction.
+    let recovering = lost || afterCut
     lost = true
+    ambiguous = false
     do {
       // Screen content often stays still for minutes. In particular, a screenshot
       // followed by an identical stream frame need not produce a Vision motion result.
-      if !recovering, matches(buffer, previous, precise: true) {
+      if !recovering, motion.matches(buffer, previous, precise: true) {
         lost = false
         return previous.insetBy(dx: -original.width * 0.12, dy: -original.height * 0.15)
           .intersection(FilmMask.unit)
@@ -121,7 +108,7 @@ final class FilmTracker {
       switch motion.locate(in: buffer, near: previous, recovering: recovering) {
       case .found(let box):
         // Independently verify the whole patch before accepting sparse color probes.
-        if matches(buffer, box, precise: recovering) {
+        if motion.matches(buffer, box, precise: recovering) {
           velocity = CGPoint(x: box.midX - previous.midX, y: box.midY - previous.midY)
           previous = box
           request.inputObservation = VNDetectedObjectObservation(boundingBox: FilmMask.flip(box))
@@ -129,7 +116,9 @@ final class FilmTracker {
           return box.insetBy(dx: -original.width * 0.12, dy: -original.height * 0.15)
             .intersection(FilmMask.unit)
         }
-      case .ambiguous: return nil
+      case .ambiguous:
+        ambiguous = true
+        return nil
       case .missing: break
       }
       guard !recovering else { return nil }
@@ -151,8 +140,8 @@ final class FilmTracker {
       let span = previous.union(next).insetBy(
         dx: -original.width * 0.12, dy: -original.height * 0.15)
       guard
-        matches(buffer, next, precise: false)
-          || (span.contains(predicted) && matches(buffer, predicted, precise: false))
+        motion.matches(buffer, next, precise: false)
+          || (span.contains(predicted) && motion.matches(buffer, predicted, precise: false))
       else { return nil }
       velocity = CGPoint(x: next.midX - previous.midX, y: next.midY - previous.midY)
       request.inputObservation = result

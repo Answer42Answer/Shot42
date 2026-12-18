@@ -50,6 +50,30 @@ import XCTest
     context.flush()
     return b
   }
+  func testEditTrackerRequiresAgreementDuringOcclusionAndAfterCuts() async throws {
+    _ = NSApplication.shared
+    let start = CGPoint(x: 125, y: 230)
+    let end = CGPoint(x: 980, y: 128)
+    let ci = CIImage(cvPixelBuffer: try frame([start]))
+    let image = try XCTUnwrap(CIContext().createCGImage(ci, from: ci.extent))
+    let tracker = try EditTracker(box: box(at: start), image: image)
+    XCTAssertNil(try tracker.next(frame([start, end]), afterCut: true))
+    XCTAssertNil(try tracker.next(frame([]), afterCut: false))
+    let occluded = try frame([end])
+    CVPixelBufferLockBaseAddress(occluded, [])
+    let bytes = CVPixelBufferGetBaseAddress(occluded)!
+    let stride = CVPixelBufferGetBytesPerRow(occluded)
+    // A floating control obscures the middle of the label after a jump.
+    for y in Int(end.y)..<Int(end.y + 54) {
+      memset(bytes + y * stride + Int(end.x + 88) * 4, 0x40, 68 * 4)
+    }
+    CVPixelBufferUnlockBaseAddress(occluded, [])
+    let found = try XCTUnwrap(tracker.next(occluded, afterCut: false))
+    XCTAssertTrue(found.contains(box(at: end)))
+    XCTAssertLessThan(found.width, box(at: end).width * 1.5)
+    XCTAssertTrue(try XCTUnwrap(tracker.next(frame([end]), afterCut: false)).contains(box(at: end)))
+  }
+
   func testMovingWindowTextAndAmbiguousRecovery() async throws {
     _ = NSApplication.shared
     let start = CGPoint(x: 125, y: 230)

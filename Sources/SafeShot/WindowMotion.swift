@@ -9,7 +9,9 @@ struct WindowMotion {
     case found(CGRect)
     case ambiguous, missing
   }
-  let reference: [Int]
+  private let reference: [Int]
+  private let deviation: Int
+  let variation: Int
   private let probes: [SSProbe]
   private let width, height, patchWidth, patchHeight: Int
   private let box: CGRect
@@ -31,6 +33,9 @@ struct WindowMotion {
       let patch = try? Raster(crop)
     else { return nil }
     reference = Self.signature(patch.bytes, stride: patch.w * 4, w: patch.w, h: patch.h)
+    let average = reference.reduce(0, +) / reference.count
+    deviation = reference.reduce(0) { $0 + abs($1 - average) }
+    variation = (reference.max() ?? 0) - (reference.min() ?? 0)
     width = image.width
     height = image.height
     patchWidth = patch.w
@@ -91,7 +96,19 @@ struct WindowMotion {
     return values.map { $0 / 64 }
   }
 
-  func signature(in buffer: CVPixelBuffer, at box: CGRect) -> [Int]? {
+  func matches(_ buffer: CVPixelBuffer, _ box: CGRect, precise: Bool) -> Bool {
+    guard FilmMask(rect: box).valid, let values = signature(in: buffer, at: box) else {
+      return false
+    }
+    let difference = zip(reference, values).reduce(0) { $0 + abs($1.0 - $1.1) }
+    // Keep flat areas from matching a mostly white field after the text has gone.
+    let variation = (values.max() ?? 0) - (values.min() ?? 0)
+    guard variation >= 20 else { return false }
+    if precise { return difference <= min(reference.count * 6, deviation / 4) }
+    return difference <= min(reference.count * 32, max(reference.count * 4, deviation))
+  }
+
+  private func signature(in buffer: CVPixelBuffer, at box: CGRect) -> [Int]? {
     guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
       CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
       CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess
@@ -133,5 +150,62 @@ struct WindowMotion {
       dx: (CGFloat(x) - origin.x) / CGFloat(width),
       dy: (CGFloat(y) - origin.y) / CGFloat(height))
     return .found(translated.intersection(FilmMask.unit))
+  }
+}
+
+// Editing has a second chance to verify a partially occluded target. A cursor
+// or caret can invalidate the complete patch while two separated details still
+// identify the same translation. Never extrapolate through a failed match.
+final class EditTracker {
+  private let primary: FilmTracker
+  private let box: CGRect
+  private let size: CGSize
+  private let details: [(rect: CGRect, patch: WindowMotion)]
+
+  init(box: CGRect, image: CGImage) throws {
+    primary = try FilmTracker(box: box, referenceImage: image)
+    self.box = box
+    size = CGSize(width: image.width, height: image.height)
+    let horizontal = box.width * size.width >= box.height * size.height
+    var parts = [(CGRect, WindowMotion)]()
+    for i in 0..<3 {
+      var rect = box
+      if horizontal {
+        rect.size.width /= 3
+        rect.origin.x += CGFloat(i) * rect.width
+      } else {
+        rect.size.height /= 3
+        rect.origin.y += CGFloat(i) * rect.height
+      }
+      guard rect.width * size.width >= 10, rect.height * size.height >= 10,
+        let patch = WindowMotion(image: image, box: rect),
+        patch.variation >= 32
+      else { continue }
+      parts.append((rect, patch))
+    }
+    details = parts
+  }
+
+  func next(_ buffer: CVPixelBuffer, afterCut: Bool) -> CGRect? {
+    if let match = primary.next(buffer, afterCut: afterCut) { return match }
+    guard !primary.ambiguous, details.count >= 2 else { return nil }
+    var votes = [CGPoint]()
+    for (i, detail) in details.enumerated() {
+      if votes.count + details.count - i < 2 { return nil }
+      let (rect, patch) = detail
+      guard case .found(let found) = patch.locate(in: buffer, near: rect, recovering: true),
+        patch.matches(buffer, found, precise: true)
+      else { continue }
+      let shift = CGPoint(x: found.minX - rect.minX, y: found.minY - rect.minY)
+      if let first = votes.first,
+        abs(first.x - shift.x) * size.width > 2 || abs(first.y - shift.y) * size.height > 2
+      {
+        return nil
+      }
+      votes.append(shift)
+    }
+    guard votes.count >= 2, let delta = votes.first else { return nil }
+    return box.offsetBy(dx: delta.x, dy: delta.y)
+      .insetBy(dx: -box.width * 0.12, dy: -box.height * 0.15).intersection(FilmMask.unit)
   }
 }

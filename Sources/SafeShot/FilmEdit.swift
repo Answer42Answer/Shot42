@@ -5,72 +5,150 @@ import Foundation
 struct ShieldPath {
   struct Sample {
     let time: Double
-    let box: CGRect
+    // Missing observations always use an opaque full-frame cover. Only an
+    // explicitly reviewed "no target" interval is allowed to have no box.
+    let box: CGRect?
   }
   var samples: [Sample] = []
-  var lostAt: Double?
-  func at(_ t: Double) -> CGRect {
-    guard !samples.isEmpty, t.isFinite, t >= 0 else { return FilmMask.unit }
-    if let lostAt, t >= lostAt - 0.001 { return FilmMask.unit }
+  var gaps: [FilmEdits.Span] = []
+
+  // Include every sample that could supply this composition frame, even for
+  // variable frame rates. Keep distant rectangles separate across jumps.
+  func collect(from start: Double, through end: Double, into boxes: inout [CGRect]) {
     var lo = 0
     var hi = samples.count
     while lo < hi {
       let m = (lo + hi) / 2
-      if samples[m].time <= t { lo = m + 1 } else { hi = m }
+      if samples[m].time <= start { lo = m + 1 } else { hi = m }
     }
-    // Cover both neighbouring decoded observations at frame-rate conversions.
-    return samples[max(0, lo - 1)].box.union(samples[min(samples.count - 1, lo)].box)
-      .intersection(FilmMask.unit)
+    guard lo > 0 else {
+      boxes = [FilmMask.unit]
+      return
+    }
+    var index = lo - 1
+    while index < samples.count && samples[index].time <= end {
+      if let box = samples[index].box {
+        if box == FilmMask.unit {
+          boxes = [FilmMask.unit]
+          return
+        }
+        if !boxes.contains(box) { boxes.append(box) }
+      }
+      index += 1
+    }
   }
 
   static func analyze(
-    _ url: URL, box: CGRect, from start: Double = 0, progress: @escaping (Double) -> Void
+    _ url: URL, box: CGRect, spans requested: [FilmEdits.Span]? = nil,
+    progress: @escaping (Double) -> Void
   ) async throws -> ShieldPath {
     let asset = AVURLAsset(url: url)
-    let duration = try await asset.load(.duration).seconds
     guard let track = try await asset.loadTracks(withMediaType: .video).first else {
       throw ShotError.lost
     }
-    let reader = try AVAssetReader(asset: asset)
-    if start > 0 { reader.timeRange = CMTimeRange(start: filmTime(start), end: filmTime(duration)) }
-    let output = AVAssetReaderTrackOutput(
-      track: track,
-      outputSettings: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-      ])
-    output.alwaysCopiesSampleData = false
-    guard reader.canAdd(output) else { throw FilmError("此视频无法读取。") }
-    reader.add(output)
-    guard reader.startReading() else { throw reader.error ?? ShotError.lost }
-    defer { if reader.status == .reading { reader.cancelReading() } }
+    let available = try await track.load(.timeRange)
+    let spans = requested ?? [.init(start: available.start.seconds, end: available.end.seconds)]
+    let duration = spans.reduce(0) { $0 + $1.length }
+    guard !spans.isEmpty, duration.isFinite, duration > 0 else { throw ShotError.lost }
     var result = ShieldPath()
-    var tracker: FilmTracker?
+    var tracker: EditTracker?
     let context = CIContext(options: [.cacheIntermediates: false])
-    while let sample = output.copyNextSampleBuffer() {
+    var completed = 0.0
+    // Decode only the intervals that are still in the edit. Keep original
+    // timestamps so a later trim, undo or redo doesn't move a mask.
+    for span in spans {
       try Task.checkCancellation()
-      guard let buffer = sample.imageBuffer else { throw ShotError.lost }
-      let time = sample.presentationTimeStamp.seconds
-      let target: CGRect? = try autoreleasepool {
-        if let tracker { return tracker.next(buffer) }
-        let ci = CIImage(cvPixelBuffer: buffer)
-        guard let first = context.createCGImage(ci, from: ci.extent) else { throw ShotError.render }
-        tracker = try FilmTracker(box: box, referenceImage: first)
-        return box
+      let reader = try AVAssetReader(asset: asset)
+      reader.timeRange = CMTimeRange(start: filmTime(span.start), end: filmTime(span.end))
+      let output = AVAssetReaderTrackOutput(
+        track: track,
+        outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+      output.alwaysCopiesSampleData = false
+      guard reader.canAdd(output) else { throw FilmError("此视频无法读取。") }
+      reader.add(output)
+      guard reader.startReading() else { throw reader.error ?? ShotError.lost }
+      defer { if reader.status == .reading { reader.cancelReading() } }
+      var firstInSpan = true
+      var missingSince: Double?
+      while let sample = output.copyNextSampleBuffer() {
+        try Task.checkCancellation()
+        guard let buffer = sample.imageBuffer else { throw ShotError.lost }
+        let pts = sample.presentationTimeStamp.seconds
+        guard pts.isFinite else { throw ShotError.lost }
+        if pts >= span.end { continue }
+        let time = firstInSpan ? span.start : max(span.start, pts)
+        let target: CGRect? = try autoreleasepool {
+          if let tracker { return tracker.next(buffer, afterCut: firstInSpan) }
+          // WindowMotion compares raw decoded BGRA bytes. Tag the reference as
+          // sRGB so creating its CGImage doesn't apply a video transfer curve
+          // to just the first frame, making even identical patches disagree.
+          let ci = CIImage(
+            cvPixelBuffer: buffer, options: [.colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+          guard let first = context.createCGImage(ci, from: ci.extent) else {
+            throw ShotError.render
+          }
+          tracker = try EditTracker(box: box, image: first)
+          return box
+        }
+        firstInSpan = false
+        if target == nil {
+          if missingSince == nil { missingSince = time }
+        } else if let start = missingSince {
+          result.gaps.append(.init(start: start, end: time))
+          missingSince = nil
+        }
+        result.samples.append(.init(time: time, box: target ?? FilmMask.unit))
+        if result.samples.count % 6 == 0 {
+          progress(min(1, (completed + time - span.start) / duration))
+        }
       }
-      guard let target else {
-        result.lostAt = time
-        return result
+      guard reader.status == .completed else { throw reader.error ?? ShotError.lost }
+      if firstInSpan {
+        result.samples.append(.init(time: span.start, box: FilmMask.unit))
+        missingSince = span.start
       }
-      result.samples.append(.init(time: time, box: target))
-      if result.samples.count % 6 == 0 {
-        progress(min(1, max(0, (time - start) / max(0.001, duration - start))))
+      if let start = missingSince {
+        result.gaps.append(.init(start: start, end: span.end))
       }
+      completed += span.length
     }
-    guard reader.status == .completed, !result.samples.isEmpty else {
-      throw reader.error ?? ShotError.lost
-    }
+    guard tracker != nil else { throw ShotError.lost }
+    progress(1)
     return result
   }
+
+  // Replace exactly the reviewed interval. If a subsequent cut split the
+  // original gap, the other side is still protected and flagged for review.
+  mutating func repair(_ range: FilmEdits.Span, with patch: ShieldPath) throws {
+    guard let original = gaps.first(where: { $0.start <= range.start && $0.end >= range.end }),
+      range.end > range.start, patch.samples.first?.time == range.start,
+      patch.samples.allSatisfy({ $0.time >= range.start && $0.time < range.end })
+    else { throw FilmError("选段已变化，请重新选择需要复核的片段。") }
+    samples.removeAll { $0.time >= range.start && $0.time < range.end }
+    if range.end < original.end && !samples.contains(where: { $0.time == range.end }) {
+      samples.append(.init(time: range.end, box: FilmMask.unit))
+    }
+    samples += patch.samples
+    samples.sort { $0.time < $1.time }
+    var remaining = patch.gaps
+    for gap in gaps {
+      if gap.end <= range.start || gap.start >= range.end {
+        remaining.append(gap)
+      } else {
+        if gap.start < range.start { remaining.append(.init(start: gap.start, end: range.start)) }
+        if gap.end > range.end { remaining.append(.init(start: range.end, end: gap.end)) }
+      }
+    }
+    gaps = remaining.sorted { $0.start < $1.start }
+  }
+}
+
+struct TrackingGap: Identifiable {
+  let track: Int
+  let source: FilmEdits.Span
+  let start: Double
+  var end: Double { start + source.length }
+  var id: String { "\(track)-\(source.start)" }
 }
 
 struct FilmEdits {
@@ -105,24 +183,33 @@ struct FilmEdits {
     guard next.reduce(0, { $0 + $1.length }) >= 0.1 else { throw FilmError("请至少保留 0.1 秒画面。") }
     spans = next
   }
-  // Apply only fully verified content. Intersect with all previous edits,
-  // so a loss inside a removed interval cannot reintroduce discarded frames.
+  // Adding a privacy effect must never mutate cuts, selection or audio.
   mutating func addTrack(_ path: ShieldPath) throws {
     guard !path.samples.isEmpty else { throw FilmError("无法定位目标，请重新框选。") }
-    if let cutoff = path.lostAt, cutoff < (spans.last?.end ?? 0) {
-      let safe = spans.compactMap { part -> Span? in
-        let end = min(part.end, cutoff)
-        return end > part.start ? Span(start: part.start, end: end) : nil
-      }
-      guard safe.reduce(0.0, { $0 + $1.length }) >= 0.1 else {
-        throw FilmError("开头即失去目标，未应用追踪。请重新框选或用固定打码。")
-      }
-      spans = safe
-    }
-    var verified = path
-    if (verified.lostAt ?? .infinity) > (spans.last?.end ?? 0) { verified.lostAt = nil }
-    tracks.append(verified)
+    tracks.append(path)
   }
+
+  var reviewGaps: [TrackingGap] {
+    var result = [TrackingGap]()
+    var offset = 0.0
+    for part in spans {
+      for (index, path) in tracks.enumerated() {
+        for gap in path.gaps {
+          let a = max(gap.start, part.start)
+          let b = min(gap.end, part.end)
+          if a < b {
+            result.append(
+              TrackingGap(
+                track: index, source: Span(start: a, end: b),
+                start: offset + (a - part.start)))
+          }
+        }
+      }
+      offset += part.length
+    }
+    return result.sorted { $0.start < $1.start }
+  }
+
   func sourceTime(_ time: Double) -> Double {
     var offset = max(0, time)
     for segment in spans {
@@ -131,20 +218,30 @@ struct FilmEdits {
     }
     return spans.last?.end ?? 0
   }
-  func boxes(at time: Double) throws -> [CGRect] {
-    guard masks.allSatisfy({ $0.valid && !$0.follows }) else { throw ShotError.render }
-    let source = sourceTime(time)
-    return masks.map(\.rect)
-      + tracks.map { track in
-        // The compositor asks for the neighbouring frame even at the exclusive
-        // end of a cut. Use the last confirmed box for this boundary sample.
-        if let cutoff = track.lostAt, let end = spans.last?.end, end <= cutoff,
-          let last = track.samples.last, source >= last.time
-        {
-          return last.box
+  func boxes(at time: Double, tolerance: Double = 0) throws -> [CGRect] {
+    guard time.isFinite, tolerance.isFinite, tolerance >= 0, duration > 0,
+      masks.allSatisfy({ $0.valid && !$0.follows })
+    else { throw ShotError.render }
+    var boxes = masks.map(\.rect)
+    guard !tracks.isEmpty else { return boxes }
+    let center = min(max(time, 0), duration.nextDown)
+    let lo = center - tolerance
+    let hi = center + tolerance
+    var cursor = 0.0
+    for part in spans {
+      if cursor > hi { break }
+      let next = cursor + part.length
+      if next > lo {
+        let a = min(part.end.nextDown, part.start + max(0, lo - cursor))
+        let b = min(part.end.nextDown, part.start + (hi - cursor))
+        for path in tracks {
+          path.collect(from: a, through: b, into: &boxes)
+          if boxes.first == FilmMask.unit { return [FilmMask.unit] }
         }
-        return track.at(source)
       }
+      cursor = next
+    }
+    return boxes
   }
 }
 
@@ -216,11 +313,7 @@ struct FilmMix {
             let time = request.compositionTime.seconds
             guard time.isFinite else { throw ShotError.render }
             // A cut at a fractional frame can straddle two source intervals.
-            let delta = 1.0 / Double(fps)
-            var boxes = try edits.boxes(at: time)
-            if !edits.tracks.isEmpty {
-              for t in [time - delta, time + delta] { boxes += try edits.boxes(at: t) }
-            }
+            let boxes = try edits.boxes(at: time, tolerance: 1.0 / Double(fps))
             let image = try FilmMask.cover(request.sourceImage, boxes: boxes)
             request.finish(with: image, context: nil)
           } catch { request.finish(with: error) }

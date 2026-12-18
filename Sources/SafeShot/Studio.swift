@@ -24,6 +24,7 @@ import UniformTypeIdentifiers
   private var previewJob: Task<Void, Never>?
   @Published private(set) var thumbnails = [CGImage]()
   @Published private(set) var edits: FilmEdits
+  @Published private(set) var reviewGaps = [TrackingGap]()
   @Published var time = 0.0
   @Published var playing = false
   @Published var lower = 0.0
@@ -45,7 +46,7 @@ import UniformTypeIdentifiers
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
   var notice: String {
     if !warning.isEmpty { return warning }
-    if edits.tracks.contains(where: { $0.lostAt != nil }) { return "追踪中断，仅保留中断前的片段。可撤销后重新框选。" }
+    if !reviewGaps.isEmpty { return "已保留完整时长，橙色横条标出的 \(reviewGaps.count) 段暂用全画面打码。" }
     return take.warnings.joined(separator: " ")
   }
   static func create(_ take: FilmTake) async throws -> StudioModel {
@@ -168,8 +169,50 @@ import UniformTypeIdentifiers
       change(next, follow: mask.rect)
     }
   }
+  var nextGap: TrackingGap? {
+    reviewGaps.first { $0.end > time } ?? reviewGaps.first
+  }
+
+  func reviewMix(for gap: TrackingGap) async throws -> FilmMix {
+    guard reviewGaps.contains(where: { $0.id == gap.id && $0.source == gap.source })
+    else { throw ShotError.lost }
+    var preview = edits
+    preview.enabled = []
+    preview.spans = [gap.source]
+    preview.tracks.remove(at: gap.track)
+    return try await FilmMix.make(take, preview)
+  }
+
+  func repair(_ gap: TrackingGap, mask: FilmMask?, from offset: Double = 0) {
+    guard !busy, reviewGaps.contains(where: { $0.id == gap.id && $0.source == gap.source })
+    else { return }
+    var next = snapshot
+    next.time = gap.start
+    if let mask, mask.follows {
+      // If the target only reappears partway through a gap, leave the
+      // unreviewed prefix covered. Never backfill it with an assumed position.
+      var range = gap.source
+      range.start += offset
+      guard offset.isFinite, offset >= 0, filmTime(range.start) < filmTime(range.end) else {
+        warning = "请向前移动一帧，再框选目标。"
+        return
+      }
+      next.time += offset
+      let tail = TrackingGap(track: gap.track, source: range, start: next.time)
+      change(next, follow: mask.rect, repair: tail)
+      return
+    }
+    do {
+      if let mask, !mask.valid { throw ShotError.render }
+      let patch = ShieldPath(samples: [.init(time: gap.source.start, box: mask?.rect)])
+      try next.edits.tracks[gap.track].repair(gap.source, with: patch)
+      change(next)
+    } catch { warning = error.localizedDescription }
+  }
+
   private func change(
-    _ proposed: Snapshot, transition: Transition = .edit, follow: CGRect? = nil
+    _ proposed: Snapshot, transition: Transition = .edit, follow: CGRect? = nil,
+    repair gap: TrackingGap? = nil
   ) {
     guard !busy else { return }
     pause()
@@ -188,14 +231,15 @@ import UniformTypeIdentifiers
         var next = proposed
         if let follow {
           let path = try await ShieldPath.analyze(
-            take.workspace.source, box: follow, from: proposed.edits.sourceTime(0)
+            take.workspace.source, box: follow,
+            spans: gap.map { [$0.source] } ?? proposed.edits.spans
           ) { [weak self] p in
             Task { @MainActor in self?.progress = p }
           }
-          try next.edits.addTrack(path)
-          if next.edits.duration < proposed.edits.duration {
-            next.lower = 0
-            next.upper = next.edits.duration
+          if let gap {
+            try next.edits.tracks[gap.track].repair(gap.source, with: path)
+          } else {
+            try next.edits.addTrack(path)
           }
         }
         let newMix = try await FilmMix.make(take, next.edits)
@@ -216,6 +260,7 @@ import UniformTypeIdentifiers
         }
         revision = next.revision
         edits = next.edits
+        reviewGaps = edits.reviewGaps
         mix = newMix
         player.replaceCurrentItem(with: newMix.playerItem())
         lower = next.lower
@@ -338,6 +383,13 @@ private struct Timeline: View {
               Path(CGRect(x: x, y: (size.height - h) / 2, width: 1, height: h)),
               with: .color(.secondary.opacity(0.43)))
           }
+          for gap in model.reviewGaps {
+            context.fill(
+              Path(
+                CGRect(
+                  x: gap.start * factor, y: size.height - 7,
+                  width: max(3, gap.source.length * factor), height: 5)), with: .color(.orange))
+          }
           var cursor = 0.0
           for span in model.edits.spans.dropLast() {
             cursor += span.length
@@ -392,6 +444,7 @@ private struct Timeline: View {
 }
 struct StudioView: View {
   @ObservedObject var model: StudioModel
+  @State private var review: TrackingGap?
   @Environment(\.accessibilityReduceTransparency) private var solid
   var body: some View {
     ZStack {
@@ -421,6 +474,14 @@ struct StudioView: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
+            if let gap = model.nextGap {
+              Button {
+                model.pause()
+                review = gap
+              } label: {
+                Label("查看原画并补码", systemImage: "viewfinder")
+              }.help("仅在复核窗口显示这一段的原始目标，其他打码仍然有效")
+            }
             if model.saved {
               Label("已导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
@@ -436,6 +497,9 @@ struct StudioView: View {
         }.padding(26).shotGlass(20, solid: solid)
       }
     }.tint(irisInk)
+      .sheet(item: $review) { gap in
+        TrackingReview(model: model, gap: gap)
+      }
   }
   private var top: some View {
     ZStack {
@@ -546,7 +610,7 @@ struct StudioView: View {
   var hint: String {
     switch model.tool {
     case .fixed: return "拖动框选敏感信息。固定打码会覆盖整条时间线。"
-    case .follow: return "已定位到首帧。拖动框选有明显特征的目标，追踪中断时只保留此前的片段，可撤销。"
+    case .follow: return "在首帧框选目标。暂时找不到时会继续搜索，并标出需要复核的片段。"
     case .watch:
       return model.edits.tracks.isEmpty
         ? "拖动两端选择片段，点击时间轴定位。关闭后清理临时录屏。" : "请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。"
