@@ -421,7 +421,7 @@ struct StudioView: View {
               Label("已导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
           }.font(.callout).frame(minHeight: 18)
-        }.padding(.horizontal, 26).padding(.vertical, 15).frosted()
+        }.padding(.horizontal, 26).padding(.vertical, 15).panelSurface()
       }.disabled(model.busy)
       if model.busy {
         Color(nsColor: .windowBackgroundColor).opacity(0.95)
@@ -455,7 +455,7 @@ struct StudioView: View {
       }.padding(.leading, 94).padding(.trailing, 22)
       ShieldPicker(
         selection: Binding(get: { model.tool }, set: { model.choose($0) }), includePlayback: true)
-    }.frame(height: 62).frosted()
+    }.frame(height: 62).panelSurface()
   }
 
   private var transport: some View {

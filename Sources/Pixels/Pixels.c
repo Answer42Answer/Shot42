@@ -21,23 +21,47 @@ int ss_fill(uint8_t *p,int w,int h,int x,int y,int width,int height,
 }
 int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
                     int mode,int step,uint32_t seed,int light,int palette) {
-    static const int rgb[4][3]={{3,0,14},{0,0,0},{-14,4,16},{15,0,-18}};
+    static const uint32_t colors[2][4][3]={
+        {{0x514782,0x9386d1,0xc6bcfa},{0x495465,0x8692a2,0xbfcada},
+         {0x25528c,0x489fbd,0x8adee1},{0xa45239,0xe8985e,0xffd891}},
+        {{0x9385cc,0xc7bdf7,0xeeeaff},{0x8392a5,0xc6d0dc,0xeef3fa},
+         {0x5d9cce,0x9edcec,0xdaf8f6},{0xda8958,0xfac995,0xffefd4}}
+    };
     if(palette<0||palette>3||(light!=0&&light!=1)) return 0;
+    const uint32_t *c=colors[light][palette];
+    return ss_fill_tones(p,w,h,x,y,width,height,mode,step,seed,c[0],c[1],c[2]);
+}
+
+int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
+                  int mode,int step,uint32_t seed,uint32_t low,uint32_t mid,uint32_t high) {
     if(!p||w<1||h<1||x<0||y<0||width<1||height<1||width>w-x||height>h-y||
        (size_t)w>SIZE_MAX/4/(size_t)h||mode<0||mode>4||step<1||step>128) return 0;
+    uint8_t ramp[64][3];
+    for(int n=0;n<64;n++) {
+        uint32_t a=n<32?low:mid, b=n<32?mid:high;
+        int m=n<32?32:31, weight=n<32?n:n-32;
+        for(int k=0;k<3;k++) {
+            int shift=16-k*8;
+            ramp[n][k]=(uint8_t)((((a>>shift)&255u)*(m-weight)+((b>>shift)&255u)*weight)/m);
+        }
+    }
     for(int j=0;j<height;j++) {
         uint8_t *dst=p+4*((size_t)(j+y)*w+x);
         for(int i=0;i<width;i++,dst+=4) {
             int t=0;
             switch(mode) {
-                case 0:t=tone(i/step,j/step,seed);break;
-                case 1:t=smooth(i,j,step*3,seed)+tone(i,j,seed)/9;break;
-                case 2:t=0;break;
-                case 3:t=tone(i,j,seed);break;
+                case 0:{
+                    int u=i/step,v=j/step;
+                    // Neighbouring tiles share a coarse tone, with independently varied facets.
+                    t=(3*tone(u,v,seed)+tone(u/2,v/2,seed^0x983baf71u))/4;
+                    break;
+                }
+                case 1:t=(smooth(i,j,step*3,seed)*9+tone(i,j,seed))/10;break;
+                case 2:t=32;break;
+                case 3:t=11+tone(i,j,seed)*2/3;break;
                 case 4:t=(((unsigned)i+(unsigned)j)%(unsigned)step<(unsigned)step/2)?12:44;break;
             }
-            int base=light?235-t:30+t;
-            for(int k=0;k<3;k++) dst[k]=(uint8_t)(base+rgb[palette][k]);
+            for(int k=0;k<3;k++) dst[k]=ramp[t][k];
             dst[3]=255;
         }
     }

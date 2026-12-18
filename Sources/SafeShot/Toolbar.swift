@@ -96,7 +96,7 @@ private struct TextureSwatch: View {
   var body: some View {
     let mask = Mask(
       mode: mode, step: 5, pad: 0, light: light, seed: 381,
-      palette: Palette(rawValue: palette) ?? .iris)
+      palette: Palette(rawValue: palette) ?? .surround)
     if let r = try? Raster(34, 34),
       (try? r.cover(CGRect(x: 0, y: 0, width: 34, height: 34), mask)) != nil,
       let image = try? r.image()
@@ -114,7 +114,7 @@ struct Toolbar: View {
   @AppStorage("light") var light = false
   @AppStorage("pad") var pad = 4
   @AppStorage("step") var step = 12
-  @AppStorage("palette") var palette = 0
+  @AppStorage("palette") var palette = Palette.surround.rawValue
   @Environment(\.accessibilityReduceMotion) var reduce
   @Environment(\.accessibilityReduceTransparency) var solid
   var animation: Animation? { reduce ? nil : .spring(response: 0.26, dampingFraction: 0.85) }
@@ -269,10 +269,7 @@ struct Toolbar: View {
               KeyButton(icon: "trash", title: "删除标注  ⌫") { c.remove?() }
             }
           }
-        }.padding(.horizontal, 13).frame(height: 39).frosted(20)
-          .overlay(
-            Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.75).allowsHitTesting(false)
-          )
+        }.padding(.horizontal, 13).frame(height: 39).shotGlass(20, solid: solid)
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }

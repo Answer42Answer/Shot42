@@ -93,7 +93,7 @@ struct RecordingPreferences: View {
   @AppStorage("filmDelay") var delay = 3
   @AppStorage("filmRate") var fps = 30
   var body: some View {
-    Section("录制范围") {
+    SettingsCard("录制范围", "record.circle") {
       ForEach(Action.movies) { a in
         Button {
           launch(a)
@@ -107,7 +107,7 @@ struct RecordingPreferences: View {
         }.buttonStyle(.plain)
       }
     }
-    Section("录制默认值") {
+    SettingsCard("录制默认值", "slider.horizontal.3") {
       HStack {
         Text("麦克风")
         Spacer()
@@ -133,15 +133,19 @@ struct RecordingPreferences: View {
       }.onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
       ) { _ in micStatus = AVCaptureDevice.authorizationStatus(for: .audio) }
-      Toggle("系统声音", isOn: $system)
-      Toggle("显示指针", isOn: Binding(get: { !noCursor }, set: { noCursor = !$0 }))
-      Picker("倒计时", selection: $delay) { delayChoices }
-      Picker("帧率上限", selection: $fps) {
-        Text("30 fps").tag(30)
-        Text("60 fps").tag(60)
+      SettingSwitch("系统声音", isOn: $system)
+      SettingSwitch("显示指针", isOn: Binding(get: { !noCursor }, set: { noCursor = !$0 }))
+      SettingRow("倒计时") {
+        Picker("倒计时", selection: $delay) { delayChoices }.pickerStyle(.segmented)
+      }
+      SettingRow("帧率上限") {
+        Picker("帧率上限", selection: $fps) {
+          Text("30 fps").tag(30)
+          Text("60 fps").tag(60)
+        }.pickerStyle(.segmented)
       }
     }
-    Section("本机隐私") {
+    SettingsCard("本机隐私", "lock.shield") {
       Text("开录前在预览上框选敏感区域。追踪丢失后画面将全部遮住，声音仍会继续录制。")
       Text("剪辑使用本机临时文件，关闭编辑器后清理。只有导出的视频会保留。").foregroundStyle(.secondary)
     }
@@ -217,12 +221,13 @@ struct RecordingSetup: View {
         } label: {
           Label("重新选择", systemImage: "arrow.triangle.2.circlepath")
         }.fixedSize()
-      }.padding(.leading, 94).padding(.trailing, 22).frame(height: 56).frosted()
+      }.padding(.leading, 94).padding(.trailing, 22).frame(height: 56).panelSurface()
       Divider()
       HStack(spacing: 0) {
         preview
-        Divider()
-        ScrollView { inspector.padding(22) }.frame(width: 274).frosted()
+        ScrollView { inspector.padding(18) }.frame(width: 270)
+          .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+          .shotGlass(22).padding(.trailing, 12).padding(.vertical, 12)
       }
       Divider()
       footer
@@ -327,7 +332,7 @@ struct RecordingSetup: View {
           .padding(.horizontal, 6)
       }.keyboardShortcut(.defaultAction).controlSize(.large).mainAction(
         Color(red: 0.86, green: 0.16, blue: 0.22))
-    }.padding(.horizontal, 24).frame(height: 68).frosted()
+    }.padding(.horizontal, 24).frame(height: 68).panelSurface()
   }
   private var soundSummary: String {
     model.options.sounds.isEmpty

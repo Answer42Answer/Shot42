@@ -12,7 +12,7 @@ struct ThemePicker: View {
   }
 
   var body: some View {
-    Section("外观") {
+    SettingsCard("外观", "circle.lefthalf.filled") {
       HStack(spacing: 16) {
         ForEach(ShotTheme.allCases) { item in
           ThemeOption(theme: item, selected: item == theme) { item.select() }
@@ -20,14 +20,14 @@ struct ThemePicker: View {
       }.padding(.horizontal, 4).padding(.vertical, 6)
       VStack(alignment: .leading, spacing: 6) {
         HStack {
-          Text("浮动控件材质")
+          Text("界面材质")
           Spacer()
-          Picker("浮动控件材质", selection: materialSelection) {
+          Picker("界面材质", selection: materialSelection) {
             ForEach(modes) { mode in Text(mode.title).tag(mode) }
-          }.labelsHidden().pickerStyle(.segmented).tint(iris).fixedSize().disabled(reduce)
+          }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(reduce)
         }
         if reduce {
-          Label("系统已启用「降低透明度」，浮动控件使用不透明背景。", systemImage: "accessibility")
+          Label("系统已启用「降低透明度」，界面使用不透明背景。", systemImage: "accessibility")
             .font(.callout).foregroundStyle(.secondary)
         }
       }
@@ -54,7 +54,7 @@ private struct ThemeOption: View {
             }
           }
         }
-        .frame(height: 85)
+        .frame(height: 77)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
           RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -63,10 +63,10 @@ private struct ThemeOption: View {
         .padding(3)
         .overlay(
           RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(irisInk.opacity(selected ? 1 : hover ? 0.46 : 0), lineWidth: 2))
+            .strokeBorder(Color.accentColor.opacity(selected ? 1 : hover ? 0.46 : 0), lineWidth: 2))
         HStack(spacing: 6) {
           Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(selected ? irisInk : Color.secondary)
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
           Text(theme.title).fontWeight(selected ? .semibold : .regular)
         }.font(.callout)
       }.contentShape(Rectangle())
@@ -79,7 +79,7 @@ private struct ThemeOption: View {
   private func preview(dark: Bool) -> some View {
     let ink = dark ? Color.white : .black
     return ZStack {
-      Color(red: dark ? 0.18 : 0.87, green: dark ? 0.18 : 0.88, blue: dark ? 0.23 : 0.94)
+      Color(white: dark ? 0.18 : 0.87)
       VStack(spacing: 0) {
         HStack(spacing: 3) {
           ForEach([Color.red, .orange, .green], id: \.self) { color in
@@ -89,10 +89,10 @@ private struct ThemeOption: View {
         }.padding(.horizontal, 7).frame(height: 14)
         Rectangle().fill(ink.opacity(0.06)).frame(height: 0.5)
         HStack(spacing: 7) {
-          RoundedRectangle(cornerRadius: 4).fill(iris.opacity(dark ? 0.52 : 0.18))
+          RoundedRectangle(cornerRadius: 4).fill(ink.opacity(dark ? 0.18 : 0.08))
             .frame(width: 31).overlay {
               Image(systemName: "viewfinder").font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(dark ? Color.white : iris)
+                .foregroundStyle(dark ? Color.white : Color.black.opacity(0.65))
             }
           VStack(alignment: .leading, spacing: 5) {
             Capsule().fill(ink.opacity(0.55)).frame(width: 36, height: 4)

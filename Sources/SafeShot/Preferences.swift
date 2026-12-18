@@ -186,6 +186,7 @@ struct Preferences: View {
   @AppStorage("quick") var quick = false
   @AppStorage("pointer") var pointer = false
   @AppStorage("loupe") var loupe = true
+  @AppStorage("snapWindows") var snapWindows = true
   @AppStorage("light") var light = false
   @AppStorage("pad") var pad = 4
   @AppStorage("step") var step = 12
@@ -202,7 +203,7 @@ struct Preferences: View {
   @AppStorage("weight") var weight = 3
   @AppStorage("fontSize") var fontSize = 20
   @AppStorage("corner") var corner = 3
-  @AppStorage("palette") var palette = 0
+  @AppStorage("palette") var palette = Palette.surround.rawValue
   @AppStorage("directory") var directory = ""
   @AppStorage("prefix") var prefix = "Safe Shot"
   @State var allowed = false
@@ -246,7 +247,7 @@ struct Preferences: View {
         Section { sidePage(7) }
       }.listStyle(.sidebar).navigationSplitViewColumnWidth(min: 184, ideal: 202, max: 224)
     } detail: {
-      Form {
+      SettingsPane {
         switch tab {
         case 0: generalPage
         case 1: capturePage
@@ -258,13 +259,30 @@ struct Preferences: View {
         case 8: recordingPage
         default: aboutPage
         }
-      }.formStyle(.grouped).scrollContentBackground(.automatic)
-        .id(tab).transition(.opacity)
-        .navigationTitle(pages[tab])
+      }
+      .id(tab).transition(.opacity)
+      .navigationTitle(pages[tab])
+      .toolbar {
+        ToolbarItemGroup(placement: .primaryAction) {
+          Button {
+            launch(.area)
+          } label: {
+            Label("截图", systemImage: "viewfinder")
+          }
+          .help("截图")
+          Button {
+            launch(.recordArea)
+          } label: {
+            Label("区域录屏", systemImage: "record.circle")
+          }
+          .help("区域录屏")
+          Button(action: openImage) { Label("打开图片", systemImage: "photo") }
+            .help("打开本地图片")
+        }
+      }
     }
     .navigationSplitViewStyle(.balanced)
     .frame(minWidth: 762, idealWidth: 840, minHeight: 500, idealHeight: 650)
-    .tint(irisInk)
     .onAppear { syncStatus() }
     #if DEBUG
       .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ReviewTab"))) { n in
@@ -287,20 +305,7 @@ struct Preferences: View {
   }
   @ViewBuilder var generalPage: some View {
     ThemePicker()
-    Section("快速开始") {
-      HStack(spacing: 10) {
-        ForEach([Action.area, .recordArea]) { a in
-          Button {
-            launch(a)
-          } label: {
-            Label(a.title, systemImage: a == .area ? "viewfinder" : "record.circle")
-              .frame(maxWidth: .infinity)
-          }.help(keys.failed.contains(a) ? "快捷键冲突" : BindingKey(value: a.shortcut).name)
-        }
-        Button(action: openImage) {
-          Label("打开图片", systemImage: "photo").frame(maxWidth: .infinity)
-        }
-      }.controlSize(.large)
+    SettingsCard("屏幕录制权限", "display") {
       HStack {
         Label {
           Text(allowed ? "已允许截取屏幕" : "需要屏幕录制权限")
@@ -330,8 +335,9 @@ struct Preferences: View {
           .foregroundStyle(.secondary).font(.callout)
       }
     }
-    Section("启动") {
-      Toggle(
+    SettingsCard("常用选项", "slider.horizontal.3") {
+      SettingSwitch("截图时悬停高亮窗口", isOn: $snapWindows)
+      SettingSwitch(
         "登录时启动 Safe Shot",
         isOn: Binding(
           get: { login == .enabled || login == .requiresApproval },
@@ -355,12 +361,16 @@ struct Preferences: View {
     }
   }
   @ViewBuilder var capturePage: some View {
-    Section("框选") {
-      Toggle("显示像素放大镜", isOn: $loupe)
-      Toggle("包含鼠标指针", isOn: $pointer)
-      Toggle("双击选区直接复制", isOn: $quick)
+    SettingsCard("选取方式", "viewfinder") {
+      SettingSwitch("悬停高亮窗口", isOn: $snapWindows)
+      Text(snapWindows ? "单击截取高亮窗口，拖动框选区域。按 Tab 切换重叠窗口。" : "拖动框选区域。也可以用「窗口截图」单独选择窗口。")
+        .font(.callout).foregroundStyle(.secondary)
+      Divider()
+      SettingSwitch("显示像素放大镜", isOn: $loupe)
+      SettingSwitch("包含鼠标指针", isOn: $pointer)
+      SettingSwitch("双击选区直接复制", isOn: $quick)
     }
-    Section("开始截图") {
+    SettingsCard("开始截图", "camera") {
       ForEach(Action.shots) { a in
         Button {
           launch(a)
@@ -376,54 +386,67 @@ struct Preferences: View {
     }
   }
   @ViewBuilder var annotationPage: some View {
-    Section("默认工具") {
-      Toggle("记住上次使用的标注工具", isOn: $lastTool)
-      Picker("颜色", selection: $ink) {
-        ForEach(0..<7, id: \.self) { i in Text(["红", "橙", "绿", "蓝", "紫", "白", "黑"][i]).tag(i) }
+    SettingsCard("默认工具", "pencil.tip") {
+      SettingSwitch("记住上次使用的标注工具", isOn: $lastTool)
+      SettingRow("颜色") {
+        Picker("颜色", selection: $ink) {
+          ForEach(0..<7, id: \.self) { i in Text(["红", "橙", "绿", "蓝", "紫", "白", "黑"][i]).tag(i) }
+        }
       }
-      Picker("线条粗细", selection: $weight) {
-        ForEach([2, 3, 5, 8], id: \.self) { Text("\($0) pt").tag($0) }
-      }.pickerStyle(.segmented).tint(iris)
-      Stepper("字号  \(fontSize) pt", value: $fontSize, in: 10...120)
+      SettingRow("线条粗细") {
+        Picker("线条粗细", selection: $weight) {
+          ForEach([2, 3, 5, 8], id: \.self) { Text("\($0) pt").tag($0) }
+        }.pickerStyle(.segmented)
+      }
+      SettingStepper(title: "字号", unit: "pt", value: $fontSize, range: 10...120)
     }
-    Section("编辑提示") {
+    SettingsCard("编辑提示", "keyboard") {
       Text("按 V 选中标注，拖动控制点调整大小，按 Delete 删除。双击文字可修改内容。")
       Text("安全遮挡无法拖移或直接删除。如需重画，请使用 ⌘Z 撤销。").foregroundStyle(.secondary)
     }
   }
   @ViewBuilder var privacyPage: some View {
-    Section("遮挡外观") {
+    SettingsCard("遮挡外观", "square.grid.3x3.fill") {
       MaskSample(mode: mode, step: step, light: light, palette: palette)
-      Picker("样式", selection: $mode) {
-        ForEach(Mode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
-      }.pickerStyle(.segmented).tint(iris).labelsHidden()
-      Picker("配色", selection: $palette) {
-        ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+      SettingRow("样式") {
+        Picker("样式", selection: $mode) {
+          ForEach(Mode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+        }.pickerStyle(.segmented)
       }
-      Toggle("浅色纹理", isOn: $light)
-      Stepper("纹理尺寸   \(step) px", value: $step, in: 4...48, step: 2).disabled(
-        mode == 2 || mode == 3)
+      SettingRow("配色") {
+        Picker("配色", selection: $palette) {
+          ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+        }
+      }
+      SettingSwitch("浅色纹理", isOn: $light)
+      SettingStepper(title: "纹理尺寸", unit: "px", value: $step, range: 4...48, step: 2)
+        .disabled(mode == 2 || mode == 3)
     }
-    Section {
-      Stepper("保护边距   \(pad) pt", value: $pad, in: 0...32)
-    } footer: {
-      Text("纹理独立生成，不读取遮挡区域的颜色。缩小边距仅影响新遮挡。分享前请检查边缘、重复字段和上下文。")
+    SettingsCard("隐私保护", "lock.shield") {
+      SettingStepper(title: "保护边距", unit: "pt", value: $pad, range: 0...32)
+      Text("「跟随周围」只参考截图范围内所有遮挡框以外的颜色。色块独立生成，缩小边距只影响新遮挡。")
+        .font(.callout).foregroundStyle(.secondary)
     }
   }
   @ViewBuilder var previewPage: some View {
-    Section {
-      Toggle("复制或保存后显示快捷预览", isOn: $preview)
-      Picker("屏幕位置", selection: $corner) {
-        ForEach(0..<4, id: \.self) { i in Text(["左上角", "右上角", "左下角", "右下角"][i]).tag(i) }
-      }.disabled(!preview)
-      Stepper("停留时间   \(seconds) 秒", value: $seconds, in: 2...60).disabled(!preview)
-    } footer: {
+    SettingsCard("浮窗", "rectangle.on.rectangle") {
+      SettingSwitch("复制或保存后显示快捷预览", isOn: $preview)
+      SettingRow("屏幕位置") {
+        Picker("屏幕位置", selection: $corner) {
+          ForEach(0..<4, id: \.self) { i in Text(["左上角", "右上角", "左下角", "右下角"][i]).tag(i) }
+        }.pickerStyle(.segmented).disabled(!preview)
+      }
+      SettingStepper(title: "停留时间", unit: "秒", value: $seconds, range: 2...60).disabled(!preview)
+      Divider()
       Text("指针悬停时暂停计时。点击图片继续编辑，或把已处理的 PNG 拖入其他应用。")
+        .font(.callout).foregroundStyle(.secondary)
     }
   }
   @ViewBuilder var exportPage: some View {
-    Section("PNG 文件") {
-      TextField("文件名前缀", text: $prefix)
+    SettingsCard("PNG 文件", "photo") {
+      SettingRow("文件名前缀") {
+        TextField("文件名前缀", text: $prefix).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+      }
       LabeledContent("示例", value: ExportSettings.filename()).foregroundStyle(.secondary).lineLimit(
         1)
       HStack {
@@ -441,13 +464,13 @@ struct Preferences: View {
         if !directory.isEmpty { Button("重置") { directory = "" } }
       }
     }
-    Section("本机处理") {
+    SettingsCard("本机处理", "lock.shield") {
       Label("只在你选择保存时写入图片", systemImage: "internaldrive")
       Text("复制、保存、拖放和贴图均使用合并后的图像，不携带原图图层或编辑记录。系统剪贴板可能同步到其他设备。").foregroundStyle(.secondary)
     }
   }
   var aboutPage: some View {
-    Section {
+    SettingsCard("", "") {
       VStack(spacing: 12) {
         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 100, height: 100)
         Text("Safe Shot").font(.title.bold())
@@ -465,7 +488,9 @@ struct Preferences: View {
   }
   @ViewBuilder var shortcutPage: some View {
     ForEach([Action.shots, Action.movies + Action.controls], id: \.self) { items in
-      Section(items == Action.shots ? "截图" : "录屏") {
+      SettingsCard(
+        items == Action.shots ? "截图" : "录屏", items == Action.shots ? "viewfinder" : "record.circle"
+      ) {
         ForEach(items) { a in
           HStack {
             VStack(alignment: .leading, spacing: 4) {
@@ -497,7 +522,7 @@ struct Preferences: View {
         }
       }
     }
-    Section {
+    SettingsCard("", "") {
       HStack(spacing: 12) {
         if !warning.isEmpty && warningAction == nil {
           Text(warning).font(.callout).foregroundStyle(.orange)
@@ -556,16 +581,34 @@ struct Preferences: View {
 }
 struct MaskSample: View {
   let mode: Int, step: Int, light: Bool, palette: Int
+  @Environment(\.colorScheme) private var scheme
   var body: some View {
-    let mask = Mask(
-      mode: Mode(rawValue: mode) ?? .pixel, step: step, pad: 0, light: light, seed: 381,
-      palette: Palette(rawValue: palette) ?? .iris)
-    if let r = try? Raster(760, 120),
-      (try? r.cover(CGRect(x: 0, y: 0, width: 760, height: 120), mask)) != nil,
-      let img = try? r.image()
-    {
-      Image(decorative: img, scale: 2).resizable().interpolation(.none).frame(height: 60).clipShape(
-        RoundedRectangle(cornerRadius: 10))
+    let background = scheme == .dark ? NSColor(white: 0.18, alpha: 1) : .white
+    HStack(spacing: 0) {
+      Image(systemName: "envelope").foregroundStyle(.secondary).padding(.trailing, 10)
+      if let image = try? preview(on: background) {
+        Image(decorative: image, scale: 2).interpolation(.none)
+      } else {
+        Image(systemName: "lock.fill")
+      }
+      Text("@example.com").font(.system(size: 14, weight: .medium))
+      Spacer()
+      Text("效果预览").font(.caption).foregroundStyle(.secondary)
     }
+    .padding(14).background(Color(nsColor: background), in: RoundedRectangle(cornerRadius: 12))
+    .accessibilityElement(children: .ignore).accessibilityLabel("邮箱打码示例")
+  }
+  private func preview(on color: NSColor) throws -> CGImage {
+    let source = try Raster(288, 76)
+    source.context.setFillColor(color.cgColor)
+    let crop = CGRect(x: 0, y: 0, width: 288, height: 76)
+    source.context.fill(crop)
+    let mask = Mask(
+      mode: Mode(rawValue: mode) ?? .pixel, step: step, pad: 0, light: light,
+      seed: 381, palette: Palette(rawValue: palette) ?? .surround)
+    let mark = Mark(
+      tool: .mask, points: [CGPoint(x: 6, y: 6), CGPoint(x: 282, y: 70)],
+      width: 1, color: .black, mask: mask)
+    return try Raster.render(source.image(), crop: crop, scale: 1, marks: [mark])
   }
 }

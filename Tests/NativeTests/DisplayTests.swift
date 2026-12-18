@@ -68,6 +68,12 @@
         XCTAssertEqual(image.w, Int(640 * d.scale))
         XCTAssertEqual(image.h, Int(410 * d.scale))
         let f = SCContentFilter(desktopIndependentWindow: target)
+        let windowInfo =
+          CGWindowListCopyWindowInfo([.optionIncludingWindow], target.windowID) as? [[String: Any]]
+        let boundsInfo = windowInfo?.first?[kCGWindowBounds as String] as? [String: Any]
+        print(
+          "LIVE NS \(window.frame) SC \(target.frame) CG \(String(describing: boundsInfo)) filter \(f.contentRect) density \(f.pointPixelScale)"
+        )
         let config = SCStreamConfiguration()
         config.width = image.w
         config.height = image.h
@@ -93,6 +99,61 @@
           XCTAssertEqual(image.bytes[index], sample.bytes[index], accuracy: 2)
           XCTAssertEqual(image.bytes[index], whole.bytes[global], accuracy: 2)
         }
+        // Use the same region canvas, target mapping and window-only capture
+        // path as the live shortcut. Allow only the synthetic test window.
+        let app = SafeShotApp()
+        let panel = ShotPanel(screen.frame)
+        let canvas = CanvasView(full, scale: d.scale)
+        panel.contentView = canvas
+        app.panels = [panel]
+        defer { app.closeCapture() }
+        app.enableWindowPicking(
+          on: canvas, panel: panel, screen: screen, windows: CaptureWindow.ordered([target]))
+        let candidate = try XCTUnwrap(canvas.windowTargets.first)
+        XCTAssertEqual(candidate.rect, rect)
+        let position = CGPoint(x: rect.midX, y: rect.midY)
+        func click(_ type: NSEvent.EventType, dx: CGFloat = 0, dy: CGFloat = 0) throws {
+          let point = CGPoint(x: position.x + dx, y: position.y + dy)
+          let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+              with: type, location: canvas.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+              windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+              pressure: 1))
+          switch type {
+          case .leftMouseDown: canvas.mouseDown(with: event)
+          case .leftMouseUp: canvas.mouseUp(with: event)
+          case .mouseMoved: canvas.mouseMoved(with: event)
+          default: XCTFail("unhandled event")
+          }
+        }
+        try click(.mouseMoved)
+        XCTAssertEqual(canvas.hoverTarget?.id, target.windowID)
+        try click(.leftMouseDown)
+        try click(.leftMouseUp, dx: 135, dy: 78)
+        XCTAssertEqual(canvas.crop.size, CGSize(width: 135, height: 78))
+        XCTAssertEqual(try canvas.result().image.width, Int(135 * d.scale))
+        XCTAssertNil(app.editor)
+        canvas.crop = .zero
+        try click(.mouseMoved)
+        try click(.leftMouseDown)
+        try click(.leftMouseUp)
+        let waitUntil = Date().addingTimeInterval(4)
+        while app.busy && Date() < waitUntil { try await Task.sleep(for: .milliseconds(30)) }
+        let editor = try XCTUnwrap(app.editor)
+        XCTAssertEqual(editor.screen, screen)
+        let contentView = try XCTUnwrap(editor.contentView)
+        let scroll = try XCTUnwrap(contentView.subviews.compactMap { $0 as? NSScrollView }.first)
+        let captured = try XCTUnwrap(scroll.documentView as? CanvasView)
+        XCTAssertEqual(captured.source.width, one.width)
+        XCTAssertEqual(captured.source.height, one.height)
+        let actual = try Raster(captured.source)
+        if actual.w == sample.w && actual.h == sample.h {
+          XCTAssertEqual(memcmp(actual.bytes, sample.bytes, sample.w * sample.h * 4), 0)
+        }
+        app.closeCapture()
+        print(
+          "LIVE hover + click window \(one.width)x\(one.height), free drag \(Int(135 * d.scale))x\(Int(78 * d.scale))"
+        )
         let s = try Stitcher(first)
         try await show(200)
         let next = try await d.take(region: rect)

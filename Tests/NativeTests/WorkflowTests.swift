@@ -17,6 +17,25 @@ final class WorkflowTests: XCTestCase {
       XCTAssertEqual(outer.maxY, ceil(622 * scale))
     }
   }
+  func testArrowTipEndsExactlyAtPointerAndCanBeSelected() throws {
+    for weight: CGFloat in [2, 3, 5, 8] {
+      for length: CGFloat in [5, 20, 75] {
+        let arrow = Mark(
+          tool: .arrow,
+          points: [CGPoint(x: 12, y: 30), CGPoint(x: 12 + length, y: 30)],
+          width: weight, color: .red)
+        XCTAssertEqual(arrow.extent.maxX, 12 + length, accuracy: 0.001)
+        XCTAssertTrue(arrow.hit(CGPoint(x: 12 + length / 2, y: 30), slop: 0))
+        let r = try Raster(120, 60)
+        arrow.paint(r.context)
+        r.context.flush()
+        for x in Int(12 + length)..<120 {
+          XCTAssertEqual(r.bytes[(30 * 120 + x) * 4 + 3], 0)
+        }
+      }
+    }
+  }
+
   func testHistoryAndMaskImmutability() throws {
     var edits = EditHistory()
     let box = CGRect(x: 0, y: 0, width: 80, height: 80)
@@ -70,12 +89,18 @@ final class WorkflowTests: XCTestCase {
         if action == conflict { return nil }
         XCTAssertTrue(held.insert(value).inserted)
         return value
-      } release: { held.remove($0) }
+      } release: {
+        held.remove($0)
+      }
       XCTAssertEqual(result.conflict, conflict)
       XCTAssertTrue(result.refs.isEmpty)
       XCTAssertTrue(held.isEmpty)
     }
-    let result = HotKeys.reserveDefaults { _, value in value } release: { _ in XCTFail() }
+    let result = HotKeys.reserveDefaults { _, value in
+      value
+    } release: { _ in
+      XCTFail()
+    }
     XCTAssertNil(result.conflict)
     for action in Action.allCases { XCTAssertEqual(result.refs[action], action.suggested) }
   }

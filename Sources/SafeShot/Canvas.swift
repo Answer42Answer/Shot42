@@ -34,10 +34,38 @@ final class CanvasView: NSView {
   private var barDestination = CGRect.zero
   private var touchingStyle = false
   private var toolbar: NSHostingView<Toolbar>!
-  private var cache: [UInt32: (mask: Mask, image: CGImage)] = [:]
+  private var cache: [UInt32: (patch: MaskPatch, image: CGImage)] = [:]
+  private var prepared: [MaskPatch]?
   var output: ((Output) -> Void)?
   var focusScreen: (() -> Void)?
   var wantLong = false
+  var windowTargets: [WindowPicker.Candidate] = []
+  var pickWindow: ((CGWindowID) -> Void)?
+  var broadcastHover: ((CGWindowID?) -> Void)?
+  private(set) var hoverTarget: WindowPicker.Candidate?
+  private var pendingWindow: CGWindowID?
+  private var hoverLocation: CGPoint?
+  func showTarget(_ id: CGWindowID?) {
+    guard hoverTarget?.id != id else { return }
+    hoverTarget = windowTargets.first { $0.id == id }
+    needsDisplay = true
+  }
+  func trackWindow(at p: CGPoint, cycle: Bool = false) {
+    guard pickWindow != nil, crop.isEmpty, !isEditing else { return }
+    if !cycle, hoverLocation == p, hoverTarget != nil { return }
+    hoverLocation = p
+    let options = windowTargets.filter { $0.rect.contains(p) }
+    let id: CGWindowID?
+    if cycle, let i = options.firstIndex(where: { $0.id == hoverTarget?.id }) {
+      id = options[(i + 1) % options.count].id
+    } else {
+      id = options.first?.id
+    }
+    if id != hoverTarget?.id || id == nil {
+      showTarget(id)
+      broadcastHover?(id)
+    }
+  }
   var recordRegion: ((CGRect) -> Void)?
   var locked: Bool { fixed || !marks.isEmpty }
   var handles: [CGPoint] {
@@ -86,6 +114,7 @@ final class CanvasView: NSView {
   func updateMask() {
     guard touchingStyle, controls.tool == .mask, marks.last?.tool == .mask else { return }
     let i = marks.count - 1
+    prepared = nil
     cache.removeValue(forKey: marks[i].mask.seed)
     let previous = marks[i].mask
     var replacement = Mask()
@@ -169,12 +198,14 @@ final class CanvasView: NSView {
     guard !isEditing else { return }
     finishText()
     touchingStyle = false
+    prepared = nil
     edits.travel(redo: redo)
     cache.removeAll()
     selectObject(nil)
     refresh()
   }
   func commit(_ m: Mark) {
+    if m.tool == .mask { prepared = nil }
     touchingStyle = m.tool == .mask
     edits.replace(marks + [m])
     refresh()
@@ -285,9 +316,24 @@ final class CanvasView: NSView {
     if !fixed {
       c.beginPath()
       c.addRect(bounds)
-      if !crop.isEmpty { c.addRect(crop) }
+      if !crop.isEmpty {
+        c.addRect(crop)
+      } else if let target = hoverTarget {
+        c.addRect(target.rect)
+      }
       c.setFillColor(NSColor.black.withAlphaComponent(0.45).cgColor)
       c.fillPath(using: .evenOdd)
+      if crop.isEmpty, let target = hoverTarget {
+        let r = target.rect.intersection(bounds)
+        c.setFillColor(brandNS.withAlphaComponent(0.055).cgColor)
+        c.fill(r)
+        c.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+        c.setLineWidth(1)
+        c.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+        c.setStrokeColor(brandNS.cgColor)
+        c.setLineWidth(2.5)
+        c.stroke(r.insetBy(dx: 2.25, dy: 2.25))
+      }
     }
     if !crop.isEmpty {
       c.saveGState()
@@ -296,27 +342,29 @@ final class CanvasView: NSView {
       if let moving, let selected { all[selected] = moving }
       if let draft { all.append(draft) }
       for m in all where m.tool != .mask { m.paint(c) }
-      for m in all where m.tool == .mask {
-        let a = m.mask.bounds(
-          m.box, scale: scale, crop: crop.applying(.init(scaleX: scale, y: scale)).integral)
+      let patches: [MaskPatch]
+      if draft?.tool != .mask, let prepared {
+        patches = prepared
+      } else {
+        let region = crop.applying(.init(scaleX: scale, y: scale)).integral
+        patches = MaskPatch.prepare(all, source: source, scale: scale, region: region)
+        if draft?.tool != .mask { prepared = patches }
+      }
+      for patch in patches {
+        let a = patch.area
         if a.isEmpty { continue }
         let box = a.applying(.init(scaleX: 1 / scale, y: 1 / scale))
         if !dirtyRect.intersects(box) { continue }
-        let entry = cache[m.mask.seed]
-        var image = entry.flatMap { cached in
-          cached.mask == m.mask && cached.image.width == Int(a.width)
-            && cached.image.height == Int(a.height)
-            ? cached.image : nil
-        }
+        let entry = cache[patch.mask.seed]
+        var image = entry?.patch == patch ? entry?.image : nil
         if image == nil {
           do {
             let r = try Raster(Int(a.width), Int(a.height))
-            try r.cover(CGRect(origin: .zero, size: a.size), m.mask)
+            try r.cover(CGRect(origin: .zero, size: a.size), patch.mask, tones: patch.tones)
             image = try r.image()
-            if let image,
-              draft?.mask.seed != m.mask.seed && cache.count < 24 && a.width * a.height < 1_500_000
+            if let image, draft?.tool != .mask && cache.count < 24 && a.width * a.height < 1_500_000
             {
-              cache[m.mask.seed] = (m.mask, image)
+              cache[patch.mask.seed] = (patch, image)
             }
           } catch {
             c.setFillColor(NSColor.black.cgColor)
@@ -363,13 +411,25 @@ final class CanvasView: NSView {
         badge(info, at: CGPoint(x: crop.minX, y: crop.minY > 34 ? crop.minY - 32 : crop.minY + 7))
       }
     } else if !fixed {
-      badge(
-        recordRegion != nil
-          ? "拖动选择录屏区域    松开预览    Esc 取消"
-          : wantLong ? "框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出" : "拖动框选    M 打码    Tab 移动工具栏    Esc 退出",
-        at: CGPoint(x: bounds.midX - 147, y: 42))
+      let message: String
+      if let target = hoverTarget {
+        message = "\(target.name)   ·   单击截取窗口    拖动框选    Tab 切换    Esc 取消"
+      } else if recordRegion != nil {
+        message = "拖动选择录屏区域    松开预览    Esc 取消"
+      } else if wantLong {
+        message = "框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出"
+      } else {
+        message =
+          windowTargets.isEmpty
+          ? "拖动框选    M 打码    Tab 移动工具栏    Esc 退出"
+          : "悬停选择窗口    拖动框选    Esc 退出"
+      }
+      let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+      let width = (message as NSString).size(withAttributes: [.font: font]).width + 20
+      badge(message, at: CGPoint(x: bounds.midX - width / 2, y: 42))
     }
-    if crop.isEmpty || drag == -2 || drag >= 0, !fixed, UserDefaults.standard.bool(forKey: "loupe"),
+    if crop.isEmpty || drag == -2 || drag >= 0, hoverTarget == nil, !fixed,
+      UserDefaults.standard.bool(forKey: "loupe"),
       let cursor
     {
       let px = CGPoint(x: floor(cursor.x * scale), y: floor(cursor.y * scale))
@@ -447,7 +507,11 @@ final class CanvasView: NSView {
       setNeedsDisplay(loupeFrame(at: p).insetBy(dx: -3, dy: -3))
     }
   }
+  override func mouseEntered(with event: NSEvent) {
+    if !fixed, crop.isEmpty, !isEditing { mouseMoved(with: event) }
+  }
   override func mouseExited(with event: NSEvent) {
+    hoverLocation = nil
     invalidateLoupe(cursor)
     cursor = nil
   }
@@ -468,6 +532,7 @@ final class CanvasView: NSView {
         window?.makeKey()
         window?.makeFirstResponder(self)
       }
+      trackWindow(at: cursor)
       NSCursor.crosshair.set()
       invalidateLoupe(cursor)
     } else if !locked && !space,
@@ -488,12 +553,21 @@ final class CanvasView: NSView {
       NSCursor.arrow.set()
     }
   }
+  override func rightMouseDown(with e: NSEvent) {
+    if !fixed && crop.isEmpty { output?(.cancel) } else { super.rightMouseDown(with: e) }
+  }
   override func mouseDown(with e: NSEvent) {
     finishText()
     window?.makeKey()
     window?.makeFirstResponder(self)
-    focusScreen?()
     anchor = point(e)
+    if crop.isEmpty, !windowTargets.isEmpty {
+      trackWindow(at: anchor)
+      pendingWindow = hoverTarget?.id
+    } else {
+      pendingWindow = nil
+    }
+    if pendingWindow == nil { focusScreen?() }
     cursor = anchor
     old = crop
     if controls.tool == .select, !space, !marks.isEmpty {
@@ -560,6 +634,15 @@ final class CanvasView: NSView {
   private func updateDrag(to location: CGPoint) {
     let p = CGPoint(
       x: max(0, min(location.x, bounds.width)), y: max(0, min(location.y, bounds.height)))
+    if pendingWindow != nil {
+      // A few points of hand motion still count as a click. Once dragging,
+      // returning to the anchor must never turn the gesture into a window capture.
+      guard hypot(location.x - anchor.x, location.y - anchor.y) >= 4 else { return }
+      pendingWindow = nil
+      showTarget(nil)
+      broadcastHover?(nil)
+      focusScreen?()
+    }
     cursor = p
     defer { needsDisplay = true }
     let clamped = CGPoint(
@@ -606,6 +689,12 @@ final class CanvasView: NSView {
     // Include that last physical point in the redaction and in its preview.
     if isEditing && cursor != point(e) { updateDrag(to: point(e)) }
     translationStart = nil
+    if let pendingWindow {
+      self.pendingWindow = nil
+      drag = -3
+      pickWindow?(pendingWindow)
+      return
+    }
     if manipulation != nil {
       manipulation = nil
       if let m = moving {
@@ -670,6 +759,16 @@ final class CanvasView: NSView {
     if e.keyCode == 49, drag == -2, let cursor {
       if !e.isARepeat && !crop.isEmpty { translationStart = (cursor, anchor, crop) }
       return
+    }
+    if crop.isEmpty, !isEditing, !windowTargets.isEmpty {
+      if e.keyCode == 48, let p = hoverLocation {
+        trackWindow(at: p, cycle: true)
+        return
+      }
+      if e.keyCode == 36 || e.keyCode == 76, let target = hoverTarget {
+        pickWindow?(target.id)
+        return
+      }
     }
     if e.keyCode == 48 && !fixed && !crop.isEmpty {
       flipBar.toggle()

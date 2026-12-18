@@ -22,8 +22,10 @@ enum Mode: Int, CaseIterable {
   var label: String { ["像素", "柔雾", "纯色", "颗粒", "斜纹"][rawValue] }
 }
 enum Palette: Int, CaseIterable {
-  case iris, graphite, sea, amber
-  var name: String { ["紫罗兰", "石墨", "海蓝", "琥珀"][rawValue] }
+  case surround = 4
+  case iris = 0
+  case graphite, sea, amber
+  var name: String { ["紫罗兰", "石墨", "海蓝", "琥珀", "跟随周围"][rawValue] }
 }
 
 struct Mask: Equatable {
@@ -32,7 +34,10 @@ struct Mask: Equatable {
   var pad = CGFloat(min(32, max(0, UserDefaults.standard.integer(forKey: "pad"))))
   var light = UserDefaults.standard.bool(forKey: "light")
   var seed = UInt32.random(in: .min ... .max)
-  var palette = Palette(rawValue: UserDefaults.standard.integer(forKey: "palette")) ?? .iris
+  var palette =
+    Palette(
+      rawValue: UserDefaults.standard.object(forKey: "palette") as? Int ?? Palette.surround.rawValue
+    ) ?? .surround
   func bounds(_ rect: CGRect, scale: CGFloat, crop: CGRect) -> CGRect {
     rect.standardized.insetBy(dx: -max(pad, 0), dy: -max(pad, 0)).applying(
       .init(scaleX: scale, y: scale)
@@ -66,6 +71,30 @@ struct Mark: Equatable {
     let q = points.last!
     return CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(p.x - q.x), height: abs(p.y - q.y))
   }
+  // One closed silhouette. A round stroke underneath the tip used to protrude
+  // beyond the arrowhead, especially for short, heavy arrows.
+  var arrowPath: CGPath {
+    let path = CGMutablePath()
+    guard let p = points.first, let q = points.last else { return path }
+    let d = hypot(q.x - p.x, q.y - p.y)
+    guard d > 0, width > 0 else { return path }
+    let r = min(width / 2, d * 0.10)
+    let head = min(d * 0.60, max(11, width * 4.25))
+    let half = min(head * 0.48, max(5, width * 1.9))
+    let neck = d - head * 0.81
+    path.move(to: CGPoint(x: 0, y: -r))
+    path.addLine(to: CGPoint(x: neck, y: -r))
+    path.addLine(to: CGPoint(x: d - head, y: -half))
+    path.addLine(to: CGPoint(x: d, y: 0))
+    path.addLine(to: CGPoint(x: d - head, y: half))
+    path.addLine(to: CGPoint(x: neck, y: r))
+    path.addLine(to: CGPoint(x: 0, y: r))
+    path.addArc(
+      center: .zero, radius: r, startAngle: .pi / 2, endAngle: .pi * 1.5, clockwise: false)
+    path.closeSubpath()
+    var t = CGAffineTransform(translationX: p.x, y: p.y).rotated(by: atan2(q.y - p.y, q.x - p.x))
+    return path.copy(using: &t) ?? CGMutablePath()
+  }
   func paint(_ c: CGContext) {
     let p = points[0]
     let q = points.last!
@@ -82,20 +111,13 @@ struct Mark: Equatable {
     case .pen:
       c.addLines(between: points)
       c.strokePath()
-    case .line, .arrow:
+    case .line:
       c.move(to: p)
       c.addLine(to: q)
       c.strokePath()
-      if tool == .arrow {
-        let a = atan2(q.y - p.y, q.x - p.x)
-        let len = min(hypot(q.x - p.x, q.y - p.y) * 0.6, 10 + width * 2)
-        c.move(to: q)
-        for angle in [a - 0.46, a + 0.46] {
-          c.addLine(to: CGPoint(x: q.x - len * cos(angle), y: q.y - len * sin(angle)))
-        }
-        c.closePath()
-        c.fillPath()
-      }
+    case .arrow:
+      c.addPath(arrowPath)
+      c.fillPath()
     case .highlight:
       c.setAlpha(0.34)
       c.fill(box)
@@ -155,15 +177,28 @@ final class Raster {
     guard let result = context.makeImage() else { throw ShotError.render }
     return result
   }
-  func cover(_ rect: CGRect, _ mask: Mask) throws {
+  func cover(_ rect: CGRect, _ mask: Mask, tones: MaskTones? = nil) throws {
     guard !rect.isNull, !rect.isEmpty, rect.integral == rect, (1...128).contains(mask.step),
-      CGRect(x: 0, y: 0, width: w, height: h).contains(rect),
-      ss_fill_palette(
-        bytes, Int32(w), Int32(h), Int32(rect.minX), Int32(rect.minY), Int32(rect.width),
-        Int32(rect.height),
-        Int32(mask.mode.rawValue), Int32(mask.step), mask.seed, mask.light ? 1 : 0,
-        Int32(mask.palette.rawValue)) == 1
+      CGRect(x: 0, y: 0, width: w, height: h).contains(rect)
     else { throw ShotError.render }
+    let x = Int32(rect.minX)
+    let y = Int32(rect.minY)
+    let width = Int32(rect.width)
+    let height = Int32(rect.height)
+    let mode = Int32(mask.mode.rawValue)
+    let step = Int32(mask.step)
+    let ok: Int32
+    if let tones {
+      ok = ss_fill_tones(
+        bytes, Int32(w), Int32(h), x, y, width, height,
+        mode, step, mask.seed, tones.low, tones.mid, tones.high)
+    } else {
+      let preset: Palette = mask.palette == .surround ? .graphite : mask.palette
+      ok = ss_fill_palette(
+        bytes, Int32(w), Int32(h), x, y, width, height,
+        mode, step, mask.seed, mask.light ? 1 : 0, Int32(preset.rawValue))
+    }
+    guard ok == 1 else { throw ShotError.render }
   }
   static func render(_ source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark]) throws
     -> CGImage
@@ -180,13 +215,17 @@ final class Raster {
       CGRect(x: 0, y: 0, width: source.width, height: source.height))
     guard !region.isEmpty, let clipped = source.cropping(to: region) else { throw ShotError.render }
     let out = try Raster(clipped)
-    let covers = try marks.filter { $0.tool == .mask }.map { mark -> (CGRect, Mask) in
-      let area = mark.mask.bounds(mark.box, scale: scale, crop: region)
-      guard !area.isNull, !area.isEmpty else { throw ShotError.render }
-      return (area.offsetBy(dx: -region.minX, dy: -region.minY), mark.mask)
+    let covers = MaskPatch.prepare(marks, source: source, scale: scale, region: region)
+    func coverAll() throws {
+      for patch in covers {
+        guard !patch.area.isNull, !patch.area.isEmpty else { throw ShotError.render }
+        try out.cover(
+          patch.area.offsetBy(dx: -region.minX, dy: -region.minY),
+          patch.mask, tones: patch.tones)
+      }
     }
     // Discard covered source pixels before any annotation can sample the bitmap.
-    for (area, mask) in covers { try out.cover(area, mask) }
+    try coverAll()
     if marks.allSatisfy({ $0.tool == .mask }) { return try out.image() }
     let c = out.context
     c.saveGState()
@@ -196,7 +235,7 @@ final class Raster {
     c.restoreGState()
     // Last writer always wins. No interpolation, alpha blending or rounded edges.
     c.flush()
-    for (area, mask) in covers { try out.cover(area, mask) }
+    try coverAll()
     return try out.image()
   }
   static func png(_ image: CGImage) throws -> Data {

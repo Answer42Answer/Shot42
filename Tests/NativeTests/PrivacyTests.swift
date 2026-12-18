@@ -61,6 +61,50 @@ final class PrivacyTests: XCTestCase {
       }
     }
   }
+  func testMatchingPaletteUsesOnlyPublicPixelsIncludingWithLaterMasks() throws {
+    let crop = CGRect(x: 3, y: 4, width: 94, height: 74)
+    var a = mask()
+    a.points = [CGPoint(x: 20, y: 20), CGPoint(x: 47, y: 43)]
+    a.mask.palette = .surround
+    a.mask.pad = 3
+    var b = a
+    b.mask.seed = 932
+    b.points = [CGPoint(x: 45, y: 14), CGPoint(x: 66, y: 52)]
+    let boxes = [a, b].map { $0.mask.bounds($0.box, scale: 1, crop: crop) }
+    func render(_ hidden: UInt8, _ bg: (UInt8, UInt8, UInt8), _ marks: [Mark]) throws -> Raster {
+      let r = try Raster(104, 90)
+      for y in 0..<r.h {
+        for x in 0..<r.w {
+          let p = r.bytes + (r.w * y + x) * 4
+          let xy = CGPoint(x: x, y: y)
+          let secret = !crop.contains(xy) || boxes.contains(where: { $0.contains(xy) })
+          p[0] = secret ? hidden : bg.0
+          p[1] = secret ? hidden : bg.1
+          p[2] = secret ? hidden : bg.2
+          p[3] = 255
+        }
+      }
+      return try Raster(Raster.render(r.image(), crop: crop, scale: 1, marks: marks))
+    }
+    for style in Mode.allCases {
+      a.mask.mode = style
+      for marks in [[a, b], [b, a]] {
+        let blue = try render(0, (30, 135, 215), marks)
+        let changed = try render(255, (30, 135, 215), marks)
+        XCTAssertEqual(try Raster.png(blue.image()), try Raster.png(changed.image()))
+        let red = try render(0, (220, 85, 42), marks)
+        let offset = (blue.w * 21 + 22) * 4
+        XCTAssertGreaterThan(blue.bytes[offset + 2], blue.bytes[offset])
+        XCTAssertGreaterThan(red.bytes[offset], red.bytes[offset + 2])
+        XCTAssertEqual(blue.bytes[offset + 3], 255)
+      }
+    }
+    a.points = [crop.origin, CGPoint(x: crop.maxX, y: crop.maxY)]
+    let fullA = try render(0, (255, 255, 255), [a])
+    let fullB = try render(255, (0, 0, 0), [a])
+    XCTAssertEqual(try Raster.png(fullA.image()), try Raster.png(fullB.image()))
+  }
+
   func testRejectInvalidMasksAndRasterDimensions() throws {
     let image = try Raster(64, 40).image()
     var bad = mask()

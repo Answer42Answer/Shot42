@@ -10,6 +10,7 @@ extension Mark {
       if tool == .text { return CGRect(origin: points[0], size: size) }
       let r = max(size.width, size.height) / 2 + 5
       return CGRect(x: points[0].x - r, y: points[0].y - r, width: 2 * r, height: 2 * r)
+    case .arrow: return arrowPath.boundingBoxOfPath
     case .pen:
       return points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
     default: return box
@@ -31,6 +32,7 @@ extension Mark {
     let d = slop + width / 2
     guard tool != .mask, extent.insetBy(dx: -d, dy: -d).contains(p) else { return false }
     switch tool {
+    case .arrow where arrowPath.contains(p): return true
     case .line, .arrow, .pen:
       let path = CGMutablePath()
       path.addLines(between: points)

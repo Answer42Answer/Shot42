@@ -45,7 +45,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
       "corner": 3, "weight": 3, "fontSize": 20, "step": 12, "pad": 4, "preview": true, "seconds": 6,
-      "loupe": true,
+      "loupe": true, "snapWindows": true,
     ])
     ShotTheme.current().apply()
     MovieWorkspace.purgeAbandoned()
@@ -99,7 +99,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
   }
-  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
     if let modal = sender.modalWindow {
       modal.makeKeyAndOrderFront(nil)
     } else if movies.engaged {
@@ -204,13 +205,15 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       let view = Preferences(keys: keys, openImage: { [weak self] in self?.openImage() }) {
         [weak self] a in self?.begin(a)
       }
-      let w = NSWindow(contentViewController: NSHostingController(rootView: view))
-      w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+      let w = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 840, height: 650),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered, defer: false)
+      w.toolbarStyle = .unified
       w.title = "通用"
+      w.contentViewController = NSHostingController(rootView: view)
       w.setContentSize(CGSize(width: 840, height: min(650, currentScreen.visibleFrame.height - 90)))
       w.contentMinSize = CGSize(width: 762, height: 500)
-      w.toolbar = NSToolbar(identifier: "settings")
-      w.toolbarStyle = .unified
       w.isReleasedWhenClosed = false
       w.center()
       settings = w
@@ -331,6 +334,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           try chooseWindow(content, recording: a == .recordWindow)
           return
         }
+        let snap = a == .area && UserDefaults.standard.bool(forKey: "snapWindows")
+        let windows = snap ? orderedWindows(in: content) : []
         let displays = try (a == .display ? [active] : NSScreen.screens).map {
           try DisplayShot($0, content: content)
         }
@@ -349,6 +354,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let panel = ShotPanel(d.screen.frame)
           let canvas = CanvasView(img, scale: d.scale)
           canvas.wantLong = a == .scroll
+          if !windows.isEmpty {
+            enableWindowPicking(on: canvas, panel: panel, screen: d.screen, windows: windows)
+          }
           canvas.focusScreen = { [weak self, weak panel] in
             guard let self = self, let panel = panel else { return }
             for p in self.panels where p !== panel { p.orderOut(nil) }
@@ -379,14 +387,19 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             panel.makeFirstResponder(canvas)
           }
         }
+        if snap, let panel = panels.first(where: { $0.frame.contains(NSEvent.mouseLocation) }),
+          let canvas = panel.contentView as? CanvasView
+        {
+          canvas.trackWindow(at: canvas.convert(panel.mouseLocationOutsideOfEventStream, from: nil))
+        }
       } catch {
         closeCapture()
         report(error)
       }
     }
   }
-  func takeWindow(_ window: SCWindow, on screen: NSScreen) async throws {
-    let filter = SCContentFilter(desktopIndependentWindow: window)
+  func takeWindow(_ window: CaptureWindow, on screen: NSScreen) async throws {
+    let filter = SCContentFilter(desktopIndependentWindow: window.source)
     let config = SCStreamConfiguration()
     let density = CGFloat(filter.pointPixelScale)
     config.width = Int((window.frame.width * density).rounded())

@@ -4,6 +4,9 @@
 // Returns zero for an invalid request. Treat failure as fatal to the export.
 int ss_fill(uint8_t *p, int w,int h,int x,int y,int width,int height,
             int mode,int step,uint32_t seed,int light);
+// The three RGB stops come from a preset or public surroundings, never the covered bitmap.
+int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
+                  int mode,int step,uint32_t seed,uint32_t low,uint32_t mid,uint32_t high);
 // 0 = unchanged, -1 = inconclusive, positive = vertical displacement.
 int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h);
 int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,

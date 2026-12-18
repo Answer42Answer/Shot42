@@ -75,6 +75,41 @@ import XCTest
     }
   }
 
+  func testHoverTabClickAndDragUseSeparateTargets() async throws {
+    try exercise { c, pointer, key in
+      c.windowTargets = [
+        .init(id: 7, rect: CGRect(x: 25, y: 20, width: 240, height: 150), name: "Front"),
+        .init(id: 8, rect: CGRect(x: -60, y: 0, width: 500, height: 400), name: "Back"),
+      ]
+      var picked = [CGWindowID]()
+      c.pickWindow = { picked.append($0) }
+      c.trackWindow(at: .init(x: 60, y: 50))
+      XCTAssertEqual(c.hoverTarget?.id, 7)
+      XCTAssertTrue(c.crop.isEmpty)
+      key(48, "\t", true)
+      XCTAssertEqual(c.hoverTarget?.id, 8)
+      pointer(.leftMouseDown, 60, 50)
+      XCTAssertTrue(picked.isEmpty)
+      pointer(.leftMouseUp, 62, 51)
+      XCTAssertEqual(picked, [8])
+      c.trackWindow(at: .init(x: 80, y: 56))
+      key(36, "\r", true)
+      XCTAssertEqual(picked, [8, 7])
+      pointer(.leftMouseDown, 80, 56)
+      pointer(.leftMouseDragged, 150, 120)
+      XCTAssertNil(c.hoverTarget)
+      pointer(.leftMouseUp, 80, 56)
+      XCTAssertEqual(picked, [8, 7])
+      pointer(.leftMouseDown, 50, 30)
+      pointer(.leftMouseUp, 260, 190)
+      XCTAssertEqual(c.crop, CGRect(x: 50, y: 30, width: 210, height: 160))
+      XCTAssertEqual(picked, [8, 7])
+      XCTAssertNil(c.hoverTarget)
+      key(48, "\t", true)
+      XCTAssertEqual(picked, [8, 7])
+    }
+  }
+
   func testSpaceRepositionsDraftAndKeepsResizing() async throws {
     try exercise { canvas, pointer, key in
       pointer(.leftMouseDown, 30, 40)

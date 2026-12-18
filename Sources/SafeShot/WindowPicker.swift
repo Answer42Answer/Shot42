@@ -107,51 +107,105 @@ final class WindowPicker: NSView {
   }
 }
 
-extension SafeShotApp {
-  func chooseWindow(_ content: SCShareableContent, recording: Bool = false) throws {
-    guard let main = NSScreen.screens.first else { throw ShotError.lost }
-    let ordered =
-      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-      as? [[String: Any]] ?? []
-    var rank: [CGWindowID: Int] = [:]
-    for (i, info) in ordered.enumerated() {
-      if let id = info[kCGWindowNumber as String] as? CGWindowID { rank[id] = i }
+// Keep the Window Server's front-to-back order and point bounds together.
+// ScreenCaptureKit may align an odd global origin outward on another display.
+// Use the very same bounds for the highlight and the output pixel dimensions.
+struct CaptureWindow {
+  let source: SCWindow
+  let frame: CGRect
+  var windowID: CGWindowID { source.windowID }
+
+  static func ordered(_ windows: [SCWindow]) -> [CaptureWindow] {
+    let list =
+      CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    guard let list else { return windows.map { CaptureWindow(source: $0, frame: $0.frame) } }
+    let byID = Dictionary(
+      windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+    return list.compactMap { info in
+      guard let id = info[kCGWindowNumber as String] as? CGWindowID, let window = byID[id],
+        let owner = info[kCGWindowOwnerPID as String] as? pid_t,
+        window.owningApplication?.processID == owner
+      else { return nil }
+      let bounds = info[kCGWindowBounds as String] as? [String: Any]
+      let frame =
+        bounds.flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } ?? window.frame
+      guard !frame.isEmpty, !frame.isInfinite else { return nil }
+      return CaptureWindow(source: window, frame: frame)
     }
-    let windows = content.windows.filter {
-      $0.windowLayer == 0 && $0.frame.width > 60 && $0.frame.height > 40
-        && $0.owningApplication != nil
-        && $0.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
-    }.sorted { rank[$0.windowID, default: Int.max] < rank[$1.windowID, default: Int.max] }
+  }
+}
+
+extension SafeShotApp {
+  func orderedWindows(in content: SCShareableContent) -> [CaptureWindow] {
+    CaptureWindow.ordered(
+      content.windows.filter {
+        $0.windowLayer == 0 && $0.frame.width > 60 && $0.frame.height > 40
+          && $0.owningApplication != nil
+          && $0.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
+      })
+  }
+
+  func candidates(_ windows: [CaptureWindow], on screen: NSScreen) -> [WindowPicker.Candidate] {
+    guard let main = NSScreen.screens.first else { return [] }
+    let space = ScreenSpace(frame: screen.frame, primaryHeight: main.frame.height)
+    return windows.compactMap {
+      let rect = space.local($0.frame)
+      guard CGRect(origin: .zero, size: screen.frame.size).intersects(rect) else { return nil }
+      return .init(
+        id: $0.windowID, rect: rect, name: $0.source.owningApplication?.applicationName ?? "")
+    }
+  }
+
+  func enableWindowPicking(
+    on canvas: CanvasView, panel: ShotPanel, screen: NSScreen,
+    windows: [CaptureWindow]
+  ) {
+    canvas.windowTargets = candidates(windows, on: screen)
+    canvas.broadcastHover = { [weak self] id in
+      for p in self?.panels ?? [] { (p.contentView as? CanvasView)?.showTarget(id) }
+    }
+    canvas.pickWindow = { [weak self, weak panel] id in
+      guard let self, let panel, self.panels.contains(panel),
+        let target = windows.first(where: { $0.windowID == id })
+      else { return }
+      self.selectWindow(target, screen: screen)
+    }
+  }
+
+  func selectWindow(_ target: CaptureWindow, screen: NSScreen, recording: Bool = false) {
+    closeCapture()
+    if recording {
+      movies.select(screen: screen, area: nil, window: target.source, action: .recordWindow)
+      return
+    }
+    busy = true
+    Task { [self] in
+      defer { busy = false }
+      do { try await takeWindow(target, on: screen) } catch { report(error) }
+    }
+  }
+
+  func chooseWindow(_ content: SCShareableContent, recording: Bool = false) throws {
+    let windows = orderedWindows(in: content)
     guard !windows.isEmpty else { throw ShotError.lost }
     let current = currentScreen
     NSApp.activate(ignoringOtherApps: true)
     for screen in NSScreen.screens {
-      let coordinates = ScreenSpace(frame: screen.frame, primaryHeight: main.frame.height)
       let panel = ShotPanel(screen.frame)
       let view = WindowPicker(frame: CGRect(origin: .zero, size: screen.frame.size))
       view.recording = recording
-      view.windows = windows.map {
-        .init(
-          id: $0.windowID, rect: coordinates.local($0.frame),
-          name: $0.owningApplication?.applicationName ?? "")
-      }
+      view.windows = candidates(windows, on: screen)
       view.hover = { [weak self] id in
         for p in self?.panels ?? [] { (p.contentView as? WindowPicker)?.active = id }
       }
       view.select = { [weak self] id in
         guard let self else { return }
-        self.closeCapture()
-        guard let id, let target = windows.first(where: { $0.windowID == id }) else { return }
-        if recording {
-          self.movies.select(screen: screen, area: nil, window: target, action: .recordWindow)
+        guard let id, let target = windows.first(where: { $0.windowID == id }) else {
+          self.closeCapture()
           return
         }
-        let selectedScreen = screen
-        self.busy = true
-        Task { [self] in
-          defer { self.busy = false }
-          do { try await self.takeWindow(target, on: selectedScreen) } catch { self.report(error) }
-        }
+        self.selectWindow(target, screen: screen, recording: recording)
       }
       panel.contentView = view
       panel.escape = { [weak self] in self?.closeCapture() }

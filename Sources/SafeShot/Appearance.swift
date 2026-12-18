@@ -93,17 +93,17 @@ private struct ControlSurface: ViewModifier {
   }
 }
 
-private struct FrostedSurface: ViewModifier {
+// Edge-to-edge window chrome is the base layer. In Liquid Glass mode keep
+// this neutral so toolbar groups above it never have to sample other glass.
+private struct PanelSurface: ViewModifier {
   @AppStorage(ShotMaterial.key) private var choice = ShotMaterial.glass
   @Environment(\.accessibilityReduceTransparency) private var reduce
-  let radius: CGFloat
   func body(content: Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    return content.background {
-      if reduce || choice == .solid {
-        shape.fill(Color(nsColor: .windowBackgroundColor))
+    content.background {
+      if choice.resolved(reduce: reduce) == .frost {
+        Rectangle().fill(.regularMaterial)
       } else {
-        shape.fill(.regularMaterial)
+        Color(nsColor: .windowBackgroundColor)
       }
     }
   }
@@ -126,8 +126,8 @@ extension View {
   func shotGlass(_ radius: CGFloat = 22, solid: Bool = false) -> some View {
     modifier(ControlSurface(radius: radius, solid: solid))
   }
-  func frosted(_ radius: CGFloat = 0) -> some View {
-    modifier(FrostedSurface(radius: radius))
+  func panelSurface() -> some View {
+    modifier(PanelSurface())
   }
   func mainAction(_ tint: Color = iris) -> some View {
     modifier(ActionSurface(tint: tint))

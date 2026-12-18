@@ -50,6 +50,11 @@
         guard settings.isVisible else { throw FilmError("重新打开未显示设置") }
         line("Reopen brings settings to front")
         await snap(settings, "general")
+        UserDefaults.standard.set(ShotMaterial.frost.rawValue, forKey: ShotMaterial.key)
+        await snap(settings, "general-frost")
+        UserDefaults.standard.set(ShotMaterial.solid.rawValue, forKey: ShotMaterial.key)
+        await snap(settings, "general-solid")
+        UserDefaults.standard.set(ShotMaterial.glass.rawValue, forKey: ShotMaterial.key)
         ShotTheme.dark.select()
         await snap(settings, "general-dark")
         guard ShotTheme.current() == .dark,
@@ -57,6 +62,7 @@
         else { throw ShotError.render }
         ShotTheme.system.select()
         guard NSApp.appearance == nil else { throw ShotError.render }
+        await snap(settings, "general-system")
         ShotTheme.light.select()
         NotificationCenter.default.post(name: .init("ReviewTab"), object: 3)
         await snap(settings, "privacy")
@@ -228,6 +234,15 @@
           context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!
         c.mouseMoved(with: hover)
         await snap(panel, "loupe")
+        c.windowTargets = [
+          .init(
+            id: 42, rect: CGRect(x: 40, y: 28, width: 745, height: 410),
+            name: "Safe Shot")
+        ]
+        c.pickWindow = { _ in line("FAIL drag captured window") }
+        c.mouseMoved(with: hover)
+        guard c.hoverTarget?.id == 42 else { throw FilmError("悬停未选中窗口") }
+        await snap(panel, "hover-window")
         drag(c, 46, 36, 900, 322)
         await snap(panel, "selection")
         key(c, 46, "m")
@@ -345,11 +360,13 @@
       }
       func historyKey(redo: Bool) async throws {
         let text = redo ? "Z" : "z"
-        guard let event = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : [.command],
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: edit.windowNumber,
-          context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
-          keyCode: 6) else { throw ShotError.render }
+        guard
+          let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : [.command],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: edit.windowNumber,
+            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+            keyCode: 6)
+        else { throw ShotError.render }
         guard edit.performKeyEquivalent(with: event) else {
           throw FilmError(redo ? "窗口未接收 ⇧⌘Z" : "窗口未接收 ⌘Z")
         }
