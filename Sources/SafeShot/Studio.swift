@@ -7,7 +7,18 @@ import UniformTypeIdentifiers
   let size: CGSize
   let player = AVPlayer()
   private var mix: FilmMix
-  private var history = [FilmEdits]()
+  private struct Snapshot {
+    var edits: FilmEdits
+    var lower, upper, time: Double
+    var revision: UUID
+  }
+  private enum Transition { case edit, undo, redo }
+  private var revision = UUID()
+  private var snapshot: Snapshot {
+    Snapshot(edits: edits, lower: lower, upper: upper, time: time, revision: revision)
+  }
+  private var history = [Snapshot]()
+  private var future = [Snapshot]()
   private var observer: Any?
   private var task: Task<Void, Never>?
   private var previewJob: Task<Void, Never>?
@@ -21,12 +32,16 @@ import UniformTypeIdentifiers
   @Published var job = ""
   @Published var progress = 0.0
   @Published var warning = ""
-  @Published var saved = false
+  @Published private var exportedRevision: UUID?
+  var saved: Bool { exportedRevision == revision }
   @Published var scrubbing = false
   var busy: Bool { !job.isEmpty }
   var duration: Double { edits.duration }
   var canUndo: Bool { !history.isEmpty }
-  var canCut: Bool { upper - lower > 0.01 && upper - lower < duration - 0.01 }
+  var canRedo: Bool { !future.isEmpty }
+  private var partialSelection: Bool { upper - lower > 0.01 && upper - lower < duration - 0.01 }
+  var canKeep: Bool { partialSelection && upper - lower >= 0.1 }
+  var canDelete: Bool { partialSelection && duration - (upper - lower) >= 0.1 }
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
   var notice: String {
     if !warning.isEmpty { return warning }
@@ -114,41 +129,53 @@ import UniformTypeIdentifiers
     if tool == .follow { seek(0) }
   }
   func cut(keep: Bool) {
-    var next = edits
+    var next = snapshot
     do {
-      try next.apply(lower, upper, keep: keep)
-      change(next, at: keep ? 0 : max(0, lower - 0.25))
+      try next.edits.apply(lower, upper, keep: keep)
+      next.lower = 0
+      next.upper = next.edits.duration
+      next.time = keep ? 0 : max(0, lower - 0.25)
+      change(next)
     } catch { warning = error.localizedDescription }
   }
   func toggleSound(_ kind: SoundSource) {
-    var next = edits
-    if next.enabled.contains(kind) { next.enabled.remove(kind) } else { next.enabled.insert(kind) }
-    change(next, at: time)
+    var next = snapshot
+    if next.edits.enabled.contains(kind) {
+      next.edits.enabled.remove(kind)
+    } else {
+      next.edits.enabled.insert(kind)
+    }
+    change(next)
   }
   func undo() {
-    if let last = history.last { change(last, at: time, undo: true) }
+    if let last = history.last { change(last, transition: .undo) }
+  }
+  func redo() {
+    if let next = future.last { change(next, transition: .redo) }
   }
   func addMask(_ mask: FilmMask) {
+    var next = snapshot
     if !mask.follows {
-      var next = edits
-      next.masks.append(mask)
-      change(next, at: time)
+      next.edits.masks.append(mask)
+      change(next)
     } else {
       guard time < 0.025 else {
         seek(0)
         warning = "请在首帧框选需要追踪的目标。"
         return
       }
-      change(edits, at: 0, follow: mask.rect)
+      next.time = 0
+      change(next, follow: mask.rect)
     }
   }
   private func change(
-    _ proposed: FilmEdits, at location: Double, undo: Bool = false, follow: CGRect? = nil
+    _ proposed: Snapshot, transition: Transition = .edit, follow: CGRect? = nil
   ) {
     guard !busy else { return }
     pause()
     warning = ""
     progress = 0
+    let previous = snapshot
     clearStrip()
     job = follow == nil ? "更新预览" : "正在本机追踪"
     task = Task { [self] in
@@ -161,28 +188,36 @@ import UniformTypeIdentifiers
         var next = proposed
         if let follow {
           let path = try await ShieldPath.analyze(
-            take.workspace.source, box: follow, from: proposed.sourceTime(0)
+            take.workspace.source, box: follow, from: proposed.edits.sourceTime(0)
           ) { [weak self] p in
             Task { @MainActor in self?.progress = p }
           }
-          next.tracks.append(path)
+          next.edits.tracks.append(path)
         }
-        let newMix = try await FilmMix.make(take, next)
+        let newMix = try await FilmMix.make(take, next.edits)
         try Task.checkCancellation()
-        if undo {
-          _ = history.popLast()
-        } else {
-          history.append(edits)
+        // Only commit a history transition after the new preview is playable.
+        switch transition {
+        case .edit:
+          next.revision = UUID()
+          future.removeAll()
+          history.append(previous)
           if history.count > 50 { history.removeFirst() }
+        case .undo:
+          history.removeLast()
+          future.append(previous)
+        case .redo:
+          future.removeLast()
+          history.append(previous)
         }
-        saved = false
-        edits = next
+        revision = next.revision
+        edits = next.edits
         mix = newMix
         player.replaceCurrentItem(with: newMix.playerItem())
-        lower = 0
-        upper = next.duration
+        lower = next.lower
+        upper = next.upper
         tool = .watch
-        seek(location)
+        seek(next.time)
       } catch is CancellationError { warning = "操作已取消，保留之前的剪辑。" } catch {
         warning = error.localizedDescription
       }
@@ -227,7 +262,7 @@ import UniformTypeIdentifiers
             try fm.moveItem(at: staged, to: url)
           }
         }.value
-        saved = true
+        exportedRevision = revision
       } catch is CancellationError { warning = "已取消导出。" } catch {
         warning = error.localizedDescription
       }
@@ -409,6 +444,8 @@ struct StudioView: View {
         Spacer()
         KeyButton(icon: "arrow.uturn.backward", title: "撤销剪辑  ⌘Z") { model.undo() }
           .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
+        KeyButton(icon: "arrow.uturn.forward", title: "重做剪辑  ⇧⌘Z") { model.redo() }
+          .disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.shift, .command])
         Button {
           model.export()
         } label: {
@@ -494,12 +531,12 @@ struct StudioView: View {
         model.cut(keep: true)
       } label: {
         Label("保留选段", systemImage: "crop")
-      }.disabled(!model.canCut)
+      }.disabled(!model.canKeep).help("选段需至少 0.1 秒")
       Button {
         model.cut(keep: false)
       } label: {
         Label("删除选段", systemImage: "scissors")
-      }.disabled(!model.canCut)
+      }.disabled(!model.canDelete).help("删除后需至少保留 0.1 秒")
     }.tint(.primary)
   }
   var hint: String {

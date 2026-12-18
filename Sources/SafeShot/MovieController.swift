@@ -3,6 +3,23 @@ import AppKit
 import ScreenCaptureKit
 import SwiftUI
 
+// AppKit may pass an uppercase Z with Shift. Keep history shortcuts local
+// to the video editor, even when SwiftUI misses the shifted equivalent.
+private final class MovieWindow: NSWindow {
+  weak var studio: StudioModel?
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    guard let studio, attachedSheet == nil,
+      modifiers == [.command] || modifiers == [.command, .shift],
+      event.charactersIgnoringModifiers?.lowercased() == "z"
+    else { return super.performKeyEquivalent(with: event) }
+    if !studio.busy {
+      if modifiers.contains(.shift) { studio.redo() } else { studio.undo() }
+    }
+    return true
+  }
+}
+
 @MainActor final class MovieController: NSObject, ObservableObject, NSWindowDelegate {
   enum Phase {
     case idle, setup, authorizing, countdown, starting, recording, paused, finishing, review
@@ -103,7 +120,7 @@ import SwiftUI
     _ content: V, title: String, screen: NSScreen, preferred: CGSize, minimum: CGSize
   ) {
     let space = screen.visibleFrame
-    let w = NSWindow(
+    let w = MovieWindow(
       contentRect: CGRect(
         origin: .zero,
         size: CGSize(
@@ -111,6 +128,7 @@ import SwiftUI
           height: min(preferred.height, space.height - 55))),
       styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
     )
+    w.studio = studio
     w.title = title
     w.titlebarAppearsTransparent = true
     w.titleVisibility = .hidden

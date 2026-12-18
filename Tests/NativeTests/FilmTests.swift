@@ -162,7 +162,7 @@ final class FilmTests: XCTestCase {
     if system { XCTAssertGreaterThan(sound, 0.035) } else { XCTAssertLessThan(sound, 0.005) }
   }
 
-  func testMovieWithTwoAudioSourcesCutAndRedaction() async throws {
+  private func recordedSample() async throws -> FilmTake {
     let capture = try FilmCapture(
       size: CGSize(width: 480, height: 270), options: RecordOptions(mic: true, system: true),
       reference: nil)
@@ -175,7 +175,71 @@ final class FilmTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(6))
     }
     let result = try await capture.finish(now: start + 2)
-    let take = try XCTUnwrap(result)
+    return try XCTUnwrap(result)
+  }
+
+  @MainActor private func settle(_ model: StudioModel) async throws {
+    let deadline = Date().addingTimeInterval(8)
+    while model.busy && Date() < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertFalse(model.busy)
+    XCTAssertTrue(model.warning.isEmpty, model.warning)
+  }
+
+  @MainActor func testStudioPreservesSelectionAndCutPosition() async throws {
+    let take = try await recordedSample()
+    let model = try await StudioModel.create(take)
+    defer { model.close() }
+    model.lower = 0.3
+    model.upper = 1.5
+    model.seek(0.7)
+    model.toggleSound(.system)
+    try await settle(model)
+    XCTAssertEqual(model.edits.enabled, [.microphone])
+    XCTAssertEqual(model.lower, 0.3)
+    XCTAssertEqual(model.upper, 1.5)
+    model.addMask(FilmMask(rect: Self.box))
+    try await settle(model)
+    XCTAssertEqual(model.lower, 0.3)
+    XCTAssertEqual(model.upper, 1.5)
+    model.cut(keep: true)
+    try await settle(model)
+    XCTAssertEqual(model.duration, 1.2, accuracy: 0.001)
+    XCTAssertEqual(model.lower, 0)
+    XCTAssertEqual(model.upper, model.duration)
+    model.undo()
+    try await settle(model)
+    XCTAssertEqual(model.lower, 0.3)
+    XCTAssertEqual(model.upper, 1.5)
+    XCTAssertEqual(model.time, 0.7)
+    XCTAssertTrue(model.canRedo)
+    model.redo()
+    try await settle(model)
+    XCTAssertEqual(model.duration, 1.2, accuracy: 0.001)
+    XCTAssertFalse(model.canRedo)
+    model.undo()
+    try await settle(model)
+    model.undo()
+    try await settle(model)
+    XCTAssertTrue(model.edits.masks.isEmpty)
+    XCTAssertEqual(model.edits.enabled, [.microphone])
+    XCTAssertTrue(model.canRedo)
+    model.toggleSound(.system)
+    try await settle(model)
+    XCTAssertFalse(model.canRedo)
+    XCTAssertEqual(model.edits.enabled, [.microphone, .system])
+    model.upper = model.lower + 0.05
+    XCTAssertFalse(model.canKeep)
+    XCTAssertTrue(model.canDelete)
+    model.lower = 0
+    model.upper = model.duration - 0.05
+    XCTAssertTrue(model.canKeep)
+    XCTAssertFalse(model.canDelete)
+  }
+
+  func testMovieWithTwoAudioSourcesCutAndRedaction() async throws {
+    let take = try await recordedSample()
     XCTAssertEqual(take.audio.count, 2)
     XCTAssertTrue(take.warnings.isEmpty)
     let path = try await ShieldPath.analyze(take.workspace.source, box: Self.box) { _ in }

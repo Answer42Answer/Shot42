@@ -1,8 +1,8 @@
-# Safe Shot · macOS 0.4.0
+# Safe Shot · macOS 0.4.1（本地开发版）
 
 随心截取，只分享你想分享的。
 
-**[下载 Safe Shot 0.4.0 安装包](https://github.com/Answer42Answer/SafeShot/releases/download/v0.4.0/Safe-Shot-0.4.0-macOS-arm64.dmg)** · [最新发布](https://github.com/Answer42Answer/SafeShot/releases/latest) · [版本规则](AGENTS.md)
+**[下载已发布的 Safe Shot 0.4.0 安装包](https://github.com/Answer42Answer/SafeShot/releases/download/v0.4.0/Safe-Shot-0.4.0-macOS-arm64.dmg)** · [最新发布](https://github.com/Answer42Answer/SafeShot/releases/latest) · [版本规则](AGENTS.md)
 
 适用于 Apple 芯片 Mac，macOS 14 或更高版本。请先登录有此私有仓库访问权限的 GitHub 账号。
 
@@ -14,9 +14,9 @@
 
 下载后双击 DMG，将 **Safe Shot.app** 拖到 **Applications（应用程序）**，推出磁盘映像，再从「应用程序」启动。更新前请先退出已运行的 Safe Shot。
 
-0.4.0 为 Apple Development 签名的内部测试版，未经 Apple 公证。macOS 可能阻止首次打开。仅在确认来源和文件可信后，按 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)处理。无需关闭系统安全保护。
+本页功能说明对应 0.4.1 源码。已发布的 0.4.0 使用 Apple Development 签名，未经 Apple 公证。macOS 可能阻止首次打开。仅在确认来源和文件可信后，按 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)处理。无需关闭系统安全保护。
 
-启动后在菜单栏寻找取景框图标。默认不显示 Dock 图标。首次截屏需要在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 Safe Shot，按系统提示重新打开。打开本地 PNG、JPEG、HEIC 或 TIFF 无需屏幕权限。
+启动后在菜单栏寻找取景框图标。默认不显示 Dock 图标。再次打开应用会唤回当前任务，空闲时显示设置。首次截屏需要在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 Safe Shot，按系统提示重新打开。打开本地 PNG、JPEG、HEIC 或 TIFF 无需屏幕权限。
 
 在「设置 → 通用 → 外观」选择跟随系统、浅色、深色。也可以从菜单栏的「外观」直接切换，选择会保留到下次启动。macOS 26 起，浮动控件默认使用液态玻璃，辅助面板使用磨砂材质。可切换为磨砂玻璃或不透明。macOS 14 和 15 默认使用磨砂玻璃。系统开启「降低透明度」时优先使用不透明控件。主题和标注、遮挡纹理分别设置。
 
@@ -28,7 +28,7 @@
 | 区域录屏、窗口录屏、全屏录屏 | ⌃⇧7、⌃⇧8、⌃⇧9 |
 | 暂停或继续、停止录屏 | ⌃⌥⇧P、⌃⌥⇧R |
 | 剪辑播放或暂停、移动一帧 | 空格、← 或 → |
-| 设定选段起止、撤销剪辑、导出 MP4 | I 和 O、⌘Z、⌘S |
+| 设定选段起止、撤销与重做剪辑、导出 MP4 | I 和 O、⌘Z 和 ⇧⌘Z、⌘S |
 | 选择、矩形、椭圆、箭头、直线 | V、R、O、A、L |
 | 画笔、高亮、编号、文字、安全打码 | P、H、N、T、M |
 | 调整选区 | 拖动控制点，框选中按住空格平移、松开继续框选。方向键微调，按 Shift 加速 |
@@ -40,7 +40,7 @@
 | 编辑器缩放 | 触控板捏合、⌘+、⌘−、⌘0 原始像素、⌘1 适合宽度 |
 | 贴图 | 拖动，以指针为中心滚轮缩放，⌥ 滚轮调透明度，双击或右击关闭 |
 
-四项截图、三项录屏和两个录制控制键均可在「设置 → 快捷键」中更改。
+四项截图、三项录屏和两个录制控制键均可在「设置 → 快捷键」中更改。恢复默认值时，如果任意组合键被占用，会保留整套原设置。
 
 ## 录屏与轻剪辑
 

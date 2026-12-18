@@ -99,6 +99,24 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
   }
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if let modal = sender.modalWindow {
+      modal.makeKeyAndOrderFront(nil)
+    } else if movies.engaged {
+      movies.bringForward()
+    } else if let scrolling {
+      scrolling.panel.orderFrontRegardless()
+    } else if let editor {
+      sender.activate(ignoringOtherApps: true)
+      if editor.isMiniaturized { editor.deminiaturize(nil) }
+      editor.makeKeyAndOrderFront(nil)
+    } else if let panel = panels.first(where: { $0.isVisible }) {
+      panel.orderFrontRegardless()
+    } else if !busy && panels.isEmpty {
+      showSettings()
+    }
+    return false
+  }
   @objc func screenChanged() {
     movies.screenChanged()
     if !panels.isEmpty {
@@ -198,6 +216,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       settings = w
     }
     NSApp.activate(ignoringOtherApps: true)
+    if settings?.isMiniaturized == true { settings?.deminiaturize(nil) }
     settings?.makeKeyAndOrderFront(nil)
   }
   @objc func openImage() {

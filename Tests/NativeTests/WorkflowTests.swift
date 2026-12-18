@@ -63,6 +63,23 @@ final class WorkflowTests: XCTestCase {
     }
   }
 
+  func testDefaultShortcutsRollBackEveryPartialRegistration() {
+    for conflict in Action.allCases {
+      var held = Set<String>()
+      let result = HotKeys.reserveDefaults { action, value -> String? in
+        if action == conflict { return nil }
+        XCTAssertTrue(held.insert(value).inserted)
+        return value
+      } release: { held.remove($0) }
+      XCTAssertEqual(result.conflict, conflict)
+      XCTAssertTrue(result.refs.isEmpty)
+      XCTAssertTrue(held.isEmpty)
+    }
+    let result = HotKeys.reserveDefaults { _, value in value } release: { _ in XCTFail() }
+    XCTAssertNil(result.conflict)
+    for action in Action.allCases { XCTAssertEqual(result.refs[action], action.suggested) }
+  }
+
   func testShortcutKeyMapping() {
     XCTAssertEqual(
       Action.allCases.map { BindingKey(value: $0.suggested).code },

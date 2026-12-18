@@ -114,22 +114,60 @@ final class HotKeys: ObservableObject {
       }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
     for action in Action.allCases { _ = set(action, action.shortcut) }
   }
+  private func register(_ action: Action, _ value: String) -> EventHotKeyRef? {
+    let key = BindingKey(value: value)
+    var ref: EventHotKeyRef?
+    guard let code = key.code, handler != nil, !key.reserved,
+      RegisterEventHotKey(
+        UInt32(code), key.modifiers, EventHotKeyID(signature: 0x5353_4854, id: UInt32(action.id)),
+        // Nonexclusive registration can notify two screenshot tools at once.
+        GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &ref) == noErr
+    else { return nil }
+    return ref
+  }
+
+  // Claim the complete set before touching saved shortcuts. A partial reset
+  // can otherwise silently disable a working screenshot or recording control.
+  static func reserveDefaults<Ref>(
+    register: (Action, String) -> Ref?, release: (Ref) -> Void
+  ) -> (refs: [Action: Ref], conflict: Action?) {
+    var pending = [Action: Ref]()
+    for action in Action.allCases {
+      guard let ref = register(action, action.suggested) else {
+        for ref in pending.values { release(ref) }
+        return ([:], action)
+      }
+      pending[action] = ref
+    }
+    return (pending, nil)
+  }
+
+  func restoreDefaults() -> Action? {
+    pause()
+    let result = Self.reserveDefaults(register: register) { UnregisterEventHotKey($0) }
+    if let conflict = result.conflict {
+      resume()
+      return conflict
+    }
+    refs = result.refs
+    recording = false
+    for action in Action.allCases { UserDefaults.standard.removeObject(forKey: action.pref) }
+    failed.removeAll()
+    objectWillChange.send()
+    return nil
+  }
+
   @discardableResult func set(_ action: Action, _ value: String) -> Bool {
     if value == action.shortcut, refs[action] != nil { return true }
     var ref: EventHotKeyRef?
     if !value.isEmpty {
-      let key = BindingKey(value: value)
-      guard let code = key.code, handler != nil,
-        !key.reserved,
-        !Action.allCases.contains(where: { $0 != action && $0.shortcut == value }),
-        RegisterEventHotKey(
-          UInt32(code), key.modifiers, EventHotKeyID(signature: 0x5353_4854, id: UInt32(action.id)),
-          // Nonexclusive registration can notify two screenshot tools at once.
-          GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &ref) == noErr
+      guard !Action.allCases.contains(where: { $0 != action && $0.shortcut == value }),
+        let newRef = register(action, value)
       else {
         if refs[action] == nil { failed.insert(action) }
         return false
       }
+      ref = newRef
     }
     if let old = refs[action] { UnregisterEventHotKey(old) }
     refs[action] = ref
@@ -157,6 +195,7 @@ struct Preferences: View {
   @State var listening: Action?
   @State var monitor: Any?
   @State var warning = ""
+  @State var warningAction: Action?
   @State var tab = 0
   @Environment(\.accessibilityReduceMotion) var reduce
   @AppStorage("ink") var ink = 0
@@ -429,7 +468,13 @@ struct Preferences: View {
       Section(items == Action.shots ? "截图" : "录屏") {
         ForEach(items) { a in
           HStack {
-            Label(a.title, systemImage: a.symbol)
+            VStack(alignment: .leading, spacing: 4) {
+              Label(a.title, systemImage: a.symbol)
+              if warningAction == a {
+                Text(warning).font(.callout).foregroundStyle(.orange)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
             Spacer()
             if keys.failed.contains(a) {
               Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -453,14 +498,23 @@ struct Preferences: View {
       }
     }
     Section {
-      Text("点击快捷键后，按下含 ⌘、⌥ 或 ⌃ 的字母或数字组合。Esc 取消。若其他工具同时响应，请更换组合键。").font(.callout).foregroundStyle(
-        .secondary)
-    }
-    if !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
-    Button("恢复默认快捷键") {
-      stop()
-      for a in Action.allCases { keys.set(a, "") }
-      for a in Action.allCases { keys.set(a, a.suggested) }
+      HStack(spacing: 12) {
+        if !warning.isEmpty && warningAction == nil {
+          Text(warning).font(.callout).foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+          Text("点击组合键后，按 ⌘、⌥ 或 ⌃ 加字母或数字。按 Esc 取消。")
+            .font(.callout).foregroundStyle(.secondary)
+        }
+        Spacer(minLength: 0)
+        Button("恢复默认快捷键") {
+          stop()
+          if let conflict = keys.restoreDefaults() {
+            let key = BindingKey(value: conflict.suggested).name
+            warning = "「\(conflict.title)」的 \(key) 不可用。已保留原设置。"
+          }
+        }.fixedSize()
+      }
     }
   }
   func stop() {
@@ -468,6 +522,7 @@ struct Preferences: View {
     keys.resume()
     monitor = nil
     listening = nil
+    warningAction = nil
     warning = ""
   }
   func record(_ a: Action) {
@@ -480,11 +535,21 @@ struct Preferences: View {
         return nil
       }
       guard let v = BindingKey.read(e) else {
-        warning = "请加入修饰键并使用字母或数字。"
+        warningAction = a
+        warning = "请加上 ⌘、⌥ 或 ⌃，再按字母或数字。"
         return nil
       }
       stop()
-      if !keys.set(a, v) { warning = "组合键不可用，已保留原快捷键。" }
+      if !keys.set(a, v) {
+        warningAction = a
+        if let other = Action.allCases.first(where: { $0 != a && $0.shortcut == v }) {
+          warning = "已用于「\(other.title)」，请换一个组合键。"
+        } else if BindingKey(value: v).reserved {
+          warning = "这是系统或编辑器的保留快捷键。"
+        } else {
+          warning = "组合键不可用，已保留原快捷键。"
+        }
+      }
       return nil
     }
   }

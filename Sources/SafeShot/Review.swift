@@ -45,6 +45,10 @@
           line("DONE")
           return
         }
+        settings.orderOut(nil)
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        guard settings.isVisible else { throw FilmError("重新打开未显示设置") }
+        line("Reopen brings settings to front")
         await snap(settings, "general")
         ShotTheme.dark.select()
         await snap(settings, "general-dark")
@@ -76,6 +80,10 @@
           let scroll = editor.contentView?.subviews.compactMap({ $0 as? NSScrollView }).first,
           let canvas = scroll.documentView as? CanvasView
         else { throw ShotError.render }
+        editor.orderOut(nil)
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        guard editor.isVisible, !settings.isVisible else { throw FilmError("未回到原截图编辑器") }
+        line("Reopen preserves current editor")
         func key(
           _ target: CanvasView, _ code: UInt16, _ text: String, _ mods: NSEvent.ModifierFlags = []
         ) {
@@ -327,6 +335,37 @@
       await snap(edit, "studio-small")
       guard !model.thumbnails.isEmpty else { throw ShotError.render }
       guard edit.frame.width >= 856, setup.frame.width >= 812 else { throw ShotError.render }
+      func waitForPreview() async throws {
+        let deadline = Date().addingTimeInterval(8)
+        try await Task.sleep(for: .milliseconds(100))
+        while model.busy && Date() < deadline {
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        guard !model.busy, model.warning.isEmpty else { throw FilmError("更新剪辑预览失败") }
+      }
+      func historyKey(redo: Bool) async throws {
+        let text = redo ? "Z" : "z"
+        guard let event = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : [.command],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: edit.windowNumber,
+          context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+          keyCode: 6) else { throw ShotError.render }
+        guard edit.performKeyEquivalent(with: event) else {
+          throw FilmError(redo ? "窗口未接收 ⇧⌘Z" : "窗口未接收 ⌘Z")
+        }
+        try await waitForPreview()
+      }
+      model.cut(keep: true)
+      try await waitForPreview()
+      guard model.canUndo, !model.canRedo else { throw FilmError("保留片段失败") }
+      try await historyKey(redo: false)
+      guard model.canRedo, model.time == 3.5, model.lower == 1.3, model.upper == 6.2 else {
+        throw FilmError("⌘Z 未恢复剪辑选段与播放位置")
+      }
+      try await historyKey(redo: true)
+      guard model.canUndo, !model.canRedo, abs(model.duration - 4.9) < 0.01 else {
+        throw FilmError("⇧⌘Z 未重做剪辑，现长 \(model.duration)，重做可用 \(model.canRedo)")
+      }
     }
 
     static func fixture() throws -> CGImage {
