@@ -41,6 +41,7 @@ private final class MovieWindow: NSWindow {
   @Published var drawingMask = false
   private var maskRequest: Task<Void, Never>?
   private var regionPanel: ShotPanel?
+  private var targetDisplay: CaptureDisplay?
   private var flippedBar = false
   private var region: CanvasView? { regionPanel?.contentView as? CanvasView }
   var canAdjust: Bool {
@@ -187,6 +188,7 @@ private final class MovieWindow: NSWindow {
 
   private func beginSetup(_ value: CaptureTarget, selected: CGRect) {
     target = value
+    targetDisplay = CaptureDisplay(value.screen)
     poster = nil
     tool = .watch
     let d = defaults
@@ -469,6 +471,7 @@ private final class MovieWindow: NSWindow {
     session = nil
     trackingHold = false
     target = nil
+    targetDisplay = nil
     poster = nil
     elapsed = 0
     received = []
@@ -477,10 +480,8 @@ private final class MovieWindow: NSWindow {
     updateStatus()
   }
   func screenChanged() {
-    guard let target, phase != .review else { return }
-    guard let live = NSScreen.screens.first(where: { $0 == target.screen }),
-      live.frame == target.screen.frame
-    else {
+    guard let targetDisplay, phase != .review else { return }
+    guard targetDisplay.isCurrent else {
       if canPause {
         stopOrShow()
       } else if phase == .starting {

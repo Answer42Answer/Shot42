@@ -8,8 +8,8 @@
 <key>CFBundleIconFile</key><string>Shot42</string>
 <key>CFBundleIdentifier</key><string>studio.safeshot.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.4.4</string>
-<key>CFBundleVersion</key><string>33</string>
+<key>CFBundleShortVersionString</key><string>0.4.5</string>
+<key>CFBundleVersion</key><string>35</string>
 <key>SUFeedURL</key><string>https://raw.githubusercontent.com/Answer42Answer/homebrew-shot42/main/appcast.xml</string>
 <key>Shot42AlternateFeedURL</key><string>https://answer42answer.github.io/homebrew-shot42/appcast.xml</string>
 <key>SUPublicEDKey</key><string>WYwthLOlhu8acwMP5UCYJoxRmMcrcgCav6oEh2AMo2I=</string>

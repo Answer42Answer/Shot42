@@ -41,7 +41,8 @@ final class CanvasView: NSView {
   private var cache: [UInt32: (patch: MaskPatch, image: CGImage)] = [:]
   private var prepared: [MaskPatch]?
   var output: ((Output) -> Void)?
-  var focusScreen: (() -> Void)?
+  var commitScreen: (() -> Void)?
+  var awaitingSelection: Bool { !fixed && crop.isEmpty && !isEditing && textField == nil }
   var wantLong = false
   var completeOnRelease = false
   var windowTargets: [WindowPicker.Candidate] = []
@@ -648,7 +649,6 @@ final class CanvasView: NSView {
     } else {
       pendingWindow = nil
     }
-    if pendingWindow == nil { focusScreen?() }
     cursor = anchor
     old = crop
     if canSelect(e) {
@@ -721,7 +721,6 @@ final class CanvasView: NSView {
       pendingWindow = nil
       showTarget(nil)
       broadcastHover?(nil)
-      focusScreen?()
     }
     cursor = p
     defer { needsDisplay = true }
@@ -809,6 +808,17 @@ final class CanvasView: NSView {
     crop = crop.applying(.init(scaleX: scale, y: scale)).integral.applying(
       .init(scaleX: 1 / scale, y: 1 / scale)
     ).intersection(bounds)
+    // A click or rejected drag must leave all displays selectable. Only hand
+    // off the chosen panel once its mode accepts the completed rectangle.
+    if (recordRegion != nil && (try? CaptureTarget.dimensions(crop.size, scale: scale)) == nil)
+      || (wantLong && !canStartScroll)
+    {
+      crop = old
+      needsDisplay = true
+      NSSound.beep()
+      return
+    }
+    if old.isEmpty { commitScreen?() }
     if crop != old {
       edits.resetCrop()
       controls.redo = edits.canRedo
@@ -816,12 +826,6 @@ final class CanvasView: NSView {
       if selectedWindow == nil { windowShot = nil }
     }
     if let recordRegion {
-      guard (try? CaptureTarget.dimensions(crop.size, scale: scale)) != nil else {
-        crop = old
-        needsDisplay = true
-        NSSound.beep()
-        return
-      }
       recordRegion(crop)
       needsDisplay = true
       return

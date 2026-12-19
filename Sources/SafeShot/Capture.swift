@@ -28,6 +28,30 @@ struct ScrollRegion {
   }
 }
 
+/// Compare the display recorded at selection time, not the identity of an
+/// NSScreen instance. AppKit can replace those instances between notifications.
+struct CaptureDisplay: Equatable {
+  let id: CGDirectDisplayID?
+  let frame: CGRect
+  let scale: CGFloat
+
+  @MainActor init(_ screen: NSScreen) {
+    id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+      .uint32Value
+    frame = screen.frame
+    scale = screen.backingScaleFactor
+  }
+
+  @MainActor var isCurrent: Bool {
+    NSScreen.screens.contains { CaptureDisplay($0) == self }
+  }
+
+  static func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
+    // AppKit's screen coordinates include the top edge and exclude the bottom.
+    NSMouseInRect(point, frame, false)
+  }
+}
+
 @MainActor struct DisplayShot {
   let screen: NSScreen
   let filter: SCContentFilter
@@ -41,8 +65,7 @@ struct ScrollRegion {
     }
   #endif
   init(_ screen: NSScreen, content: SCShareableContent) throws {
-    let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
-      .uint32Value
+    let id = CaptureDisplay(screen).id
     guard let display = content.displays.first(where: { $0.displayID == id }) else {
       throw ShotError.lost
     }
@@ -73,15 +96,13 @@ struct ScrollRegion {
 @MainActor struct ScrollSource {
   let screen: NSScreen
   let area: CGRect
-  private let displayFrame: CGRect
-  private let scale: CGFloat
+  private let display: CaptureDisplay
   let take: () async throws -> CGImage
 
   init(screen: NSScreen, area: CGRect, take: @escaping () async throws -> CGImage) {
     self.screen = screen
     self.area = area
-    self.displayFrame = screen.frame
-    self.scale = screen.backingScaleFactor
+    self.display = CaptureDisplay(screen)
     self.take = take
   }
 
@@ -89,14 +110,10 @@ struct ScrollRegion {
     self.init(screen: display.screen, area: area) { try await display.take(region: area) }
   }
 
-  var isCurrent: Bool {
-    NSScreen.screens.contains {
-      $0 == screen && $0.frame == displayFrame && $0.backingScaleFactor == scale
-    }
-  }
+  var isCurrent: Bool { display.isCurrent }
 
   var frame: CGRect {
-    ScreenSpace(frame: displayFrame, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
+    ScreenSpace(frame: display.frame, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
       .global(area)
   }
 
@@ -106,6 +123,14 @@ struct ScrollRegion {
 }
 
 final class ShotPanel: NSPanel {
+  private(set) var captureDisplay: CaptureDisplay?
+
+  convenience init(captureScreen screen: NSScreen) {
+    self.init(screen.frame)
+    captureDisplay = CaptureDisplay(screen)
+    animationBehavior = .none
+  }
+
   func reveal() {
     let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     alphaValue = animated ? 0.12 : 1

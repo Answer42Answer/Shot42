@@ -194,18 +194,16 @@ extension SafeShotApp {
   func chooseWindow(_ content: SCShareableContent, recording: Bool = false) throws {
     let windows = orderedWindows(in: content)
     guard !windows.isEmpty else { throw ShotError.lost }
-    let current = currentScreen
-    NSApp.activate(ignoringOtherApps: true)
     for screen in NSScreen.screens {
-      let panel = ShotPanel(screen.frame)
+      let panel = ShotPanel(captureScreen: screen)
       let view = WindowPicker(frame: CGRect(origin: .zero, size: screen.frame.size))
       view.recording = recording
       view.windows = candidates(windows, on: screen)
       view.hover = { [weak self] id in
         for p in self?.panels ?? [] { (p.contentView as? WindowPicker)?.active = id }
       }
-      view.select = { [weak self] id in
-        guard let self else { return }
+      view.select = { [weak self, weak panel] id in
+        guard let self, let panel, self.panels.contains(panel) else { return }
         guard let id, let target = windows.first(where: { $0.windowID == id }) else {
           self.closeCapture()
           return
@@ -216,16 +214,7 @@ extension SafeShotApp {
       panel.contentView = view
       panel.escape = { [weak self] in self?.closeCapture() }
       panels.append(panel)
-      panel.reveal()
-      if screen == current {
-        panel.makeKey()
-        panel.makeFirstResponder(view)
-      }
     }
-    if let key = panels.first(where: { $0.isKeyWindow }) {
-      (key.contentView as? WindowPicker)?.track(
-        key.mouseLocationOutsideOfEventStream.applying(
-          CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: key.frame.height)))
-    }
+    presentCapturePanels(at: NSEvent.mouseLocation)
   }
 }

@@ -61,6 +61,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var presentShot: (ShotPanel, Presentation) -> Void = { panel, mode in
     switch mode {
     case .editor:
+      if NSApp.isHidden { NSApp.unhide(nil) }
       NSApp.activate(ignoringOtherApps: true)
       panel.makeKeyAndOrderFront(nil)
     case .reveal: panel.reveal()
@@ -79,7 +80,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     return .general
   }
   var currentScreen: NSScreen {
-    NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main!
+    let pointer = NSEvent.mouseLocation
+    return NSScreen.screens.first(where: { CaptureDisplay.contains(pointer, in: $0.frame) })
+      ?? NSScreen.main!
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
@@ -156,8 +159,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       sender.activate(ignoringOtherApps: true)
       if editor.isMiniaturized { editor.deminiaturize(nil) }
       editor.makeKeyAndOrderFront(nil)
-    } else if let panel = panels.first(where: { $0.isVisible }) {
-      panel.orderFrontRegardless()
+    } else if !panels.isEmpty {
+      presentCapturePanels(at: NSEvent.mouseLocation)
     } else if !busy && panels.isEmpty {
       showSettings()
     }
@@ -165,11 +168,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
   @objc func screenChanged() {
     movies.screenChanged()
-    if !panels.isEmpty {
+    if panels.contains(where: { $0.captureDisplay?.isCurrent == false }) {
       closeCapture()
       feedback(tr("显示器已改变", "Display changed"))
     }
-    if let scrolling { scrolling.end(scrolling.status.ready) }
+    if let scrolling, !scrolling.source.isCurrent { scrolling.end(scrolling.status.ready) }
   }
   private var hasActiveWork: Bool {
     movies.engaged || busy || !panels.isEmpty || editor != nil || scrolling != nil || !pins.isEmpty
@@ -398,8 +401,18 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         canvas.controls.scroll, !canvas.crop.isEmpty
       {
         if canvas.canStartScroll { canvas.controls.action?(.scroll) } else { feedback(tr("请先撤销标注", "Undo the annotations first")) }
+        return
       }
-      return
+      // A repeated shortcut can recover a hidden picker on another Space.
+      // Never discard a selection, annotation, or in-progress drag.
+      if let pending = pendingSelection,
+        pending != a || !coversCurrentDisplays
+      {
+        closeCapture(restoreFocus: false)
+      } else {
+        presentCapturePanels(at: NSEvent.mouseLocation)
+        return
+      }
     }
     if let editor {
       if a == .scroll, let canvas = editorCanvas, canvas.controls.scroll {
@@ -415,10 +428,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       NSSound.beep()
       return
     }
+    let active = currentScreen
     busy = true
     clearQuick()
     settings?.orderOut(nil)
-    let active = currentScreen
     returnToApp = nil
     if Action.movies.contains(a) {
       movies.rememberApp()
@@ -473,9 +486,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         for (display, job) in zip(displays, jobs) {
           shots.append((display, try await job.value))
         }
-        NSApp.activate(ignoringOtherApps: true)
         for (d, img) in shots {
-          let panel = ShotPanel(d.screen.frame)
+          let panel = ShotPanel(captureScreen: d.screen)
           let canvas = CanvasView(img, scale: d.scale)
           canvas.wantLong = a == .scroll
           canvas.completeOnRelease = a == .area && !CaptureDelivery().floating
@@ -483,23 +495,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             enableWindowPicking(
               on: canvas, panel: panel, screen: d.screen, windows: windows, display: d)
           }
-          canvas.focusScreen = { [weak self, weak panel] in
-            guard let self = self, let panel = panel else { return }
-            for p in self.panels where p !== panel { p.orderOut(nil) }
-            self.panels = [panel]
-
-          }
+          bindSelection(canvas, to: panel)
           if a == .recordArea {
-            canvas.recordRegion = { [weak self, weak canvas, weak panel] rect in
-              guard let self, let canvas, let panel, self.panels.contains(panel) else { return }
-              // Transfer the selected canvas to recording setup without hiding it
-              // or starting a second selection / capture request.
-              self.panels.removeAll { $0 === panel }
-              canvas.focusScreen = nil
-              self.movies.prepareRegion(
-                rect, on: d.screen, filter: d.filter, canvas: canvas, panel: panel)
-            }
-            canvas.output = { [weak self] _ in self?.closeCapture() }
+            bindRecording(canvas, to: panel, on: d.screen, filter: d.filter)
           } else {
             connect(canvas) { ScrollSource(display: d, area: $0) }
           }
@@ -507,29 +505,90 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           panel.escape = { [weak self] in self?.closeCapture() }
 
           panels.append(panel)
-          panel.reveal()
-          if d.screen == active {
-            panel.makeKey()
-            panel.makeFirstResponder(canvas)
-          }
         }
-        if snap, let panel = panels.first(where: { $0.frame.contains(NSEvent.mouseLocation) }),
-          let canvas = panel.contentView as? CanvasView
-        {
-          canvas.trackWindow(at: canvas.convert(panel.mouseLocationOutsideOfEventStream, from: nil))
-        }
+        presentCapturePanels(at: NSEvent.mouseLocation)
       } catch {
         closeCapture()
         report(error)
       }
     }
   }
+  private var pendingSelection: Action? {
+    if let picker = panels.first?.contentView as? WindowPicker {
+      return picker.recording ? .recordWindow : .window
+    }
+    guard let first = panels.first?.contentView as? CanvasView,
+      panels.allSatisfy({ ($0.contentView as? CanvasView)?.awaitingSelection == true })
+    else { return nil }
+    if first.recordRegion != nil { return .recordArea }
+    return first.wantLong ? .scroll : .area
+  }
+
+  // A display may have been plugged in after the picker was first shown.
+  // Rebuild an untouched picker on the next shortcut if coverage changed.
+  private var coversCurrentDisplays: Bool {
+    let screens = NSScreen.screens
+    return screens.count == panels.count && screens.allSatisfy { screen in
+      let display = CaptureDisplay(screen)
+      return panels.contains { $0.captureDisplay == display }
+    }
+  }
+
+  func bindSelection(_ canvas: CanvasView, to panel: ShotPanel) {
+    canvas.commitScreen = { [weak self, weak panel, weak canvas] in
+      guard let self, let panel, self.panels.contains(panel) else { return }
+      canvas?.commitScreen = nil
+      for other in self.panels where other !== panel { other.orderOut(nil) }
+      self.panels = [panel]
+      panel.makeFirstResponder(canvas)
+    }
+  }
+
+  func bindRecording(
+    _ canvas: CanvasView, to panel: ShotPanel, on screen: NSScreen, filter: SCContentFilter
+  ) {
+    canvas.recordRegion = { [weak self, weak canvas, weak panel] rect in
+      guard let self, let canvas, let panel, self.panels.contains(panel) else { return }
+      // Keep this panel alive and pass its own display filter to recording.
+      self.panels.removeAll { $0 === panel }
+      self.movies.prepareRegion(rect, on: screen, filter: filter, canvas: canvas, panel: panel)
+    }
+    canvas.output = { [weak self] _ in self?.closeCapture() }
+  }
+
+  // Finish creating every panel before ordering any of them. Give the panel
+  // under the pointer focus last, regardless of the system's display order.
+  func presentCapturePanels(at pointer: CGPoint) {
+    guard let first = panels.first else { return }
+    guard pendingSelection != nil else {
+      if panels.count == 1 { presentShot(first, .editor) }
+      return
+    }
+    let focused = panels.first {
+      CaptureDisplay.contains(pointer, in: $0.captureDisplay?.frame ?? $0.frame)
+    } ?? first
+    for panel in panels {
+      if let display = panel.captureDisplay, panel.frame != display.frame {
+        panel.setFrame(display.frame, display: false)
+      }
+      panel.initialFirstResponder = panel.contentView
+      panel.alphaValue = 1
+      if panel !== focused { presentShot(panel, .passive) }
+    }
+    presentShot(focused, .editor)
+    guard let view = focused.contentView else { return }
+    focused.makeFirstResponder(view)
+    let point = view.convert(focused.convertPoint(fromScreen: pointer), from: nil)
+    (view as? CanvasView)?.trackWindow(at: point)
+    (view as? WindowPicker)?.track(point)
+  }
+
   // Keep the screen snapshot still while the user adjusts the rectangle. The
   // isolated window pixels apply only while its original rectangle is selected.
   private func showSelection(
     _ desktop: CGImage, display: DisplayShot, window: (CGImage, ScrollSource)? = nil
   ) {
-    let panel = ShotPanel(display.screen.frame)
+    let panel = ShotPanel(captureScreen: display.screen)
     let canvas = CanvasView(desktop, scale: display.scale)
     connect(canvas) { ScrollSource(display: display, area: $0) }
     panel.contentView = canvas
