@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.3/Shot42-0.4.3-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.3 Mac 版（DMG）"></a>
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.4/Shot42-0.4.4-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.4 Mac 版（DMG）"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.3">v0.4.3 内测版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.4">v0.4.4 内测版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
 </p>
 
 ## 在 Mac 上安装
@@ -35,6 +35,8 @@ brew install --cask answer42answer/shot42/shot42
 2. 有新版本时，确认下载。保存好手头的工作后，选择安装并重启。
 
 需要更新提醒时，在 **设置 → 关于** 开启「每天自动检查更新」。这项功能默认关闭，开启后仍由你决定何时安装。
+
+**0.4.3 检查更新一直转圈？** 可以先用上方的 DMG 手动升级一次。从 0.4.4 起，手动检查更新时，主地址超过 5 秒未响应会自动尝试备用地址。检查失败时会显示域名和错误详情，便于交给公司网络管理员排查。
 
 **还在使用 0.4.2 或更早版本？** 先退出旧版，通过 DMG 手动安装一次 0.4.3 或更高版本，之后就能在客户端内更新。
 

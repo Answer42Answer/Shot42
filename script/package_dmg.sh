@@ -12,7 +12,8 @@ if (( $# != 0 )); then
   folder=$(cd "$2" && pwd)
   if [[ $1 == --adhoc-preview ]]; then
     [[ "$folder" == "$PWD"/.build/preview.* ]]
-    codesign -dv "$folder/Shot42.app" 2>&1 | grep -q '^Signature=adhoc$'
+    # Drain codesign output so pipefail cannot mistake an early grep exit for a signing failure.
+    codesign -dv "$folder/Shot42.app" 2>&1 | grep '^Signature=adhoc$' >/dev/null
     requirement='identifier "studio.safeshot.mac"'
   fi
 fi

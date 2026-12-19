@@ -33,7 +33,7 @@ host="$app/Contents/MacOS/Shot42"
 xcrun clang -fobjc-arc -framework AppKit -framework Sparkle -F "$app/Contents/Frameworks" \
   -Wl,-rpath,@executable_path/../Frameworks script/update_probe.m -o "$host"
 identity=-
-if codesign -dv "$1" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]'; then
+if codesign -dv "$1" 2>&1 | grep '^TeamIdentifier=[A-Z0-9]' >/dev/null; then
   read -r identity < .safeshot-signing
 fi
 codesign --force --sign "$identity" --identifier studio.safeshot.mac "$app"

@@ -19,7 +19,7 @@ tools="$tools/bin"
 [[ "$("$tools/generate_keys" --account "$account" -p)" == "$(plutil -extract SUPublicEDKey raw Resources/Info.plist)" ]] ||
   { echo "No matching update key in this Keychain" >&2; exit 1; }
 stage=$(mktemp -d "$PWD/.build/delivery.XXXXXXXX")
-mkdir "$stage/feed" "$stage/Casks"
+mkdir "$stage/feed" "$stage/Casks" "$stage/docs"
 cp "$1" "$stage/feed/$archive"
 cp "$2" "$stage/feed/${archive%.dmg}.txt"
 "$tools/generate_appcast" --account "$account" --maximum-deltas 0 --embed-release-notes \
@@ -36,6 +36,8 @@ item='/rss/channel/item'
 sig=$(field "$item/enclosure/@*[local-name()='edSignature']")
 "$tools/sign_update" --account "$account" --verify "$1" "$sig"
 cp "$xml" "$stage/appcast.xml"
+cp "$xml" "$stage/docs/appcast.xml"
+touch "$stage/docs/.nojekyll"
 digest=$(shasum -a 256 "$1" | awk '{print $1}')
 cat > "$stage/Casks/shot42.rb" <<EOF
 cask "shot42" do
