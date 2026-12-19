@@ -61,7 +61,7 @@ struct MobileEditor: View {
       VStack(spacing: 0) {
         if let plan, let active = edge {
           SeamWorkspace(
-            plan: plan, edge: active, update: { edge?.value = $0 }, dismiss: { cancelEdge() }
+            plan: plan, edge: active, update: { edge?.value = $0 }
           ) { value, next in
             var changedPlan = plan
             changedPlan.seams[active.index] = value
@@ -296,20 +296,25 @@ struct MobileEditor: View {
             }
           }
         }.buttonStyle(.plain).padding(.horizontal, 14)
-      } else if !edit.cropping && (edit.tool != .select || edit.selected != nil) {
+      } else if !edit.cropping && (edit.tool != .select || edit.selected != nil)
+        && ((edit.selected?.tool ?? edit.tool) != .highlight || edit.selected != nil)
+      {
+        let activeTool = edit.selected?.tool ?? edit.tool
         HStack(spacing: 4) {
-          ForEach(edit.colors.indices, id: \.self) { i in
-            Button {
-              edit.color = i
-              if let index = edit.selection, var m = edit.selected {
-                m.color = edit.colors[i]
-                edit.change(index, m)
-              }
-            } label: {
-              Circle().fill(Color(uiColor: edit.colors[i])).frame(width: 22, height: 22)
-                .overlay(Circle().stroke(.gray.opacity(0.5))).padding(4)
-                .overlay(Circle().stroke(edit.color == i ? Color.primary : .clear))
-            }.accessibilityLabel(tr("颜色", "Color") + " \(i+1)")
+          if activeTool != .highlight {
+            ForEach(edit.colors.indices, id: \.self) { i in
+              Button {
+                edit.color = i
+                if let index = edit.selection, var m = edit.selected {
+                  m.color = edit.colors[i]
+                  edit.change(index, m)
+                }
+              } label: {
+                Circle().fill(Color(uiColor: edit.colors[i])).frame(width: 22, height: 22)
+                  .overlay(Circle().stroke(.gray.opacity(0.5))).padding(4)
+                  .overlay(Circle().stroke(edit.color == i ? Color.primary : .clear))
+              }.accessibilityLabel(tr("颜色", "Color") + " \(i+1)")
+            }
           }
           if let mark = edit.selected {
             if mark.tool == .text {

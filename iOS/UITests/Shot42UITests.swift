@@ -23,21 +23,24 @@ import XCTest
     let seam = ui.buttons["seam-0"]
     XCTAssertTrue(seam.waitForExistence(timeout: 15))
     ui.buttons["seams"].tap()
-    let amount = ui.staticTexts["edge-inset"]
-    XCTAssertTrue(amount.waitForExistence(timeout: 4))
-    XCTAssertEqual(amount.label, "0 px")
+    let before = ui.otherElements["edge-before"]
+    let after = ui.otherElements["edge-after"]
+    XCTAssertTrue(before.waitForExistence(timeout: 4))
+    XCTAssertEqual(before.value as? String, "0 px")
+    XCTAssertEqual(after.value as? String, "0 px")
     if horizontal { drag(ui, 0.20, 0.36, 0.17, 0) } else { drag(ui, 0.45, 0.20, 0, 0.12) }
-    XCTAssertNotEqual(amount.label, "0 px")
+    XCTAssertNotEqual(before.value as? String, "0 px")
     if horizontal { drag(ui, 0.82, 0.36, -0.15, 0) } else { drag(ui, 0.45, 0.63, 0, -0.13) }
-    XCTAssertNotEqual(amount.label, "0 px")
+    XCTAssertNotEqual(after.value as? String, "0 px")
     ui.buttons["apply-edge"].tap()
     XCTAssertTrue(ui.buttons["撤销"].isEnabled)
     ui.buttons["撤销"].tap()
     XCTAssertTrue(ui.buttons["重做"].isEnabled)
     ui.buttons["重做"].tap()
     ui.buttons["seam-0"].tap()
-    XCTAssertTrue(amount.waitForExistence(timeout: 4))
-    XCTAssertNotEqual(amount.label, "0 px")
+    XCTAssertTrue(before.waitForExistence(timeout: 4))
+    XCTAssertNotEqual(before.value as? String, "0 px")
+    XCTAssertNotEqual(after.value as? String, "0 px")
   }
   func testStartAtTopAndBottomActions() {
     let ui = app()
@@ -94,16 +97,18 @@ import XCTest
     let first = ui.buttons["seam-0"]
     XCTAssertTrue(first.waitForExistence(timeout: 15))
     ui.buttons["seams"].tap()
-    let amount = ui.staticTexts["edge-inset"]
-    XCTAssertTrue(amount.waitForExistence(timeout: 3))
-    ui.buttons["edge-plus"].tap()
-    XCTAssertEqual(amount.label, "1 px")
+    let before = ui.otherElements["edge-before"]
+    XCTAssertTrue(before.waitForExistence(timeout: 3))
+    drag(ui, 0.45, 0.25, 0, 0.12)
+    let saved = before.value as? String
+    XCTAssertNotNil(saved)
+    XCTAssertNotEqual(saved, "0 px")
     ui.buttons["下一处"].tap()
     XCTAssertTrue(ui.staticTexts["第 2 和 3 张"].waitForExistence(timeout: 3))
-    XCTAssertEqual(amount.label, "0 px")
+    XCTAssertEqual(before.value as? String, "0 px")
     ui.buttons["上一处"].tap()
     XCTAssertTrue(ui.staticTexts["第 1 和 2 张"].waitForExistence(timeout: 3))
-    XCTAssertEqual(amount.label, "1 px")
+    XCTAssertEqual(before.value as? String, saved)
     ui.buttons["apply-edge"].tap()
     ui.buttons["annotate"].tap()
     XCTAssertTrue(ui.buttons["tool-crop"].waitForExistence(timeout: 4))
@@ -114,7 +119,7 @@ import XCTest
     XCTAssertTrue(repair.waitForExistence(timeout: 15))
     repair.tap()
     XCTAssertTrue(ui.staticTexts["第 2 和 3 张"].waitForExistence(timeout: 4))
-    ui.buttons["edge-plus"].tap()
+    drag(ui, 0.45, 0.25, 0, 0.08)
     ui.buttons["apply-edge"].tap()
     XCTAssertTrue(ui.buttons["annotate"].waitForExistence(timeout: 5))
     XCTAssertFalse(repair.exists)
@@ -436,8 +441,8 @@ import XCTest
       XCTAssertTrue(ui.buttons["seam-0"].waitForExistence(timeout: 15))
       ui.buttons["seams"].tap()
       XCTAssertTrue(ui.staticTexts["第 1 和 2 张"].waitForExistence(timeout: 4))
-      let sides = mode == "horizontal" ? ["左图", "右图"] : ["上图", "下图"]
-      for side in sides { XCTAssertTrue(ui.buttons[side].exists) }
+      let hint = mode == "horizontal" ? "左右推图，对齐接缝" : "上下推图，对齐接缝"
+      XCTAssertTrue(ui.staticTexts[hint].exists)
     }
     func testAlbumVertical() { openManualJoin("vertical") }
     func testAlbumHorizontal() { openManualJoin("horizontal") }

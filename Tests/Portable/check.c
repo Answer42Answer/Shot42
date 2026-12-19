@@ -61,5 +61,109 @@ int main(void){
     assert(!ss_locate(pixels,26,8,88,probes,16,4,4,0,0,26,8,&x,&y));
     probes[15].x=4;
     assert(!ss_locate(pixels,26,8,128,probes,16,4,4,0,0,26,8,&x,&y));
-    puts("PASS 10000 redactions, bounds, 97 offsets, fixed bars, invalid and ambiguous matches");
+
+    // Photo stitching tests (ss_photo_match) on RGB888 buffers.
+    {
+        enum { PW = 160, PH = 400, DOC_H = 1200, PHB = 280 };
+        static unsigned char doc[PW * DOC_H * 3];
+        static unsigned char pa[PW * PH * 3];
+        static unsigned char pb[PW * PH * 3];
+        unsigned s = 12345u;
+        for (int y = 0; y < DOC_H; y++) {
+            for (int x = 0; x < PW; x++) {
+                s = s * 1664525u + 1013904223u;
+                unsigned char *p = doc + (y * PW + x) * 3;
+                p[0] = (unsigned char)(s >> 24);
+                p[1] = (unsigned char)(s >> 16);
+                p[2] = (unsigned char)(s >> 8);
+            }
+        }
+        SSPhotoMatch m;
+        // 1. Large fixed top header (42%) + changing status bar (top 3%) + fixed bottom bar (10%).
+        int topHeader = (PH * 42) / 100;   // 168
+        int botBar = (PH * 10) / 100;      // 40
+        int delta = 95;
+        memcpy(pa, doc, sizeof pa);
+        memcpy(pb, doc + (size_t)delta * PW * 3, sizeof pb);
+        for (int y = 0; y < topHeader; y++) {
+            for (int x = 0; x < PW; x++) {
+                unsigned char v = (unsigned char)((x * 13 + y * 29) & 255);
+                unsigned char *q1 = pa + (y * PW + x) * 3;
+                unsigned char *q2 = pb + (y * PW + x) * 3;
+                q1[0] = q2[0] = v;
+                q1[1] = q2[1] = (unsigned char)(v ^ 0x5A);
+                q1[2] = q2[2] = (unsigned char)(255 - v);
+            }
+        }
+        // Changing clock/status bar rows at top 3%.
+        for (int y = 2; y < 12; y++) {
+            for (int x = 10; x < 60; x++) {
+                pa[(y * PW + x) * 3 + 0] = 20;
+                pa[(y * PW + x) * 3 + 1] = 20;
+                pa[(y * PW + x) * 3 + 2] = 20;
+                pb[(y * PW + x) * 3 + 0] = 240;
+                pb[(y * PW + x) * 3 + 1] = 10;
+                pb[(y * PW + x) * 3 + 2] = 10;
+            }
+        }
+        // Fixed bottom bar (10%).
+        for (int y = PH - botBar; y < PH; y++) {
+            for (int x = 0; x < PW; x++) {
+                unsigned char v = (unsigned char)((x * 7 + y * 17) & 255);
+                unsigned char *q1 = pa + (y * PW + x) * 3;
+                unsigned char *q2 = pb + (y * PW + x) * 3;
+                q1[0] = q2[0] = v;
+                q1[1] = q2[1] = v;
+                q1[2] = q2[2] = (unsigned char)(v ^ 0x33);
+            }
+        }
+        assert(ss_photo_match(pa, PH, pb, PH, PW, &m) == 1);
+        assert(m.delta == delta);
+        assert(m.head >= topHeader);
+        assert(m.tail >= botBar);
+        assert(m.head + m.delta + m.tail == PH);
+
+        // 2. Floating button inside scrollable area -> exact delta and clean seam outside button.
+        int fDelta = 120;
+        memcpy(pa, doc, sizeof pa);
+        memcpy(pb, doc + (size_t)fDelta * PW * 3, sizeof pb);
+        int fabX0 = 112, fabX1 = 148, fabY0 = 310, fabY1 = 346;
+        for (int y = fabY0; y < fabY1; y++) {
+            for (int x = fabX0; x < fabX1; x++) {
+                unsigned char *q1 = pa + (y * PW + x) * 3;
+                unsigned char *q2 = pb + (y * PW + x) * 3;
+                unsigned char v = (unsigned char)((x + y) & 1 ? 250 : 20);
+                q1[0] = q2[0] = 230;
+                q1[1] = q2[1] = v;
+                q1[2] = q2[2] = 40;
+            }
+        }
+        assert(ss_photo_match(pa, PH, pb, PH, PW, &m) == 1);
+        assert(m.delta == fDelta);
+        // Cut in A should be above the FAB (<= fabY0) so FAB only appears once (in B).
+        assert(m.head + m.delta <= fabY0 || m.head >= fabY1);
+
+        // 3. Periodic repeating stripes -> return -1 (refuse to guess).
+        for (int y = 0; y < PH; y++) {
+            unsigned char v = (unsigned char)((y % 16) * 15);
+            memset(pa + y * PW * 3, v, PW * 3);
+            memset(pb + y * PW * 3, (unsigned char)(((y + 4) % 16) * 15), PW * 3);
+        }
+        assert(ss_photo_match(pa, PH, pb, PH, PW, &m) == -1);
+
+        // 4. Unrelated / solid frames -> return 0.
+        memset(pa, 30, sizeof pa);
+        memset(pb, 220, sizeof pb);
+        assert(ss_photo_match(pa, PH, pb, PH, PW, &m) == 0);
+
+        // 5. Different heights (hA != hB) -> exact delta.
+        int dDiff = 140;
+        memcpy(pa, doc, sizeof pa);
+        memcpy(pb, doc + (size_t)dDiff * PW * 3, (size_t)PHB * PW * 3);
+        assert(ss_photo_match(pa, PH, pb, PHB, PW, &m) == 1);
+        assert(m.delta == dDiff);
+        assert(m.head + m.delta + m.tail == PH);
+        assert(ss_photo_match(NULL, PH, pb, PH, PW, &m) == -1);
+    }
+    puts("PASS 10000 redactions, bounds, 97 offsets, fixed bars, photo stitching, invalid and ambiguous matches");
 }

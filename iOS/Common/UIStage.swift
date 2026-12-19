@@ -238,7 +238,12 @@ final class Stage: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate, UI
   }
   private func hit(_ p: CGPoint) -> Int? {
     let order = edits.marks.indices.reversed()
-    if let i = order.first(where: { edits.marks[$0].hit(p, slop: 20 / zoom) }) { return i }
+    if let i = order.first(where: { edits.marks[$0].tool != .highlight && edits.marks[$0].hit(p, slop: 20 / zoom) }) {
+      return i
+    }
+    if let i = order.first(where: { edits.marks[$0].tool == .highlight && edits.marks[$0].hit(p, slop: 20 / zoom) }) {
+      return i
+    }
     return order.first { i in
       let m = edits.marks[i]
       if m.tool == .rect { return m.box.contains(p) }
@@ -401,7 +406,8 @@ final class Stage: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate, UI
         list.append(draft)
       }
     }
-    for (i, m) in list.enumerated() where m.tool != .mask {
+    Mark.paintHighlights(list, in: c, bounds: paper)
+    for (i, m) in list.enumerated() where m.tool != .mask && m.tool != .highlight {
       if edits.textPoint == nil || edits.selection != i { m.paint(c) }
     }
     let visible = c.boundingBoxOfClipPath

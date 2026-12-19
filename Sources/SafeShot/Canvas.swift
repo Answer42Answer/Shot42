@@ -214,7 +214,7 @@ final class CanvasView: NSView {
     controls.compact = available.width < EditorLayout.toolWidth
     let layout = SelectionLayout(
       crop: crop, bounds: available,
-      expanded: controls.active != .select, flipped: flipBar)
+      expanded: controls.showsAttributes, flipped: flipBar)
     toolbar.frame = layout.tools
     toolbar.isHidden = false
     needsDisplay = true
@@ -384,7 +384,8 @@ final class CanvasView: NSView {
       var all = marks
       if let moving, let selected { all[selected] = moving }
       if let draft { all.append(draft) }
-      for m in all where m.tool != .mask { m.paint(c) }
+      Mark.paintHighlights(all, in: c, bounds: crop)
+      for m in all where m.tool != .mask && m.tool != .highlight { m.paint(c) }
       let patches: [MaskPatch]
       if draft?.tool != .mask, let prepared {
         patches = prepared
@@ -574,7 +575,12 @@ final class CanvasView: NSView {
   }
   private func object(at p: CGPoint) -> Int? {
     let order = marks.indices.reversed()
-    if let stroke = order.first(where: { marks[$0].hit(p, slop: 5 / zoom) }) { return stroke }
+    if let stroke = order.first(where: { marks[$0].tool != .highlight && marks[$0].hit(p, slop: 5 / zoom) }) {
+      return stroke
+    }
+    if let focus = order.first(where: { marks[$0].tool == .highlight && marks[$0].hit(p, slop: 5 / zoom) }) {
+      return focus
+    }
     return order.first { index in
       let m = marks[index]
       guard controls.tool == .select || controls.tool == m.tool || selected == index else {

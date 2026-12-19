@@ -266,3 +266,867 @@ int ss_locate(const uint8_t *bgra, int w, int h, int stride,
     *outX = bx; *outY = by;
     return 1;
 }
+
+static int rgb_diff(const uint8_t *p, const uint8_t *q) {
+    return distance_int((int)p[0] - (int)q[0])
+         + distance_int((int)p[1] - (int)q[1])
+         + distance_int((int)p[2] - (int)q[2]);
+}
+
+static int cap_rgb_diff(int d) {
+    return d <= 9 ? 0 : (d > 249 ? 240 : d - 9);
+}
+
+typedef struct {
+    int delta;
+    double score;
+    int informative;
+    int64_t denom;
+    double good_ratio;
+    int64_t strong_err;
+    int mismatched_rows;
+} SSFineEval;
+
+static void eval_fine_shift(
+    const uint8_t *a, int hA, const uint8_t *b, int hB, int w,
+    int viewTop, int viewBottom, int sameHeight,
+    const uint8_t *staticBlock, int bxSize, int bySize, int nBx, int nBy,
+    int marginX, int innerW, int d, int dense, SSFineEval *res
+) {
+    int ovTop = sameHeight ? viewTop : 0;
+    int ovEnd = (sameHeight ? viewBottom : (hB < hA ? hB : hA)) - d;
+    if (ovEnd > hB) ovEnd = hB;
+    if (ovEnd > hA - d) ovEnd = hA - d;
+    int span = ovEnd - ovTop;
+    res->delta = d;
+    res->score = 1e9;
+    res->informative = 0;
+    res->denom = 0;
+    res->good_ratio = 0.0;
+    res->strong_err = 0;
+    res->mismatched_rows = 0;
+    if (span <= 0) return;
+
+    int maxRows = dense ? 220 : 96;
+    int samples = span < maxRows ? span : maxRows;
+    int strideX = dense ? 1 : (innerW > 128 ? 2 : 1);
+    size_t rowBytes = (size_t)w * 3;
+    int64_t totalErr = 0;
+    int64_t totalDenom = 0;
+    int64_t strongErr = 0;
+    int informative = 0;
+    int goodRows = 0;
+    int mismatchedRows = 0;
+    int64_t rowDenomMin = (int64_t)innerW * 2;
+    if (strideX > 1) rowDenomMin /= strideX;
+    if (rowDenomMin < 64) rowDenomMin = 64;
+
+    for (int i = 0; i < samples; i++) {
+        int yB = ovTop + (int)(((int64_t)(2 * i + 1) * span) / (2 * samples));
+        int yA = yB + d;
+        const uint8_t *rowB = b + (size_t)yB * rowBytes;
+        const uint8_t *rowA = a + (size_t)yA * rowBytes;
+        const uint8_t *rowA0 = sameHeight ? (a + (size_t)yB * rowBytes) : NULL;
+        const uint8_t *rowB1 = sameHeight ? (b + (size_t)yA * rowBytes) : NULL;
+        const uint8_t *rowBPrev = (!sameHeight && yB > 0) ? (b + (size_t)(yB - 1) * rowBytes) : NULL;
+        const uint8_t *rowAPrev = (!sameHeight && yA > 0) ? (a + (size_t)(yA - 1) * rowBytes) : NULL;
+        int byB = 0, byA = 0;
+        if (sameHeight && staticBlock) {
+            byB = yB / bySize;
+            if (byB >= nBy) byB = nBy - 1;
+            byA = yA / bySize;
+            if (byA >= nBy) byA = nBy - 1;
+        }
+        int64_t rowErr = 0;
+        int64_t rowDenom = 0;
+        int rowStrongCount = 0;
+        for (int x = marginX; x < w - marginX; x += strideX) {
+            if (sameHeight && staticBlock) {
+                int bx = x / bxSize;
+                if (bx >= nBx) bx = nBx - 1;
+                if (staticBlock[(size_t)byB * nBx + bx] || staticBlock[(size_t)byA * nBx + bx]) {
+                    continue;
+                }
+            }
+            const uint8_t *pB = rowB + (size_t)x * 3;
+            const uint8_t *pA = rowA + (size_t)x * 3;
+            int rawDiff = rgb_diff(pB, pA);
+            int e = cap_rgb_diff(rawDiff);
+            if (dense && rawDiff > 30) {
+                strongErr += (int64_t)(rawDiff - 24);
+                rowStrongCount++;
+            }
+            int den = 0;
+            if (sameHeight) {
+                const uint8_t *pA0 = rowA0 + (size_t)x * 3;
+                const uint8_t *pB1 = rowB1 + (size_t)x * 3;
+                den = cap_rgb_diff(rgb_diff(pA0, pB)) + cap_rgb_diff(rgb_diff(pA, pB1));
+            } else {
+                if (x > marginX) {
+                    den += cap_rgb_diff(rgb_diff(pB, pB - 3 * strideX))
+                         + cap_rgb_diff(rgb_diff(pA, pA - 3 * strideX));
+                }
+                if (rowBPrev && rowAPrev) {
+                    den += cap_rgb_diff(rgb_diff(pB, rowBPrev + (size_t)x * 3))
+                         + cap_rgb_diff(rgb_diff(pA, rowAPrev + (size_t)x * 3));
+                }
+            }
+            rowErr += e;
+            rowDenom += den;
+        }
+        totalErr += rowErr;
+        totalDenom += rowDenom;
+        if (dense && rowStrongCount >= 3) {
+            mismatchedRows++;
+        }
+        if (rowDenom >= rowDenomMin) {
+            informative++;
+            if (2.0 * (double)rowErr / (double)rowDenom <= 0.48) {
+                goodRows++;
+            }
+        }
+    }
+
+    res->informative = informative;
+    res->denom = totalDenom;
+    res->strong_err = strongErr;
+    res->mismatched_rows = mismatchedRows;
+    if (informative > 0 && totalDenom > 0) {
+        res->score = 2.0 * (double)totalErr / (double)totalDenom;
+        res->good_ratio = (double)goodRows / (double)informative;
+    }
+}
+
+int ss_photo_match(const uint8_t *a, int hA, const uint8_t *b, int hB, int w,
+                   SSPhotoMatch *out) {
+    if (!a || !b || !out || w < 32 || w > 4096) return -1;
+    int hMin = hA < hB ? hA : hB;
+    int hMax = hA > hB ? hA : hB;
+    if (hMin < 64 || hMax > 32768) return -1;
+    if ((size_t)w > SIZE_MAX / 3 / (size_t)hMax) return -1;
+    memset(out, 0, sizeof(*out));
+
+    int sameHeight = (hA == hB);
+    size_t rowBytes = (size_t)w * 3;
+    if (sameHeight && memcmp(a, b, rowBytes * (size_t)hA) == 0) return 0;
+
+    int ret = 0;
+    uint8_t *rowActive = NULL;
+    uint8_t *rowStaticUI = NULL;
+    int *activePrefix = NULL;
+    int *staticUIPrefix = NULL;
+    uint8_t *rawStatic = NULL;
+    uint8_t *staticBlock = NULL;
+    uint8_t *blockZeroChg = NULL;
+    uint8_t *visited = NULL;
+    int *queue = NULL;
+    uint8_t *rowHasOverlay = NULL;
+    int *overlayPrefix = NULL;
+    uint8_t *ca = NULL;
+    uint8_t *cb = NULL;
+    uint8_t *cmask = NULL;
+    double *cscores = NULL;
+    int *colXs = NULL;
+
+    int marginX = w / 48;
+    if (marginX < 1) marginX = 1;
+    int innerW = w - 2 * marginX;
+    if (innerW < 8) { ret = -1; goto cleanup; }
+
+    int viewTop = 0;
+    int viewBottom = hMin;
+    int bxSize = 4, bySize = 4, nBx = 0, nBy = 0;
+
+    if (sameHeight) {
+        int h = hA;
+        rowActive = calloc((size_t)h, 1);
+        rowStaticUI = calloc((size_t)h, 1);
+        activePrefix = calloc((size_t)h + 1, sizeof(int));
+        staticUIPrefix = calloc((size_t)h + 1, sizeof(int));
+        if (!rowActive || !rowStaticUI || !activePrefix || !staticUIPrefix) {
+            ret = -1;
+            goto cleanup;
+        }
+
+        int minChanged = innerW / 40; if (minChanged < 3) minChanged = 3;
+        int minStaticTex = innerW / 45; if (minStaticTex < 3) minStaticTex = 3;
+        int minMotion = innerW * 2;
+        int firstActive = h, lastActive = -1;
+
+        for (int y = 0; y < h; y++) {
+            const uint8_t *ra = a + (size_t)y * rowBytes;
+            const uint8_t *rb = b + (size_t)y * rowBytes;
+            const uint8_t *raPrev = y > 0 ? a + (size_t)(y - 1) * rowBytes : NULL;
+            const uint8_t *rbPrev = y > 0 ? b + (size_t)(y - 1) * rowBytes : NULL;
+            int changed = 0, staticTex = 0;
+            int64_t motion = 0;
+            for (int x = marginX; x < w - marginX; x++) {
+                const uint8_t *pa = ra + (size_t)x * 3;
+                const uint8_t *pb = rb + (size_t)x * 3;
+                int d = rgb_diff(pa, pb);
+                if (d > 18) changed++;
+                motion += cap_rgb_diff(d);
+                if (d <= 12) {
+                    int tex = 0;
+                    if (x > marginX) {
+                        int ha = rgb_diff(pa, pa - 3);
+                        int hb = rgb_diff(pb, pb - 3);
+                        if (ha > tex) tex = ha;
+                        if (hb > tex) tex = hb;
+                    }
+                    if (raPrev && rbPrev) {
+                        int va = rgb_diff(pa, raPrev + (size_t)x * 3);
+                        int vb = rgb_diff(pb, rbPrev + (size_t)x * 3);
+                        if (va > tex) tex = va;
+                        if (vb > tex) tex = vb;
+                    }
+                    if (tex > 24) staticTex++;
+                }
+            }
+            if (changed >= minChanged && motion >= minMotion) {
+                rowActive[y] = 1;
+                if (y < firstActive) firstActive = y;
+                lastActive = y;
+            } else if (staticTex >= minStaticTex) {
+                rowStaticUI[y] = 1;
+            }
+        }
+
+        for (int y = 0; y < h; y++) {
+            activePrefix[y + 1] = activePrefix[y] + rowActive[y];
+            staticUIPrefix[y + 1] = staticUIPrefix[y] + rowStaticUI[y];
+        }
+
+        int totalActive = activePrefix[h];
+        if (totalActive < 4) { ret = 0; goto cleanup; }
+
+        viewTop = firstActive;
+        viewBottom = lastActive + 1;
+
+        int minStretch = h / 28; if (minStretch < 14) minStretch = 14;
+        int minUIRows = h / 160; if (minUIRows < 3) minUIRows = 3;
+        int maxMinorActive = h / 12; if (maxMinorActive < 16) maxMinorActive = 16;
+
+        // Collect non-active stretches allowing at most 1 isolated active row inside.
+        // Only accept stretches anchored in the top system chrome zone so we never
+        // jump past scrolling cards when two frames share repeating labels.
+        int bestTopEnd = -1;
+        int topLimit = (h * 72) / 100;
+        int topStartLimit = (h * 11) / 100;
+        for (int s = 0; s <= topStartLimit && s < topLimit; ) {
+            if (rowActive[s]) { s++; continue; }
+            int e = s;
+            int bridged = 0;
+            while (e < h) {
+                if (!rowActive[e]) {
+                    e++;
+                } else if (!bridged && e > s && e + 1 < h && !rowActive[e + 1]) {
+                    bridged = 1;
+                    e++;
+                } else {
+                    break;
+                }
+            }
+            int eClamped = e < topLimit ? e : topLimit;
+            if (eClamped - s >= minStretch) {
+                int uiRows = staticUIPrefix[eClamped] - staticUIPrefix[s];
+                int activeAbove = activePrefix[s];
+                int activeBelow = totalActive - activePrefix[eClamped];
+                if (uiRows >= minUIRows && activeBelow >= 4 &&
+                    activeAbove * 4 < activeBelow && activeAbove < maxMinorActive) {
+                    if (eClamped > bestTopEnd) bestTopEnd = eClamped;
+                }
+            }
+            s = e;
+        }
+        if (bestTopEnd >= 0) {
+            int vt = bestTopEnd;
+            while (vt < h && !rowActive[vt]) vt++;
+            if (vt < h) viewTop = vt;
+        }
+
+        int bestBotStart = h + 1;
+        int botLimit = (h * 28) / 100;
+        int botEndLimit = (h * 89) / 100;
+        for (int s = 0; s < h; ) {
+            if (rowActive[s]) { s++; continue; }
+            int e = s;
+            int bridged = 0;
+            while (e < h) {
+                if (!rowActive[e]) {
+                    e++;
+                } else if (!bridged && e > s && e + 1 < h && !rowActive[e + 1]) {
+                    bridged = 1;
+                    e++;
+                } else {
+                    break;
+                }
+            }
+            int sClamped = s > botLimit ? s : botLimit;
+            if (e >= botEndLimit && e > botLimit && e - sClamped >= minStretch) {
+                int uiRows = staticUIPrefix[e] - staticUIPrefix[sClamped];
+                int activeAbove = activePrefix[sClamped];
+                int activeBelow = totalActive - activePrefix[e];
+                if (uiRows >= minUIRows && activeAbove >= 4 &&
+                    activeBelow * 4 < activeAbove && activeBelow < maxMinorActive) {
+                    if (sClamped < bestBotStart) bestBotStart = sClamped;
+                }
+            }
+            s = e;
+        }
+        if (bestBotStart <= h) {
+            int vb = bestBotStart;
+            while (vb > viewTop && !rowActive[vb - 1]) vb--;
+            viewBottom = vb;
+        }
+
+        int viewH = viewBottom - viewTop;
+        int minViewH = h / 7; if (minViewH < 36) minViewH = 36;
+        if (viewH < minViewH) { ret = 0; goto cleanup; }
+        int activeInView = activePrefix[viewBottom] - activePrefix[viewTop];
+        if (activeInView < 4) { ret = 0; goto cleanup; }
+        int firstInView = viewTop;
+        while (firstInView < viewBottom && !rowActive[firstInView]) firstInView++;
+        int lastInView = viewBottom - 1;
+        while (lastInView >= viewTop && !rowActive[lastInView]) lastInView--;
+        int minSpan = viewH / 12; if (minSpan < 12) minSpan = 12;
+        if (lastInView - firstInView + 1 < minSpan) { ret = 0; goto cleanup; }
+
+        // Stage 2: 2D static overlay block mask.
+        bxSize = w / 48; if (bxSize < 4) bxSize = 4;
+        bySize = h / 160; if (bySize < 4) bySize = 4;
+        nBx = (w + bxSize - 1) / bxSize;
+        nBy = (h + bySize - 1) / bySize;
+        size_t nBlocks = (size_t)nBx * (size_t)nBy;
+
+        rawStatic = calloc(nBlocks, 1);
+        staticBlock = calloc(nBlocks, 1);
+        blockZeroChg = calloc(nBlocks, 1);
+        rowHasOverlay = calloc((size_t)h, 1);
+        overlayPrefix = calloc((size_t)h + 1, sizeof(int));
+        if (!rawStatic || !staticBlock || !blockZeroChg || !rowHasOverlay || !overlayPrefix) {
+            ret = -1;
+            goto cleanup;
+        }
+
+        int vpBlocks = 0;
+        int rawStaticCount = 0;
+        for (int by = 0; by < nBy; by++) {
+            int y0 = by * bySize;
+            int y1 = y0 + bySize;
+            if (y1 > h) y1 = h;
+            if (y1 <= viewTop || y0 >= viewBottom) continue;
+            if (y0 < viewTop) y0 = viewTop;
+            if (y1 > viewBottom) y1 = viewBottom;
+            for (int bx = 0; bx < nBx; bx++) {
+                int x0 = bx * bxSize;
+                int x1 = x0 + bxSize;
+                if (x1 > w) x1 = w;
+                int blkTotal = 0, blkChanged = 0, blkStaticTex = 0;
+                for (int y = y0; y < y1; y++) {
+                    const uint8_t *ra = a + (size_t)y * rowBytes;
+                    const uint8_t *rb = b + (size_t)y * rowBytes;
+                    const uint8_t *raPrev = y > 0 ? a + (size_t)(y - 1) * rowBytes : NULL;
+                    const uint8_t *rbPrev = y > 0 ? b + (size_t)(y - 1) * rowBytes : NULL;
+                    for (int x = x0; x < x1; x++) {
+                        const uint8_t *pa = ra + (size_t)x * 3;
+                        const uint8_t *pb = rb + (size_t)x * 3;
+                        int d = rgb_diff(pa, pb);
+                        blkTotal++;
+                        if (d > 18) blkChanged++;
+                        if (d <= 12) {
+                            int tex = 0;
+                            if (x > 0) {
+                                int ha = rgb_diff(pa, pa - 3);
+                                int hb = rgb_diff(pb, pb - 3);
+                                if (ha > tex) tex = ha;
+                                if (hb > tex) tex = hb;
+                            }
+                            if (raPrev && rbPrev) {
+                                int va = rgb_diff(pa, raPrev + (size_t)x * 3);
+                                int vb = rgb_diff(pb, rbPrev + (size_t)x * 3);
+                                if (va > tex) tex = va;
+                                if (vb > tex) tex = vb;
+                            }
+                            if (tex > 24) blkStaticTex++;
+                        }
+                    }
+                }
+                vpBlocks++;
+                size_t idx = (size_t)by * nBx + bx;
+                if (blkChanged == 0) blockZeroChg[idx] = 1;
+                int minBlkTex = blkTotal / 20; if (minBlkTex < 2) minBlkTex = 2;
+                if (blkTotal > 0 && blkChanged * 20 <= blkTotal && blkStaticTex >= minBlkTex) {
+                    rawStatic[idx] = 1;
+                    rawStaticCount++;
+                }
+            }
+        }
+
+        // Interior fill for solid-colored floating button interiors.
+        for (int by = 0; by < nBy; by++) {
+            int y0 = by * bySize, y1 = y0 + bySize;
+            if (y1 > h) y1 = h;
+            if (y1 <= viewTop || y0 >= viewBottom) continue;
+            for (int bx = 0; bx < nBx; bx++) {
+                size_t idx = (size_t)by * nBx + bx;
+                staticBlock[idx] = rawStatic[idx];
+                if (rawStatic[idx] || !blockZeroChg[idx]) continue;
+                int hasL = 0, hasR = 0, hasU = 0, hasD = 0;
+                for (int k = 1; k <= 4; k++) {
+                    if (bx - k >= 0 && rawStatic[(size_t)by * nBx + (bx - k)]) hasL = 1;
+                    if (bx + k < nBx && rawStatic[(size_t)by * nBx + (bx + k)]) hasR = 1;
+                    if (by - k >= 0 && rawStatic[(size_t)(by - k) * nBx + bx]) hasU = 1;
+                    if (by + k < nBy && rawStatic[(size_t)(by + k) * nBx + bx]) hasD = 1;
+                }
+                if (hasL && hasR && hasU && hasD) {
+                    staticBlock[idx] = 1;
+                    rawStaticCount++;
+                }
+            }
+        }
+
+        // Always classify 4-connected static components so repeating card labels
+        // aligned at d ≈ k * cardHeight are never mistaken for floating buttons.
+        visited = calloc(nBlocks, 1);
+        queue = malloc(nBlocks * sizeof(int));
+        if (!visited || !queue) { ret = -1; goto cleanup; }
+        memset(rawStatic, 0, nBlocks);
+        int maxOverlayW = (nBx * 55) / 100;
+        int maxOverlayH = (nBy * 28) / 100;
+        int maxThinLineW = (nBx * 48) / 100;
+        int maxSidebarW = (nBx * 25) / 100;
+        int minSidebarH = (nBy * 35) / 100;
+        int overlayComponentCount = 0;
+        for (int by = 0; by < nBy; by++) {
+            for (int bx = 0; bx < nBx; bx++) {
+                size_t start = (size_t)by * nBx + bx;
+                if (!staticBlock[start] || visited[start]) continue;
+                int qHead = 0, qTail = 0;
+                queue[qTail++] = (int)start;
+                visited[start] = 1;
+                int minX = bx, maxX = bx, minY = by, maxY = by;
+                while (qHead < qTail) {
+                    int cur = queue[qHead++];
+                    int cx = cur % nBx, cy = cur / nBx;
+                    if (cx < minX) minX = cx;
+                    if (cx > maxX) maxX = cx;
+                    if (cy < minY) minY = cy;
+                    if (cy > maxY) maxY = cy;
+                    static const int dx[4] = {-1, 1, 0, 0};
+                    static const int dy[4] = {0, 0, -1, 1};
+                    for (int dir = 0; dir < 4; dir++) {
+                        int nx = cx + dx[dir], ny = cy + dy[dir];
+                        if (nx < 0 || nx >= nBx || ny < 0 || ny >= nBy) continue;
+                        size_t nIdx = (size_t)ny * nBx + nx;
+                        if (staticBlock[nIdx] && !visited[nIdx]) {
+                            visited[nIdx] = 1;
+                            queue[qTail++] = (int)nIdx;
+                        }
+                    }
+                }
+                int compW = maxX - minX + 1;
+                int compH = maxY - minY + 1;
+                int isSidebar = (compW <= maxSidebarW && compH > minSidebarH);
+                int isThinLine = (compH <= 3 && (compW > maxThinLineW || compW > compH * 4));
+                int isOverlay = (!isSidebar && compW >= 3 && compH >= 3 && qTail >= 8 &&
+                                 compW <= maxOverlayW && compH <= maxOverlayH && !isThinLine);
+                if (isSidebar) {
+                    // Keep narrow full-height sidebars/scrollbars.
+                } else if (isOverlay) {
+                    overlayComponentCount++;
+                    for (int i = 0; i < qTail; i++) rawStatic[queue[i]] = 1;
+                } else {
+                    for (int i = 0; i < qTail; i++) staticBlock[queue[i]] = 0;
+                }
+            }
+        }
+        // More than 3 compact static spots indicates repeating card labels, not FABs.
+        if (overlayComponentCount > 3) {
+            for (size_t idx = 0; idx < nBlocks; idx++) {
+                if (rawStatic[idx]) staticBlock[idx] = 0;
+            }
+        }
+        (void)rawStaticCount;
+
+        // Shadow dilation by 1 block (4-neighborhood) if masked fraction stays <= 0.45.
+        memcpy(rawStatic, staticBlock, nBlocks);
+        int dilatedCount = 0;
+        for (int by = 0; by < nBy; by++) {
+            int y0 = by * bySize, y1 = y0 + bySize;
+            if (y1 > h) y1 = h;
+            if (y1 <= viewTop || y0 >= viewBottom) continue;
+            for (int bx = 0; bx < nBx; bx++) {
+                size_t idx = (size_t)by * nBx + bx;
+                int m = rawStatic[idx];
+                if (!m) {
+                    if (bx > 0 && rawStatic[idx - 1]) m = 1;
+                    else if (bx + 1 < nBx && rawStatic[idx + 1]) m = 1;
+                    else if (by > 0 && rawStatic[idx - nBx]) m = 1;
+                    else if (by + 1 < nBy && rawStatic[idx + nBx]) m = 1;
+                }
+                if (m) dilatedCount++;
+            }
+        }
+        if (vpBlocks > 0 && dilatedCount * 100 <= vpBlocks * 45) {
+            for (int by = 0; by < nBy; by++) {
+                int y0 = by * bySize, y1 = y0 + bySize;
+                if (y1 > h) y1 = h;
+                if (y1 <= viewTop || y0 >= viewBottom) continue;
+                for (int bx = 0; bx < nBx; bx++) {
+                    size_t idx = (size_t)by * nBx + bx;
+                    if (rawStatic[idx]) continue;
+                    if ((bx > 0 && rawStatic[idx - 1]) ||
+                        (bx + 1 < nBx && rawStatic[idx + 1]) ||
+                        (by > 0 && rawStatic[idx - nBx]) ||
+                        (by + 1 < nBy && rawStatic[idx + nBx])) {
+                        staticBlock[idx] = 1;
+                    }
+                }
+            }
+        }
+
+        // Build rowHasOverlay[y] ignoring full-height sidebar columns.
+        int vpByStart = viewTop / bySize;
+        int vpByEnd = (viewBottom + bySize - 1) / bySize;
+        if (vpByEnd > nBy) vpByEnd = nBy;
+        int vpByCount = vpByEnd - vpByStart;
+        for (int bx = 0; bx < nBx; bx++) {
+            int colMasked = 0;
+            for (int by = vpByStart; by < vpByEnd; by++) {
+                if (staticBlock[(size_t)by * nBx + bx]) colMasked++;
+            }
+            // Ignore columns that stay masked across >= 80% of viewport height (sidebars/scrollbars).
+            if (vpByCount > 0 && colMasked * 5 >= vpByCount * 4) continue;
+            for (int by = vpByStart; by < vpByEnd; by++) {
+                if (!staticBlock[(size_t)by * nBx + bx]) continue;
+                int y0 = by * bySize;
+                int y1 = y0 + bySize;
+                if (y0 < viewTop) y0 = viewTop;
+                if (y1 > viewBottom) y1 = viewBottom;
+                for (int y = y0; y < y1; y++) rowHasOverlay[y] = 1;
+            }
+        }
+        for (int y = 0; y < h; y++) {
+            overlayPrefix[y + 1] = overlayPrefix[y] + rowHasOverlay[y];
+        }
+    }
+
+    // Stage 3: Coarse box-averaged multi-peak search.
+    int viewH = viewBottom - viewTop;
+    int minOvA = viewH / 9;
+    int minOvB = hMin / 18;
+    int minOv = minOvA < minOvB ? minOvA : minOvB;
+    if (minOv < 48) minOv = 48;
+    int dMin = viewH / 150;
+    if (dMin < 1) dMin = 1;
+    int dMax = sameHeight ? (viewH - minOv) : (hA - minOv);
+    if (dMax < dMin) { ret = 0; goto cleanup; }
+
+    int scaleY = hMin / 480;
+    if (scaleY < 1) scaleY = 1;
+    int nCols = innerW < 96 ? innerW : 96;
+    int hAc = (hA + scaleY - 1) / scaleY;
+    int hBc = (hB + scaleY - 1) / scaleY;
+    int minOvC = minOv / scaleY;
+    if (minOvC < 4) minOvC = 4;
+
+    colXs = malloc((size_t)nCols * sizeof(int));
+    ca = calloc((size_t)hAc * nCols * 3, 1);
+    cb = calloc((size_t)hBc * nCols * 3, 1);
+    cmask = calloc((size_t)(hAc > hBc ? hAc : hBc) * nCols, 1);
+    cscores = malloc((size_t)(hAc + 1) * sizeof(double));
+    if (!colXs || !ca || !cb || !cmask || !cscores) { ret = -1; goto cleanup; }
+
+    for (int c = 0; c < nCols; c++) {
+        colXs[c] = marginX + (int)(((int64_t)(2 * c + 1) * innerW) / (2 * nCols));
+    }
+
+    for (int yc = 0; yc < hAc; yc++) {
+        int y0 = yc * scaleY;
+        int y1 = y0 + scaleY;
+        if (y1 > hA) y1 = hA;
+        int cnt = y1 - y0;
+        for (int c = 0; c < nCols; c++) {
+            int x = colXs[c];
+            int sr = 0, sg = 0, sb = 0;
+            int masked = 0;
+            for (int y = y0; y < y1; y++) {
+                const uint8_t *p = a + (size_t)y * rowBytes + (size_t)x * 3;
+                sr += p[0]; sg += p[1]; sb += p[2];
+                if (sameHeight && staticBlock) {
+                    int by = y / bySize; if (by >= nBy) by = nBy - 1;
+                    int bx = x / bxSize; if (bx >= nBx) bx = nBx - 1;
+                    if (staticBlock[(size_t)by * nBx + bx]) masked = 1;
+                }
+            }
+            size_t pos = (size_t)yc * nCols + c;
+            ca[pos * 3] = (uint8_t)(sr / cnt);
+            ca[pos * 3 + 1] = (uint8_t)(sg / cnt);
+            ca[pos * 3 + 2] = (uint8_t)(sb / cnt);
+            if (masked) cmask[pos] = 1;
+        }
+    }
+    for (int yc = 0; yc < hBc; yc++) {
+        int y0 = yc * scaleY;
+        int y1 = y0 + scaleY;
+        if (y1 > hB) y1 = hB;
+        int cnt = y1 - y0;
+        for (int c = 0; c < nCols; c++) {
+            int x = colXs[c];
+            int sr = 0, sg = 0, sb = 0;
+            for (int y = y0; y < y1; y++) {
+                const uint8_t *p = b + (size_t)y * rowBytes + (size_t)x * 3;
+                sr += p[0]; sg += p[1]; sb += p[2];
+            }
+            size_t pos = (size_t)yc * nCols + c;
+            cb[pos * 3] = (uint8_t)(sr / cnt);
+            cb[pos * 3 + 1] = (uint8_t)(sg / cnt);
+            cb[pos * 3 + 2] = (uint8_t)(sb / cnt);
+        }
+    }
+
+    int yStartC = sameHeight ? (viewTop / scaleY) : 0;
+    int yEndC = sameHeight ? ((viewBottom + scaleY - 1) / scaleY) : hBc;
+    if (yEndC > hBc) yEndC = hBc;
+    int dMinC = dMin / scaleY;
+    int dMaxC = (dMax + scaleY - 1) / scaleY;
+    if (dMaxC > hAc - 1) dMaxC = hAc - 1;
+    for (int i = 0; i <= hAc; i++) cscores[i] = 1e9;
+
+    for (int dc = dMinC; dc <= dMaxC; dc++) {
+        int ovLenC = sameHeight
+            ? (yEndC - yStartC - dc)
+            : ((hBc < hAc - dc) ? hBc : (hAc - dc));
+        if (ovLenC < minOvC) break;
+        if (yStartC + ovLenC + dc > hAc) ovLenC = hAc - dc - yStartC;
+        if (ovLenC < minOvC) break;
+
+        int samples = ovLenC < 160 ? ovLenC : 160;
+        int64_t error = 0, denom = 0;
+        int informative = 0;
+        for (int i = 0; i < samples; i++) {
+            int yc = yStartC + (int)(((int64_t)(2 * i + 1) * ovLenC) / (2 * samples));
+            int yca = yc + dc;
+            int64_t rDen = 0;
+            const uint8_t *rb = cb + (size_t)yc * nCols * 3;
+            const uint8_t *ra = ca + (size_t)yca * nCols * 3;
+            const uint8_t *ra0 = ca + (size_t)yc * nCols * 3;
+            const uint8_t *rb1 = sameHeight ? (cb + (size_t)yca * nCols * 3) : NULL;
+            const uint8_t *mb = cmask + (size_t)yc * nCols;
+            const uint8_t *ma = cmask + (size_t)yca * nCols;
+            for (int c = 0; c < nCols; c++) {
+                if (sameHeight && (mb[c] || ma[c])) continue;
+                const uint8_t *pB = rb + c * 3;
+                const uint8_t *pA = ra + c * 3;
+                error += cap_rgb_diff(rgb_diff(pB, pA));
+                int den = 0;
+                if (sameHeight) {
+                    den = cap_rgb_diff(rgb_diff(ra0 + c * 3, pB))
+                        + cap_rgb_diff(rgb_diff(pA, rb1 + c * 3));
+                } else if (c > 0) {
+                    den = cap_rgb_diff(rgb_diff(pB, pB - 3))
+                        + cap_rgb_diff(rgb_diff(pA, pA - 3));
+                }
+                rDen += den;
+            }
+            denom += rDen;
+            if (rDen >= 48) informative++;
+        }
+        if (informative >= 3 && denom >= 300) {
+            cscores[dc] = 2.0 * (double)error / (double)denom;
+        }
+    }
+
+    // Greedy NMS peak extraction (up to K=12).
+    enum { MAX_PEAKS = 12 };
+    int peaksC[MAX_PEAKS];
+    int nPeaks = 0;
+    int hMinC = hAc < hBc ? hAc : hBc;
+    int sepC = hMinC / 80;
+    if (sepC < 3) sepC = 3;
+
+    for (int k = 0; k < MAX_PEAKS; k++) {
+        double bestS = 0.60;
+        int bestDC = -1;
+        for (int dc = dMinC; dc <= dMaxC; dc++) {
+            if (cscores[dc] >= bestS) continue;
+            int tooClose = 0;
+            for (int j = 0; j < nPeaks; j++) {
+                if (distance_int(dc - peaksC[j]) < sepC) { tooClose = 1; break; }
+            }
+            if (!tooClose) {
+                bestS = cscores[dc];
+                bestDC = dc;
+            }
+        }
+        if (bestDC < 0) break;
+        peaksC[nPeaks++] = bestDC;
+    }
+
+    if (nPeaks == 0) { ret = 0; goto cleanup; }
+
+    // Stage 4: Fine native-pixel refinement and dense verification.
+    SSFineEval refined[MAX_PEAKS];
+    for (int k = 0; k < nPeaks; k++) {
+        int lo = peaksC[k] * scaleY - scaleY - 2;
+        int hi = peaksC[k] * scaleY + scaleY + 2;
+        if (lo < dMin) lo = dMin;
+        if (hi > dMax) hi = dMax;
+        SSFineEval bestEval;
+        bestEval.delta = lo;
+        bestEval.score = 1e9;
+        bestEval.informative = 0;
+        bestEval.denom = 0;
+        bestEval.good_ratio = 0.0;
+        bestEval.strong_err = 0;
+        bestEval.mismatched_rows = 0;
+        for (int d = lo; d <= hi; d++) {
+            SSFineEval cur;
+            eval_fine_shift(a, hA, b, hB, w, viewTop, viewBottom, sameHeight,
+                            staticBlock, bxSize, bySize, nBx, nBy,
+                            marginX, innerW, d, 0, &cur);
+            if (cur.informative >= 3 && cur.denom >= 300 && cur.score < bestEval.score) {
+                bestEval = cur;
+            }
+        }
+        // Dense verification for the refined candidate.
+        eval_fine_shift(a, hA, b, hB, w, viewTop, viewBottom, sameHeight,
+                        staticBlock, bxSize, bySize, nBx, nBy,
+                        marginX, innerW, bestEval.delta, 1, &refined[k]);
+    }
+
+    // Sort refined peaks ascending by score.
+    for (int i = 0; i < nPeaks; i++) {
+        for (int j = i + 1; j < nPeaks; j++) {
+            if (refined[j].score < refined[i].score) {
+                SSFineEval tmp = refined[i];
+                refined[i] = refined[j];
+                refined[j] = tmp;
+            }
+        }
+    }
+
+    // Deduplicate refined peaks within sepF pixels.
+    int sepF = hMin / 100;
+    if (sepF < 6) sepF = 6;
+    SSFineEval uniquePeaks[MAX_PEAKS];
+    int nUnique = 0;
+    for (int i = 0; i < nPeaks; i++) {
+        int close = 0;
+        for (int j = 0; j < nUnique; j++) {
+            if (distance_int(refined[i].delta - uniquePeaks[j].delta) < sepF) {
+                close = 1;
+                break;
+            }
+        }
+        if (!close) uniquePeaks[nUnique++] = refined[i];
+    }
+
+    SSFineEval best = uniquePeaks[0];
+    double s1 = best.score;
+    double s2 = (nUnique > 1) ? uniquePeaks[1].score : 1e9;
+    int64_t strongErr1 = best.strong_err;
+    int64_t strongErr2 = (nUnique > 1) ? uniquePeaks[1].strong_err : 0;
+    int mismatch1 = best.mismatched_rows;
+    int mismatch2 = (nUnique > 1) ? uniquePeaks[1].mismatched_rows : 0;
+
+    double minGoodRatio = (s1 <= 0.05) ? 0.78 : 0.85;
+    int qualityOK = (best.informative >= 4 && best.denom >= 600 &&
+                     s1 <= 0.14 && best.good_ratio >= minGoodRatio);
+    if (!qualityOK) { ret = 0; goto cleanup; }
+
+    int uniqueOK = (s2 - s1 >= 0.08) ||
+                   (s1 <= 0.045 && s2 >= s1 * 3.0 && s2 - s1 >= 0.015) ||
+                   (s1 <= 0.015 && s2 >= s1 * 3.0 + 0.004 &&
+                    mismatch2 >= mismatch1 + 2 &&
+                    strongErr2 >= strongErr1 * 4 + 2400);
+    if (!uniqueOK) { ret = -1; goto cleanup; }
+
+    // Stage 5: Intelligent seam placement.
+    int d = best.delta;
+    int ovTop = sameHeight ? viewTop : 0;
+    int ovBot = (sameHeight ? viewBottom : (hB < hA ? hB : hA)) - d - 1;
+    if (ovBot > hB - 1) ovBot = hB - 1;
+    if (ovBot > hA - 1 - d) ovBot = hA - 1 - d;
+    if (ovBot < ovTop) { ret = 0; goto cleanup; }
+
+    int strideSeam = innerW / 96;
+    if (strideSeam < 1) strideSeam = 1;
+    double mid = 0.5 * (double)(ovTop + ovBot);
+    double halfSpan = 0.5 * (double)(ovBot - ovTop);
+    if (halfSpan < 1.0) halfSpan = 1.0;
+
+    int bestYB = ovTop;
+    double bestCost = 1e18;
+    for (int yB = ovTop; yB <= ovBot; yB++) {
+        int yA = yB + d;
+        double cost = 0.0;
+        if (sameHeight && rowHasOverlay && overlayPrefix) {
+            if (rowHasOverlay[yA] || rowHasOverlay[yB]) cost += 10000.0;
+            int keptInA = overlayPrefix[yA] - overlayPrefix[ovTop + d];
+            int keptInB = overlayPrefix[ovBot + 1] - overlayPrefix[yB];
+            cost += 20.0 * (double)(keptInA + keptInB);
+        }
+        const uint8_t *rA = a + (size_t)yA * rowBytes;
+        const uint8_t *rB = b + (size_t)yB * rowBytes;
+        const uint8_t *rBPrev = yB > 0 ? b + (size_t)(yB - 1) * rowBytes : NULL;
+        int byA = 0, byB = 0;
+        if (sameHeight && staticBlock) {
+            byA = yA / bySize; if (byA >= nBy) byA = nBy - 1;
+            byB = yB / bySize; if (byB >= nBy) byB = nBy - 1;
+        }
+        double agreeSum = 0.0, gradSum = 0.0;
+        int cols = 0;
+        for (int x = marginX; x < w - marginX; x += strideSeam) {
+            if (sameHeight && staticBlock) {
+                int bx = x / bxSize; if (bx >= nBx) bx = nBx - 1;
+                if (staticBlock[(size_t)byA * nBx + bx] || staticBlock[(size_t)byB * nBx + bx]) {
+                    continue;
+                }
+            }
+            const uint8_t *pA = rA + (size_t)x * 3;
+            const uint8_t *pB = rB + (size_t)x * 3;
+            agreeSum += (double)rgb_diff(pA, pB);
+            if (rBPrev) gradSum += (double)rgb_diff(pB, rBPrev + (size_t)x * 3);
+            cols++;
+        }
+        if (cols > 0) {
+            cost += 2.0 * (agreeSum / (double)cols);
+            if (rBPrev) cost += 0.15 * (gradSum / (double)cols);
+        }
+        double t = ((double)yB - mid) / halfSpan;
+        cost += 4.0 * t * t;
+        if (cost < bestCost) {
+            bestCost = cost;
+            bestYB = yB;
+        }
+    }
+
+    out->delta = d;
+    out->head = bestYB;
+    out->tail = hA - (bestYB + d);
+    out->min_head = ovTop;
+    out->max_head = ovBot;
+    out->score = s1;
+    ret = 1;
+
+cleanup:
+    free(rowActive);
+    free(rowStaticUI);
+    free(activePrefix);
+    free(staticUIPrefix);
+    free(rawStatic);
+    free(staticBlock);
+    free(blockZeroChg);
+    free(visited);
+    free(queue);
+    free(rowHasOverlay);
+    free(overlayPrefix);
+    free(ca);
+    free(cb);
+    free(cmask);
+    free(cscores);
+    free(colXs);
+    return ret;
+}

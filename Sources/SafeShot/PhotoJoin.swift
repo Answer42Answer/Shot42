@@ -40,91 +40,62 @@ struct JoinSeam: Equatable {
   }
 }
 
-/// Compact row fingerprints shortlist plausible neighbours. The final decision
-/// uses the actual overlapping band. A repeated header alone is never a link.
+private struct PhotoMatch {
+  let seam: JoinSeam
+  let delta: Int
+  let minHead: Int
+  let maxHead: Int
+  let score: Double
+}
+
+/// Compact RGB888 analysis buffer at native vertical resolution so large
+/// fixed headers, changing status bars, and floating overlays can be masked
+/// cleanly without retaining full RGBA bitmaps for every screenshot.
 private struct PageSample {
-  let raster: Raster
   let width: Int
-  let rows: [UInt64: Int]
-  init(_ image: CGImage) throws {
+  let height: Int
+  let sampleWidth: Int
+  let rgb: [UInt8]
+
+  init(_ image: CGImage, maxWidth: Int) throws {
     width = image.width
-    let s = try Raster(min(image.width, 112), image.height)
-    s.context.interpolationQuality = .low
-    s.context.draw(image, in: CGRect(x: 0, y: 0, width: s.w, height: s.h))
-    raster = s
-    var result = [UInt64: Int]()
-    for y in 0..<s.h {
-      let row = s.bytes + y * s.w * 4
-      var hash: UInt64 = 5381
-      var lo = 255
-      var hi = 0
-      for x in stride(from: s.w / 12, to: s.w - s.w / 12, by: max(1, s.w / 42)) {
-        let px = row + x * 4
-        let l = (Int(px[0]) + 2 * Int(px[1]) + Int(px[2])) >> 2
-        lo = min(lo, l)
-        hi = max(hi, l)
-        hash = (hash &* 33) ^ UInt64(l >> 4)
-      }
-      guard hi - lo >= 16 else { continue }
-      result[hash] = result[hash] == nil ? y : -1
-    }
-    rows = result.filter { $0.value >= 0 }
-  }
-
-  func votes(to next: Self) -> (delta: Int, count: Int) {
-    guard width == next.width else { return (0, 0) }
-    var votes = [Int: Int]()
-    for (hash, y) in rows {
-      if let b = next.rows[hash], y > b { votes[y - b, default: 0] += 1 }
-    }
-    let best = votes.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }
-    return (best?.key ?? 0, best?.value ?? 0)
-  }
-
-  /// Short overlaps and different screenshot heights may not meet the live
-  /// scroll matcher's frame-size constraint. Verify a unique, contiguous band
-  /// of pixel-identical content around multiple high-information rows.
-  func exactBand(to next: Self, delta: Int) -> JoinSeam? {
-    guard delta > 0, width == next.width, raster.w >= 32 else { return nil }
-    let h = min(next.raster.h, raster.h - delta)
-    guard h >= 24 else { return nil }
-    let anchors = Set(
-      rows.compactMap { k, y -> Int? in
-        guard y >= delta, next.rows[k] == y - delta else { return nil }
-        return y - delta
-      })
-    guard anchors.count >= 5 else { return nil }
-    var start = 0
-    var count = 0
-    var first = 0
-    var last = 0
-    var winner = 0
-    var center = 0
-    let w = raster.w
-    let margin = max(1, w / 16)
-    for y in 0...h {
-      let equal =
-        y < h
-        && memcmp(
-          raster.bytes + 4 * ((y + delta) * w + margin), next.raster.bytes + 4 * (y * w + margin),
-          (w - 2 * margin) * 4) == 0
-      if equal {
-        if anchors.contains(y) {
-          if count == 0 { first = y }
-          count += 1
-          last = y
-        }
-      } else {
-        if count > winner && last - first >= 12 && y - start >= 24 {
-          winner = count
-          center = (first + last) / 2
-        }
-        count = 0
-        start = y + 1
+    height = image.height
+    let targetW = max(min(image.width, 32), min(image.width, maxWidth))
+    sampleWidth = targetW
+    let pixels = try Raster(targetW, height)
+    pixels.context.interpolationQuality = .medium
+    pixels.context.draw(image, in: CGRect(x: 0, y: 0, width: targetW, height: height))
+    let count = targetW * height
+    var packed = [UInt8](repeating: 0, count: count * 3)
+    packed.withUnsafeMutableBufferPointer { dst in
+      guard let out = dst.baseAddress else { return }
+      let src = pixels.bytes
+      for i in 0..<count {
+        out[i * 3] = src[i * 4]
+        out[i * 3 + 1] = src[i * 4 + 1]
+        out[i * 3 + 2] = src[i * 4 + 2]
       }
     }
-    guard winner >= 5 else { return nil }
-    return JoinSeam(tail: raster.h - center - delta, head: center, verified: true)
+    rgb = packed
+  }
+
+  func match(to next: Self) -> PhotoMatch? {
+    guard width == next.width, sampleWidth == next.sampleWidth else { return nil }
+    var result = SSPhotoMatch()
+    let status = rgb.withUnsafeBufferPointer { aBuf in
+      next.rgb.withUnsafeBufferPointer { bBuf in
+        ss_photo_match(
+          aBuf.baseAddress, Int32(height), bBuf.baseAddress, Int32(next.height),
+          Int32(sampleWidth), &result)
+      }
+    }
+    guard status == 1, result.delta > 0 else { return nil }
+    return PhotoMatch(
+      seam: JoinSeam(tail: Int(result.tail), head: Int(result.head), verified: true),
+      delta: Int(result.delta),
+      minHead: Int(result.min_head),
+      maxHead: Int(result.max_head),
+      score: result.score)
   }
 }
 
@@ -134,7 +105,7 @@ struct PhotoJoin {
   private(set) var order: [Int]
   var images: [CGImage] { order.map { input[$0] } }
   var seams: [JoinSeam]
-  private var matches: [Int: JoinSeam] = [:]
+  private var matches: [Int: PhotoMatch] = [:]
   var horizontal: Bool { mode == .horizontal }
   var sortedAutomatically: Bool { mode == .scroll && order != Array(input.indices) }
   private func pair(_ a: Int, _ b: Int) -> Int { a * input.count + b }
@@ -145,48 +116,47 @@ struct PhotoJoin {
     order = Array(images.indices)
     seams = Array(repeating: JoinSeam(verified: mode != .scroll), count: images.count - 1)
     guard mode == .scroll, images.count > 1 else { return }
+    let maxWidth = images.count <= 10 ? 320 : (images.count <= 20 ? 256 : 192)
     let samples = try images.map { image in
       try Task.checkCancellation()
-      return try PageSample(image)
+      return try PageSample(image, maxWidth: maxWidth)
     }
     struct Link {
       let a: Int
       let b: Int
       let distance: Int
-      let exact: Bool
+      let score: Double
     }
     var links = [Link]()
     for a in images.indices {
       try Task.checkCancellation()
       for b in images.indices where a != b && images[a].width == images[b].width {
-        let vote = samples[a].votes(to: samples[b])
-        let near = abs(a - b) == 1
-        // Exact anchors cover shuffled sets efficiently. Allow approximate
-        // matches on neighbours and small batches (e.g. recompressed images).
-        guard vote.count >= 4 || near || images.count <= 6 else { continue }
-        var seam = samples[a].exactBand(to: samples[b], delta: vote.delta) ?? JoinSeam()
-        let exact = seam.verified
-        if !exact {
-          seam = JoinSeam.match(samples[a].raster, samples[b].raster)
-        }
-        guard seam.verified else { continue }
-        let d = images[a].height - seam.head - seam.tail
-        guard d > 0 else { continue }
-        matches[pair(a, b)] = seam
-        links.append(Link(a: a, b: b, distance: d, exact: exact))
+        try Task.checkCancellation()
+        guard let found = samples[a].match(to: samples[b]), found.delta > 0 else { continue }
+        matches[pair(a, b)] = found
+        links.append(Link(a: a, b: b, distance: found.delta, score: found.score))
       }
     }
-    // Join nearest fragments first. Each image can have at most one
-    // predecessor and successor. Cycles never merge distinct chains.
-    // An approximate reverse match on patterned backgrounds must never
-    // outrank a verified exact band in the forward direction.
-    for link in links where link.exact {
-      if !links.contains(where: { $0.a == link.b && $0.b == link.a && $0.exact }) {
-        matches.removeValue(forKey: pair(link.b, link.a))
+    // Resolve opposite-direction conflicts by keeping the better-scoring match
+    // (tie-breaking toward the user's earlier selection order).
+    for a in images.indices {
+      for b in (a + 1)..<images.count {
+        guard let forward = matches[pair(a, b)], let reverse = matches[pair(b, a)] else {
+          continue
+        }
+        if reverse.score < forward.score {
+          matches.removeValue(forKey: pair(a, b))
+        } else {
+          matches.removeValue(forKey: pair(b, a))
+        }
       }
     }
     links.removeAll { matches[pair($0.a, $0.b)] == nil }
-    links.sort { ($0.distance, $0.a, $0.b) < ($1.distance, $1.a, $1.b) }
+    links.sort {
+      let t0 = $0.score <= 0.06 ? 0 : 1
+      let t1 = $1.score <= 0.06 ? 0 : 1
+      return (t0, $0.distance, $0.score, $0.a, $0.b) < (t1, $1.distance, $1.score, $1.a, $1.b)
+    }
     var chains = images.indices.map { [$0] }
     for link in links {
       guard let left = chains.firstIndex(where: { $0.last == link.a }),
@@ -210,10 +180,21 @@ struct PhotoJoin {
     order = newOrder
     for i in seams.indices {
       let key = pair(order[i], order[i + 1])
-      let proposed = kept[key] ?? matches[key] ?? JoinSeam(verified: mode != .scroll)
+      let proposed = kept[key] ?? matches[key]?.seam ?? JoinSeam(verified: mode != .scroll)
       seams[i] = JoinSeam()
-      if proposed.tail < axisLength(i) - head(i) && proposed.head < axisLength(i + 1) {
+      let available = axisLength(i) - head(i)
+      if proposed.tail < available && proposed.head < axisLength(i + 1) {
         seams[i] = proposed
+      } else if let info = matches[key], proposed.tail >= available {
+        let minCut = head(i) + 1
+        let neededHead = minCut - info.delta
+        if neededHead >= info.minHead && neededHead <= info.maxHead {
+          let adjustedHead = min(info.maxHead, max(neededHead, info.minHead))
+          let adjustedTail = axisLength(i) - (adjustedHead + info.delta)
+          if adjustedTail >= 0 && adjustedTail < available && adjustedHead < axisLength(i + 1) {
+            seams[i] = JoinSeam(tail: adjustedTail, head: adjustedHead, verified: true)
+          }
+        }
       }
     }
   }

@@ -192,4 +192,87 @@ final class PrivacyTests: XCTestCase {
         "IHDR", "IDAT", "IEND", "gAMA", "cHRM", "sRGB", "iCCP", "pHYs", "iDOT", "cICP",
       ]), "\(names)")
   }
+
+  @MainActor func testSpotlightHighlightKeepsSelectedAreasBrightAndDimsRest() throws {
+    let w = 120
+    let h = 80
+    let crop = CGRect(x: 0, y: 0, width: w, height: h)
+    func makeSource(secret: UInt8) throws -> CGImage {
+      let src = try Raster(w, h)
+      for y in 0..<h {
+        for x in 0..<w {
+          let p = src.bytes + (y * w + x) * 4
+          let inSecret = (80..<105).contains(x) && (50..<70).contains(y)
+          let v: UInt8 = inSecret ? secret : 220
+          p[0] = v
+          p[1] = v
+          p[2] = v
+          p[3] = 255
+        }
+      }
+      return try src.image()
+    }
+    func pixel(_ r: Raster, _ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8, UInt8) {
+      let p = r.bytes + (y * r.w + x) * 4
+      return (p[0], p[1], p[2], p[3])
+    }
+
+    let source = try makeSource(secret: 220)
+    let box1 = Mark(
+      tool: .highlight, points: [CGPoint(x: 10, y: 10), CGPoint(x: 50, y: 40)], width: 3, color: .yellow)
+    let single = try Raster(Raster.render(source, crop: crop, scale: 1, marks: [box1]))
+    // Inside box stays bright.
+    let insideSingle = pixel(single, 30, 25)
+    XCTAssertEqual(insideSingle.0, 220)
+    XCTAssertEqual(insideSingle.1, 220)
+    XCTAssertEqual(insideSingle.2, 220)
+    XCTAssertEqual(insideSingle.3, 255)
+    // Outside box is dimmed (~220 * 0.45 = 99).
+    let outsideSingle = pixel(single, 110, 10)
+    XCTAssertGreaterThan(outsideSingle.0, 70)
+    XCTAssertLessThan(outsideSingle.0, 120)
+    XCTAssertEqual(outsideSingle.3, 255)
+
+    // Two overlapping spotlight boxes keep both boxes AND their intersection bright,
+    // while dimming outside pixels only once.
+    let box2 = Mark(
+      tool: .highlight, points: [CGPoint(x: 35, y: 25), CGPoint(x: 75, y: 55)], width: 3, color: .blue)
+    let overlap = try Raster(Raster.render(source, crop: crop, scale: 1, marks: [box1, box2]))
+    for pt in [(20, 20), (65, 45), (42, 32)] {
+      let px = pixel(overlap, pt.0, pt.1)
+      XCTAssertEqual(px.0, 220, "pt \(pt)")
+      XCTAssertEqual(px.1, 220, "pt \(pt)")
+      XCTAssertEqual(px.2, 220, "pt \(pt)")
+      XCTAssertEqual(px.3, 255, "pt \(pt)")
+    }
+    let outsideOverlap = pixel(overlap, 110, 10)
+    XCTAssertEqual(outsideOverlap.0, outsideSingle.0)
+    XCTAssertEqual(outsideOverlap.1, outsideSingle.1)
+    XCTAssertEqual(outsideOverlap.2, outsideSingle.2)
+
+    // Foreground annotation stays bright over dimmed exterior; redaction mask wins opaquely.
+    let line = Mark(
+      tool: .line, points: [CGPoint(x: 100, y: 5), CGPoint(x: 100, y: 40)], width: 6,
+      color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+    var redaction = mask(.solid)
+    redaction.points = [CGPoint(x: 80, y: 50), CGPoint(x: 105, y: 70)]
+    let layeredA = try Raster.render(
+      makeSource(secret: 0), crop: crop, scale: 1, marks: [box1, line, redaction])
+    let layeredB = try Raster.render(
+      makeSource(secret: 255), crop: crop, scale: 1, marks: [box1, line, redaction])
+    XCTAssertEqual(try Raster.png(layeredA), try Raster.png(layeredB))
+    let layered = try Raster(layeredA)
+    let linePx = pixel(layered, 100, 20)
+    XCTAssertGreaterThan(linePx.0, 200)
+    XCTAssertLessThan(linePx.1, 40)
+    XCTAssertEqual(pixel(layered, 92, 60).3, 255)
+
+    // Controls.showsAttributes stays false when drawing highlight, true when one is selected.
+    let controls = Controls()
+    controls.tool = .highlight
+    controls.selection = nil
+    XCTAssertFalse(controls.showsAttributes)
+    controls.selection = .highlight
+    XCTAssertTrue(controls.showsAttributes)
+  }
 }

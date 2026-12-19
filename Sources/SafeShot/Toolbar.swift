@@ -14,6 +14,7 @@ final class Controls: ObservableObject {
   var change: (() -> Void)?
   var remove: (() -> Void)?
   var active: Tool { selection ?? tool }
+  var showsAttributes: Bool { active != .select && (active != .highlight || selection != nil) }
   init() { loadDefaults() }
   func loadDefaults() {
     let d = UserDefaults.standard
@@ -103,36 +104,6 @@ extension KeyButton where Icon == Image {
   }
 }
 
-// A broad chisel nib and a swath of ink distinguish the marker from the fine pen.
-private struct HighlighterIcon: View {
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 1)
-        .fill(Color(red: 1, green: 0.81, blue: 0.05))
-        .frame(width: 14, height: 3.5).offset(x: -3, y: 8)
-      Path { p in
-        p.move(to: CGPoint(x: 5.5, y: 10))
-        p.addLine(to: CGPoint(x: 14, y: 1.5))
-        p.addQuadCurve(to: CGPoint(x: 16, y: 1.5), control: CGPoint(x: 15, y: 0.5))
-        p.addLine(to: CGPoint(x: 18.5, y: 4))
-        p.addQuadCurve(to: CGPoint(x: 18.5, y: 6), control: CGPoint(x: 19.5, y: 5))
-        p.addLine(to: CGPoint(x: 10, y: 14.5))
-        p.closeSubpath()
-        p.move(to: CGPoint(x: 8, y: 7.5))
-        p.addLine(to: CGPoint(x: 12.5, y: 12))
-      }.stroke(style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-      Path { p in
-        p.move(to: CGPoint(x: 6.25, y: 10.5))
-        p.addLine(to: CGPoint(x: 9.5, y: 13.75))
-        p.addLine(to: CGPoint(x: 7.5, y: 15.75))
-        p.addLine(to: CGPoint(x: 2, y: 15.75))
-        p.addLine(to: CGPoint(x: 5, y: 12.75))
-        p.closeSubpath()
-      }.fill()
-    }.frame(width: 20, height: 20).accessibilityHidden(true)
-  }
-}
-
 private struct TextureSwatch: View {
   let mode: Mode
   let palette: Int
@@ -190,9 +161,7 @@ struct Toolbar: View {
           t == .select
           ? (c.editor ? tr("选择标注或拖动图片移动窗口", "Select an annotation or drag the image to move") : tr("拖动选区或选择标注", "Drag selection or select an annotation")) : t.title
         KeyButton(
-          icon: {
-            if t == .highlight { HighlighterIcon() } else { Image(systemName: t.symbol) }
-          },
+          icon: { Image(systemName: t.symbol) },
           title: title + "  " + t.key.uppercased(), selected: c.active == t, compact: c.compact
         ) { c.select?(t) }
       }
@@ -243,7 +212,7 @@ struct Toolbar: View {
     VStack(spacing: 7) {
       tools.padding(7).shotGlass(23, solid: solid)
         .accessibilityElement(children: .contain).accessibilityLabel(tr("标注和截图操作", "Annotations and capture actions"))
-      if c.active != .select {
+      if c.showsAttributes {
         HStack(spacing: 5) {
           if c.active == .mask {
             Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help(tr("输出时覆盖选区内的原始像素", "Replace original pixels in the selected area on export"))
@@ -282,6 +251,10 @@ struct Toolbar: View {
               Image(systemName: "slider.horizontal.3").frame(minWidth: 26, minHeight: 27)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
               .accessibilityLabel(tr("打码设置", "Redaction settings")).help(tr("保护边距 \(pad) pt · 调整最近绘制的遮挡。缩小边距仅影响后续绘制。", "Margin \(pad) pt · Adjust the last mask. Smaller margins apply only to future masks."))
+          } else if c.active == .highlight {
+            if c.selection != nil {
+              KeyButton(icon: "trash", title: tr("删除标注  ⌫", "Delete annotation  ⌫")) { c.remove?() }
+            }
           } else {
             ForEach(c.inks.indices, id: \.self) { i in
               Button {

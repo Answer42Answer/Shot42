@@ -94,9 +94,7 @@ struct SeamWorkspace: View {
   let plan: PhotoJoin
   let edge: EdgeEdit
   let update: (JoinSeam) -> Void
-  let dismiss: () -> Void
   let commit: (JoinSeam, Int?) -> Void
-  @State private var before = true
   @State private var start: JoinSeam?
   @State private var dragging = false
   @State private var hideLine = false
@@ -120,20 +118,29 @@ struct SeamWorkspace: View {
           }
         }.clipped()
       }
-      VStack(spacing: 9) {
-        HStack {
-          Button(action: dismiss) { Image(systemName: "xmark").frame(width: 36, height: 38) }
-            .accessibilityLabel(tr("取消", "Cancel"))
-          Spacer()
+      VStack(spacing: 6) {
+        HStack(spacing: 4) {
           if i > 0 { step(i - 1, "chevron.left") }
           Text(
             horizontal
               ? tr("左右推图，对齐接缝", "Drag either image sideways")
               : tr("上下推图，对齐接缝", "Drag either image up or down")
           )
-          .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+          .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
           if i + 1 < plan.seams.count { step(i + 1, "chevron.right") }
+        }
+        HStack(spacing: 14) {
+          Button(tr("保留原边", "Keep edges")) { update(JoinSeam(verified: true)) }
+            .disabled(edge.value.head == 0 && edge.value.tail == 0)
+          Button(tr("重置", "Reset")) { update(edge.original) }
+            .disabled(edge.value == edge.original)
           Spacer()
+          Button {
+            hideLine.toggle()
+          } label: {
+            Image(systemName: hideLine ? "eye.slash" : "eye").frame(width: 36, height: 36)
+          }
+          .accessibilityLabel(tr("显示或隐藏参考线", "Toggle guide"))
           Button {
             var approved = edge.value
             approved.verified = true
@@ -141,49 +148,20 @@ struct SeamWorkspace: View {
           } label: {
             Image(systemName: "checkmark").frame(width: 38, height: 38)
               .foregroundStyle(.white).background(iris, in: Circle())
-          }.accessibilityIdentifier("apply-edge").accessibilityLabel(tr("确认衔接", "Apply join"))
-        }
-        HStack(spacing: 6) {
-          Picker(tr("调整图片", "Adjust image"), selection: $before) {
-            Text(horizontal ? tr("左图", "Left") : tr("上图", "Top")).tag(true)
-            Text(horizontal ? tr("右图", "Right") : tr("下图", "Bottom")).tag(false)
-          }.pickerStyle(.segmented).frame(maxWidth: 148)
-          Spacer()
-          nudge(-1)
-          Text("\(before ? edge.value.tail:edge.value.head) px").font(.caption.monospacedDigit())
-            .frame(minWidth: 62).accessibilityIdentifier("edge-inset")
-          nudge(1)
-        }
-        HStack {
-          Button(tr("保留两张原边", "Keep both edges")) { update(JoinSeam(verified: true)) }
-          Spacer()
-          Button {
-            hideLine.toggle()
-          } label: {
-            Image(systemName: hideLine ? "eye.slash" : "eye").frame(width: 36, height: 30)
           }
-          .accessibilityLabel(tr("显示或隐藏参考线", "Toggle guide"))
-          Spacer()
-          Button(tr("重置此处", "Reset join")) { update(edge.original) }
-        }.font(.footnote)
-      }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 3)
+          .accessibilityIdentifier("apply-edge")
+          .accessibilityLabel(tr("确认衔接", "Apply join"))
+        }
+        .font(.subheadline)
+      }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
     }
   }
   private func step(_ target: Int, _ symbol: String) -> some View {
     Button {
       commit(edge.value, target)
     } label: {
-      Image(systemName: symbol).frame(width: 34, height: 40)
+      Image(systemName: symbol).frame(width: 32, height: 32)
     }.accessibilityLabel(target < i ? tr("上一处", "Previous join") : tr("下一处", "Next join"))
-  }
-  private func nudge(_ delta: Int) -> some View {
-    Button {
-      let direction = before ? delta : -delta
-      update(plan.pushed(edge.value, at: i, before: before, pixels: direction))
-    } label: {
-      Image(systemName: delta < 0 ? "minus" : "plus").frame(width: 36, height: 38)
-        .background(Color.secondary.opacity(0.1), in: Circle())
-    }.accessibilityIdentifier(delta < 0 ? "edge-minus" : "edge-plus")
   }
   private func side(_ first: Bool, _ size: CGSize) -> some View {
     let idx = first ? i : i + 1
@@ -194,15 +172,25 @@ struct SeamWorkspace: View {
     let length = (horizontal ? size.width : size.height) / 2
     let fixed = first ? plan.head(idx) : plan.tail(idx)
     let amount = first ? edge.value.tail : edge.value.head
-    // Only render the visible part. No full-image re-encoding while a finger is moving.
+    // Render the full visible slice up to the half-pane length so an adjacent
+    // seam never leaves a solid empty void; softly dim the consumed region instead.
+    let available = plan.axisLength(idx) - amount
     let span = max(
-      1, min(Int(ceil(length / max(0.001, ratio))), plan.axisLength(idx) - fixed - amount))
+      1, min(Int(ceil(length / max(0.001, ratio))), available))
     let from = first ? plan.axisLength(idx) - amount - span : amount
+    let consumed =
+      first
+      ? max(0, min(span, fixed - from))
+      : max(0, min(span, (from + span) - (plan.axisLength(idx) - fixed)))
     let rect =
       horizontal
       ? CGRect(x: from, y: 0, width: span, height: image.height)
       : CGRect(x: 0, y: from, width: image.width, height: span)
     let alignment: Alignment =
+      horizontal ? (first ? .trailing : .leading) : (first ? .bottom : .top)
+    let consumedAlignment: Alignment =
+      horizontal ? (first ? .leading : .trailing) : (first ? .top : .bottom)
+    let boundaryAlignment: Alignment =
       horizontal ? (first ? .trailing : .leading) : (first ? .bottom : .top)
     return ZStack(alignment: alignment) {
       Color.clear
@@ -211,6 +199,18 @@ struct SeamWorkspace: View {
           .frame(
             width: horizontal ? CGFloat(span) * ratio : size.width,
             height: horizontal ? size.height : CGFloat(span) * ratio)
+          .overlay(alignment: consumedAlignment) {
+            if consumed > 0 {
+              let extent = CGFloat(consumed) * ratio
+              Color.black.opacity(0.38)
+                .frame(width: horizontal ? extent : nil, height: horizontal ? nil : extent)
+                .overlay(alignment: boundaryAlignment) {
+                  Rectangle().fill(Color.white.opacity(0.65))
+                    .frame(width: horizontal ? 1 : nil, height: horizontal ? nil : 1)
+                }
+                .allowsHitTesting(false)
+            }
+          }
       }
     }
     .frame(
@@ -232,12 +232,12 @@ struct SeamWorkspace: View {
     .accessibilityElement(children: .ignore)
     .accessibilityIdentifier(first ? "edge-before" : "edge-after")
     .accessibilityLabel(tr("第 \(idx+1) 张", "Image \(idx+1)"))
+    .accessibilityValue("\(amount) px")
     .gesture(
       DragGesture(minimumDistance: 0, coordinateSpace: .global)
         .onChanged { event in
           if start == nil {
             start = edge.value
-            before = first
           }
           let delta = horizontal ? event.translation.width : event.translation.height
           if abs(delta) > 0.5 { dragging = true }

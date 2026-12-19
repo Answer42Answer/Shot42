@@ -60,7 +60,7 @@ enum Tool: String, CaseIterable {
   var symbol: String {
     [
       "cursorarrow", "rectangle", "circle", "arrow.up.right", "line.diagonal", "pencil.tip",
-      "highlighter", "1.circle", "t.square", "square.grid.3x3.fill",
+      "rectangle.inset.filled", "1.circle", "t.square", "square.grid.3x3.fill",
     ][index]
   }
   var title: String { [tr("选区", "Select"), tr("矩形", "Rectangle"), tr("椭圆", "Ellipse"), tr("箭头", "Arrow"), tr("直线", "Line"), tr("画笔", "Pen"), tr("高亮", "Highlight"), tr("编号", "Number"), tr("文字", "Text"), tr("安全打码", "Redaction")][index] }
@@ -114,6 +114,27 @@ struct Mark: Equatable {
     return (rgb?.brightnessComponent ?? 0) > 0.95 && (rgb?.saturationComponent ?? 1) < 0.2 ? .black : .white
     #endif
   }
+  static let highlightDimAlpha: CGFloat = 0.55
+
+  static func paintHighlights(_ marks: [Mark], in c: CGContext, bounds: CGRect) {
+    let boxes = marks.compactMap { m -> CGRect? in
+      guard m.tool == .highlight else { return nil }
+      let r = m.box
+      return r.isEmpty ? nil : r
+    }
+    guard !boxes.isEmpty, !bounds.isEmpty else { return }
+    c.saveGState()
+    for r in boxes {
+      c.beginPath()
+      c.addRect(bounds)
+      c.addRect(r)
+      c.clip(using: .evenOdd)
+    }
+    c.setFillColor(CGColor(gray: 0, alpha: highlightDimAlpha))
+    c.fill(bounds)
+    c.restoreGState()
+  }
+
   func paint(_ c: CGContext) {
     let p = points[0]
     let q = points.last!
@@ -137,9 +158,6 @@ struct Mark: Equatable {
     case .arrow:
       c.addPath(arrowPath)
       c.fillPath()
-    case .highlight:
-      c.setAlpha(0.34)
-      c.fill(box)
     case .number, .text:
       let isBadge = tool == .number
       let font = ShotFont.systemFont(
@@ -265,7 +283,9 @@ final class Raster {
     c.saveGState()
     c.translateBy(x: -region.minX, y: region.maxY)
     c.scaleBy(x: scale, y: -scale)
-    for mark in marks where mark.tool != .mask { mark.paint(c) }
+    let highlightBounds = region.applying(.init(scaleX: 1 / scale, y: 1 / scale))
+    Mark.paintHighlights(marks, in: c, bounds: highlightBounds)
+    for mark in marks where mark.tool != .mask && mark.tool != .highlight { mark.paint(c) }
     c.restoreGState()
     // Last writer always wins. Use only opaque replacement pixels.
     c.flush()

@@ -20,3 +20,19 @@ typedef struct { int x, y; uint8_t r, g, b; } SSProbe;
 int ss_locate(const uint8_t *bgra, int w, int h, int stride,
               const SSProbe *probes, int count, int pw, int ph,
               int left, int top, int right, int bottom, int *outX, int *outY);
+
+typedef struct {
+    int delta;      // Positive vertical scroll displacement in pixels (y_a = y_b + delta)
+    int tail;       // Rows to trim from bottom of image A (hA - (head + delta))
+    int head;       // Rows to trim from top of image B
+    int min_head;   // Earliest valid head row in B within the verified overlap
+    int max_head;   // Latest valid head row in B within the verified overlap
+    double score;   // Normalized fine residual error (0.0 = identical, lower is better)
+} SSPhotoMatch;
+
+// Match two top-down tightly packed RGB888 (3 bytes/pixel) screenshots of equal width w.
+// Handles large fixed headers/footers, changing status bars, and floating overlays.
+// Returns 1 on a verified unique match (populating *out), 0 on no match / no scroll,
+// and -1 on ambiguous or invalid input.
+int ss_photo_match(const uint8_t *a, int hA, const uint8_t *b, int hB, int w,
+                   SSPhotoMatch *out);
