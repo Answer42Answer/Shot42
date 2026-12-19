@@ -265,8 +265,8 @@ actor ScrollWorker {
 
 final class ProgressModel: ObservableObject {
   @Published var thumbnail: CGImage?
-  @Published var summary = "滚动长截图"
-  @Published var label = "准备中…"
+  @Published var summary = tr("滚动长截图", "Scroll Capture")
+  @Published var label = tr("准备中…", "Preparing…")
   @Published var problem = false
   @Published var ready = false
   @Published var panelKeysOnly = false
@@ -275,7 +275,7 @@ final class ProgressModel: ObservableObject {
   func receive(_ update: ScrollWorker.Update, at now: TimeInterval) {
     if let thumbnail = update.thumbnail {
       self.thumbnail = thumbnail
-      summary = "\(update.count) 段   ·   \(update.height) px"
+      summary = tr("\(update.count) 段   ·   \(update.height) px", "\(update.count) sections   ·   \(update.height) px")
       ready = true
     }
     if update.delta < 0 {
@@ -284,12 +284,12 @@ final class ProgressModel: ObservableObject {
       missedSince = since
       if now - since >= 0.45 && !problem {
         problem = true
-        label = "向上滚回上一段，再慢慢向下滚动"
+        label = tr("向上滚回上一段，再慢慢向下滚动", "Scroll back to the last section, then down slowly")
       }
     } else if missedSince != nil || update.thumbnail != nil {
       missedSince = nil
       problem = false
-      label = "在选区内向下滚动"
+      label = tr("在选区内向下滚动", "Scroll down inside the selection")
     }
   }
 }
@@ -310,23 +310,23 @@ struct ScrollBarView: View {
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 9) {
           Text(status.summary).font(.headline).monospacedDigit()
-          Text("Esc 退出").font(.caption).foregroundStyle(.secondary)
+          Text(tr("Esc 退出", "Esc to exit")).font(.caption).foregroundStyle(.secondary)
         }.lineLimit(1)
-        Text(status.panelKeysOnly && !status.problem ? "快捷键冲突，点工具条后再按键" : status.label).font(
+        Text(status.panelKeysOnly && !status.problem ? tr("快捷键冲突，点工具条后再按键", "Shortcut conflict. Click the toolbar first.") : status.label).font(
           .callout
         ).foregroundStyle(
           status.problem ? Color.orange : .secondary
         ).lineLimit(2)
       }
       Spacer(minLength: 0)
-      Button(backTitle ?? "取消", action: cancel)
+      Button(backTitle ?? tr("取消", "Cancel"), action: cancel)
       Button(action: finish) {
         HStack(spacing: 5) {
-          Text(status.problem ? "保留已拼接" : "完成")
+          Text(status.problem ? tr("保留已拼接", "Keep partial image") : tr("完成", "Done"))
           Image(systemName: "return").font(.caption).accessibilityHidden(true)
         }
       }.buttonStyle(.borderedProminent).tint(iris).disabled(!status.ready)
-        .help("按回车或小键盘 Enter 完成长截图")
+        .help(tr("按回车或小键盘 Enter 完成长截图", "Press Return or Enter to finish"))
     }.padding(.horizontal, 16).frame(width: 460, height: 70).shotGlass(22, solid: solid).padding(8)
   }
 }
@@ -453,7 +453,7 @@ final class CaptureShade: NSView {
         } catch {
           if Task.isCancelled { return }
           self.status.problem = true
-          self.status.label = self.status.ready ? "采集停止，可保留已拼接的部分" : "采集失败，请取消重试"
+          self.status.label = self.status.ready ? tr("采集停止，可保留已拼接的部分", "Capture stopped. You can keep the stitched portion.") : tr("采集失败，请取消重试", "Capture failed. Cancel and try again.")
           return
         }
       }

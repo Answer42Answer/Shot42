@@ -3,7 +3,7 @@ import SwiftUI
 struct ThemePicker: View {
   @AppStorage(ShotTheme.key) private var theme = ShotTheme.system
   var body: some View {
-    SettingsCard("外观", "circle.lefthalf.filled") {
+    SettingsCard(tr("外观", "Appearance"), "circle.lefthalf.filled") {
       HStack(spacing: 16) {
         ForEach(ShotTheme.allCases) { item in
           ThemeOption(theme: item, selected: item == theme) { item.select() }

@@ -51,6 +51,7 @@ if [[ ! -f "$work/app-signed" ]]; then
   . script/compile.sh
   SAFE_SHOT_NATIVE=1 compile_shot release
   assemble_shot "$app"
+  sign_sparkle "$app" "$signer" "$timestamp"
   codesign --force --sign "$signer" --identifier studio.safeshot.mac --options runtime \
     "$timestamp" --entitlements Resources/Shot42.entitlements "$app"
   touch "$work/app-signed"

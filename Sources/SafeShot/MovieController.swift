@@ -74,12 +74,12 @@ private final class MovieWindow: NSWindow {
   var canPause: Bool { phase == .recording || paused }
   var menuTitle: String {
     switch phase {
-    case .review: return "显示录屏编辑器"
-    case .setup, .authorizing: return "显示录屏设置"
-    case .countdown: return "取消倒计时"
-    case .finishing: return "正在整理视频…"
-    case .starting: return "取消启动"
-    default: return "停止录制"
+    case .review: return tr("显示录屏编辑器", "Show Video Editor")
+    case .setup, .authorizing: return tr("显示录屏设置", "Show Recording Options")
+    case .countdown: return tr("取消倒计时", "Cancel Countdown")
+    case .finishing: return tr("正在整理视频…", "Finishing video…")
+    case .starting: return tr("取消启动", "Cancel Start")
+    default: return tr("停止录制", "Stop Recording")
     }
   }
   init(owner: SafeShotApp, shade: RecordingShade? = nil, defaults: UserDefaults = .standard) {
@@ -120,13 +120,13 @@ private final class MovieWindow: NSWindow {
       else { throw ShotError.lost }
       filter = SCContentFilter(desktopIndependentWindow: live)
       size = try CaptureTarget.dimensions(live.frame.size, scale: CGFloat(filter.pointPixelScale))
-      name = "窗口 · " + (live.owningApplication?.applicationName ?? "已选择")
+      name = tr("窗口 · ", "Window · ") + (live.owningApplication?.applicationName ?? tr("已选择", "Selected"))
       selected = space.global(space.local(live.frame))
     } else if let area {
       selected = space.global(area)
       filter = display.filter
       size = try CaptureTarget.dimensions(area.size, scale: display.scale)
-      if action == .recordScreen { name = "全屏 · " + screen.localizedName }
+      if action == .recordScreen { name = tr("全屏 · ", "Display · ") + screen.localizedName }
     } else {
       throw ShotError.lost
     }
@@ -145,7 +145,7 @@ private final class MovieWindow: NSWindow {
   ) {
     guard let pixels = try? CaptureTarget.dimensions(area.size, scale: canvas.scale) else {
       panel.orderOut(nil)
-      owner.feedback("录制范围太小，请重新框选")
+      owner.feedback(tr("录制范围太小，请重新框选", "Recording area too small. Select a larger one."))
       return
     }
     regionPanel = panel
@@ -209,7 +209,7 @@ private final class MovieWindow: NSWindow {
     selectionFrame = RecordingLayout.overlay(selected: selected, screen: screen.frame)
     let frame = RecordingLayout.toolbar(target: selectionFrame, visible: visible)
     let bar = ShotPanel(frame)
-    bar.title = "录屏工具栏"
+    bar.title = tr("录屏工具栏", "Recording toolbar")
     bar.isMovableByWindowBackground = false
     bar.setupKey = { [weak self] in self?.setupKey($0) ?? false }
     bar.escape = { [weak self] in self?.escapeSetup() }
@@ -295,7 +295,7 @@ private final class MovieWindow: NSWindow {
       } catch {
         guard let self, !Task.isCancelled else { return }
         self.loadingMask = false
-        self.message = "未能获取打码画面，按 Esc 返回后可重试。"
+        self.message = tr("未能获取打码画面，按 Esc 返回后可重试。", "Could not load a frame for masking. Press Esc and try again.")
         self.updatePlane()
       }
     }
@@ -399,10 +399,10 @@ private final class MovieWindow: NSWindow {
       }
       if !studio.saved {
         let alert = NSAlert()
-        alert.messageText = "丢弃尚未导出的录屏？"
-        alert.informativeText = "关闭会删除本次临时录屏和剪辑，不会影响已导出的文件。"
-        alert.addButton(withTitle: "继续编辑")
-        alert.addButton(withTitle: "丢弃录屏")
+        alert.messageText = tr("丢弃尚未导出的录屏？", "Discard unexported recording?")
+        alert.informativeText = tr("关闭会删除本次临时录屏和剪辑，不会影响已导出的文件。", "Closing deletes this temporary recording and edits. Exported files are kept.")
+        alert.addButton(withTitle: tr("继续编辑", "Keep Editing"))
+        alert.addButton(withTitle: tr("丢弃录屏", "Discard Recording"))
         guard alert.runModal() == .alertSecondButtonReturn else { return false }
       }
     } else if phase != .setup {
@@ -508,7 +508,7 @@ private final class MovieWindow: NSWindow {
         if !ok || AVCaptureDevice.default(for: .audio) == nil {
           phase = .setup
           regionPanel?.ignoresMouseEvents = false
-          message = "麦克风不可用。请在系统设置中允许访问，或关闭麦克风后重试。"
+          message = tr("麦克风不可用。请在系统设置中允许访问，或关闭麦克风后重试。", "Microphone unavailable. Allow access in System Settings or turn the microphone off.")
           bringForward()
           return
         }
@@ -602,7 +602,7 @@ private final class MovieWindow: NSWindow {
           try await Task.sleep(for: .milliseconds(100))
         }
         if phase == .starting {
-          message = "没有收到画面，请重新选择目标。"
+          message = tr("没有收到画面，请重新选择目标。", "No frames received. Select the target again.")
           await finish(sink, discard: false)
         }
       } catch is CancellationError { return } catch {
@@ -627,7 +627,7 @@ private final class MovieWindow: NSWindow {
       options.masks = [FilmMask(rect: CGRect(x: 0.075, y: 0.46, width: 0.245, height: 0.092))]
       poster = image
       let screen = owner.currentScreen
-      showSetup(name: "区域录屏", screen: screen, selected: screen.frame)
+      showSetup(name: tr("区域录屏", "Record Area"), screen: screen, selected: screen.frame)
       return window
     }
     func reviewMovie(_ model: StudioModel) -> NSWindow? {
@@ -635,7 +635,7 @@ private final class MovieWindow: NSWindow {
       studio = model
       phase = .review
       show(
-        StudioView(model: model), title: "录屏剪辑", screen: owner.currentScreen,
+        StudioView(model: model), title: tr("录屏剪辑", "Video Editor"), screen: owner.currentScreen,
         preferred: CGSize(width: 1100, height: 776), minimum: CGSize(width: 856, height: 590))
       return window
     }
@@ -647,7 +647,7 @@ private final class MovieWindow: NSWindow {
     if active {
       button.image = NSImage(
         systemSymbolName: paused ? "pause.circle.fill" : "record.circle.fill",
-        accessibilityDescription: paused ? "Shot42 已暂停录制" : "Shot42 录屏")
+        accessibilityDescription: paused ? tr("Shot42 已暂停录制", "Shot42 Recording Paused") : tr("Shot42 录屏", "Shot42 Recording"))
     } else {
       button.image = ShotBrand.menuIcon
     }
@@ -737,7 +737,7 @@ private final class MovieWindow: NSWindow {
       studio = model
       phase = .review
       show(
-        StudioView(model: model), title: "录屏剪辑", screen: target.screen,
+        StudioView(model: model), title: tr("录屏剪辑", "Video Editor"), screen: target.screen,
         preferred: CGSize(width: 1100, height: 776), minimum: CGSize(width: 856, height: 590))
     } catch {
       reset()

@@ -10,6 +10,7 @@ echo "Rendering in $work"
 # Use the same SwiftPM objects as the native tests, without launching Shot42.
 xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
   -I "$bin/Modules" -I "$bin/Pixels.build" \
+  -F "$bin" -framework Sparkle -Xlinker -rpath -Xlinker "$bin" \
   -Xlinker -filelist -Xlinker "$bin/Shot42.product/Objects.LinkFileList" \
   script/readme_assets.swift -o "$work/gallery"
 "$work/gallery" "$work"

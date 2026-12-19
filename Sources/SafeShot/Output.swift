@@ -18,15 +18,19 @@ struct CaptureDelivery {
 
   @MainActor func deliver(_ safe: SafeImage, to board: NSPasteboard) throws -> String {
     if autoCopy { try safe.copy(to: board) }
-    return autoCopy ? "已复制" : "已截图"
+    return autoCopy ? tr("已复制", "Copied") : tr("已截图", "Captured")
   }
 }
 
 struct SafeImage {
   let image: CGImage
   let png: Data
-  init(source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark]) throws {
-    let image = try Raster.render(source, crop: crop, scale: scale, marks: marks)
+  let stampLayers: PreviewLayers?
+  init(source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark], watermark: Watermark = Watermark()) throws {
+    let flat = try Raster.render(source, crop: crop, scale: scale, marks: marks)
+    let image = try watermark.apply(flat)
+    // Only keep the already-redacted pixels when a stamp needs to remain editable.
+    stampLayers = watermark.enabled ? PreviewLayers(image: flat, scale: scale, marks: [], watermark: watermark) : nil
     self.image = image
     self.png = try Raster.png(image)
   }
@@ -96,9 +100,9 @@ struct PreviewThumbnail: View {
         image
       }
       .onHover { hovered = $0 }
-      .help("点击预览并编辑，拖动分享 PNG")
+      .help(tr("点击预览并编辑，拖动分享 PNG", "Click to edit or drag to share the PNG"))
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel("预览并编辑截图")
+      .accessibilityLabel(tr("预览并编辑截图", "Preview and edit screenshot"))
       .accessibilityAddTraits(.isButton)
       .accessibilityAction(.default, open)
   }
@@ -121,11 +125,11 @@ struct QuickView: View {
         Image(systemName: "checkmark.circle.fill").foregroundStyle(irisInk)
         Text(title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
         Spacer()
-        KeyButton(icon: "doc.on.doc", title: "复制") { perform("copy") }
-        KeyButton(icon: "pencil", title: "编辑", call: openEditor)
-        KeyButton(icon: "pin", title: "贴图") { perform("pin") }
-        KeyButton(icon: "square.and.arrow.down", title: "另存为") { perform("save") }
-        KeyButton(icon: "xmark", title: "关闭") { perform("close") }
+        KeyButton(icon: "doc.on.doc", title: tr("复制", "Copy")) { perform("copy") }
+        KeyButton(icon: "pencil", title: tr("编辑", "Edit"), call: openEditor)
+        KeyButton(icon: "pin", title: tr("贴图", "Pin")) { perform("pin") }
+        KeyButton(icon: "square.and.arrow.down", title: tr("另存为", "Save As")) { perform("save") }
+        KeyButton(icon: "xmark", title: tr("关闭", "Close")) { perform("close") }
       }.padding(.leading, 4).frame(width: 244)
     }.padding(10).shotGlass(23, solid: solid).padding(10)
       .scaleEffect(appear || reduce ? 1 : 0.93, anchor: .bottomTrailing)
@@ -148,12 +152,12 @@ final class PinnedImage: NSImageView {
     // Keep the original point size as the zoom reference, even after several edits.
     let size = initialSize ?? image?.size ?? bounds.size
     pixels = safe.image
-    self.layers = layers
+    self.layers = layers ?? safe.stampLayers
     image = NSImage(cgImage: safe.image, size: size)
   }
 
-  private lazy var unpin = button("pin.slash.fill", "取消贴图", #selector(dismissPin))
-  private lazy var pencil = button("pencil", "编辑贴图", #selector(editPin))
+  private lazy var unpin = button("pin.slash.fill", tr("取消贴图", "Unpin"), #selector(dismissPin))
+  private lazy var pencil = button("pencil", tr("编辑贴图", "Edit pinned image"), #selector(editPin))
 
   private func button(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
     let button = PinButton(

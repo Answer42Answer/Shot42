@@ -20,6 +20,17 @@
 
 审核超过 30 分钟或网络中断时，在相同提交上重新运行即可继续查询已保存的提交编号。若 Apple 拒绝，请检查 `.build/notary-*/` 中的审核日志，修复后提交再构建。只有通过签名、票据、Gatekeeper、安装副本和系统分发检查的 DMG 会复制到 `dist`。脚本不会向 GitHub 发布。
 
+## 公开预览版
+
+本机开发版通过 `./script/build_and_run.sh --verify` 使用原有开发证书。不要公开这个副本，开发证书的元数据可能包含姓名和邮箱。需要保留这台 Mac 的开发签名时，请继续通过本地脚本升级。应用内下载对应的是公开版本。
+
+运行 `./script/package_preview.sh --adhoc` 生成单独的临时签名预览包。此包未经 Apple 公证，首次打开可能受阻，换版可能需要重新授权。仅作为预发布版分发。使用下面的相同流程生成更新清单与配方，第一步传入实际生成的预览 DMG 路径。
+
 ## 发布和复验
 
-在原私有仓库使用对应提交创建版本标签和 Release。仅上传已验证的 DMG。发布后重新下载到其他目录，比对 SHA-256，并在对应源码版本运行 `./script/verify_distribution.sh 下载文件路径`。不要移除下载隔离属性或修改系统安全设置。首次打开时系统仍可能确认下载来源，屏幕与麦克风权限由用户按需授予。
+源码仓库 `Answer42Answer/Shot42` 保持私有。独立的公开分发仓库 [Answer42Answer/homebrew-shot42](https://github.com/Answer42Answer/homebrew-shot42) 只提交下载说明、`appcast.xml` 和 `Casks/shot42.rb`。DMG 只作为 GitHub Release 附件上传。
+
+1. 安装包完成后，在本机执行 `./script/prepare_updates.sh dist/Shot42-版本-macOS-arm64.dmg 更新说明.txt`。当前支持 Apple 芯片。脚本用钥匙串账户 `studio.safeshot.mac.updates` 为更新包和清单签名，复核公钥、签名、构建号、版本和附件地址。保管好该账户的密钥。私钥不要提交、上传或随安装包分发。
+2. 使用独立克隆的公开仓库创建 `v版本号` 的 Release，上传 DMG。预发布构建使用 `--prerelease`，在 Release 和首页披露签名与公证状态。先匿名重新下载，核对 SHA-256。正式版还要运行 `./script/verify_distribution.sh 下载文件路径`。
+3. 将生成的 `Casks/shot42.rb`、`appcast.xml` 原样复制到分发仓库，更新下载说明，逐个暂存，核对文件列表。推送到 main 后检查线上清单和本地文件逐字节一致。不要直接编辑已签名的 XML。更新前递增构建号，Sparkle 用它判断新旧。
+4. 用 `brew install --cask answer42answer/shot42/shot42` 验证安装。运行 `./script/check_update.sh 路径/Shot42.app current` 核对最新版识别。将末尾参数改成 `upgrade` 可在临时旧构建中自动确认并验证下载、替换、重启。测试驱动只编译到临时目录，不会随产品分发。不要移除隔离属性或修改系统安全设置。

@@ -86,7 +86,7 @@ final class WindowPicker: NSView {
     c.setStrokeColor(brandNS.cgColor)
     c.setLineWidth(3)
     c.stroke(r.insetBy(dx: 1.5, dy: 1.5))
-    let text = "\(target.name)   ·   单击\(recording ? "预览录屏" : "截取")   Tab 切换   Esc 取消" as NSString
+    let text = tr("\(target.name)   ·   单击\(recording ? "预览录屏" : "截取")   Tab 切换   Esc 取消", "\(target.name)   ·   Click to \(recording ? "preview recording" : "capture")   Tab to switch   Esc to cancel") as NSString
     let attrs: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white,
     ]

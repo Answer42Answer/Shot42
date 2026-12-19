@@ -42,6 +42,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var item: NSStatusItem!
   lazy var movies = MovieController(owner: self)
   let keys = HotKeys()
+  let updates = SoftwareUpdates()
   var settings: NSWindow?
   var panels: [ShotPanel] = []
   var editor: ShotPanel?
@@ -93,25 +94,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let menu = NSMenu()
     menu.delegate = self
     item.menu = menu
-    let main = NSMenu()
-    let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target =
-      self
-    appMenu.addItem(
-      withTitle: "退出 Shot42", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    main.addItem(withTitle: ShotBrand.name, action: nil, keyEquivalent: "").submenu = appMenu
-    let file = NSMenu()
-    file.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o").target = self
-    file.addItem(
-      withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-    main.addItem(withTitle: "文件", action: nil, keyEquivalent: "").submenu = file
-    let edit = NSMenu(title: "编辑")
-    for (i, name) in ["撤销", "剪切", "复制", "粘贴", "全选"].enumerated() {
-      let selector = NSSelectorFromString(["undo:", "cut:", "copy:", "paste:", "selectAll:"][i])
-      edit.addItem(withTitle: name, action: selector, keyEquivalent: ["z", "x", "c", "v", "a"][i])
-    }
-    main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
-    NSApp.mainMenu = main
+    installMenus()
+    NotificationCenter.default.addObserver(self, selector: #selector(installMenus),
+      name: .shotLanguageChanged, object: nil)
     keys.invoke = { [weak self] a in self?.begin(a, fromShortcut: true) }
     #if DEBUG
       if CommandLine.arguments.contains("--ui-review") {
@@ -123,6 +108,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       self, selector: #selector(screenChanged),
       name: NSApplication.didChangeScreenParametersNotification, object: nil)
     keys.start()
+    updates.start { [weak self] in self?.hasActiveWork ?? true }
     let request = CommandLine.arguments.contains("--request-access")
     if !UserDefaults.standard.bool(forKey: "introduced")
       || CommandLine.arguments.contains("--settings") || request
@@ -135,6 +121,28 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
       }
     }
+  }
+  @objc private func installMenus() {
+    let main = NSMenu()
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: tr("设置…", "Settings…"), action: #selector(showSettings), keyEquivalent: ",").target =
+      self
+    addUpdateItem(to: appMenu)
+    appMenu.addItem(
+      withTitle: tr("退出 Shot42", "Quit Shot42"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    main.addItem(withTitle: ShotBrand.name, action: nil, keyEquivalent: "").submenu = appMenu
+    let file = NSMenu()
+    file.addItem(withTitle: tr("打开图片…", "Open Image…"), action: #selector(openImage), keyEquivalent: "o").target = self
+    file.addItem(
+      withTitle: tr("关闭窗口", "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    main.addItem(withTitle: tr("文件", "File"), action: nil, keyEquivalent: "").submenu = file
+    let edit = NSMenu(title: tr("编辑", "Edit"))
+    for (i, name) in [tr("撤销", "Undo"), tr("剪切", "Cut"), tr("复制", "Copy"), tr("粘贴", "Paste"), tr("全选", "Select All")].enumerated() {
+      let selector = NSSelectorFromString(["undo:", "cut:", "copy:", "paste:", "selectAll:"][i])
+      edit.addItem(withTitle: name, action: selector, keyEquivalent: ["z", "x", "c", "v", "a"][i])
+    }
+    main.addItem(withTitle: tr("编辑", "Edit"), action: nil, keyEquivalent: "").submenu = edit
+    NSApp.mainMenu = main
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
@@ -159,24 +167,34 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     movies.screenChanged()
     if !panels.isEmpty {
       closeCapture()
-      feedback("显示器已改变")
+      feedback(tr("显示器已改变", "Display changed"))
     }
     if let scrolling { scrolling.end(scrolling.status.ready) }
   }
+  private var hasActiveWork: Bool {
+    movies.engaged || busy || !panels.isEmpty || editor != nil || scrolling != nil || !pins.isEmpty
+  }
+
+  private func addUpdateItem(to menu: NSMenu) {
+    let update = menu.addItem(withTitle: updates.title, action: #selector(SoftwareUpdates.check), keyEquivalent: "")
+    update.target = updates
+    update.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+  }
+
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if movies.engaged {
       movies.bringForward()
       return .terminateCancel
     }
-    guard busy || !panels.isEmpty || editor != nil || scrolling != nil || !pins.isEmpty else {
+    guard hasActiveWork else {
       return .terminateNow
     }
     let alert = NSAlert()
-    alert.messageText = "退出 Shot42？"
-    alert.informativeText = "当前截图、未保存的标注和悬浮贴图都将关闭。"
+    alert.messageText = tr("退出 Shot42？", "Quit Shot42?")
+    alert.informativeText = tr("当前截图、未保存的标注和悬浮贴图都将关闭。", "This will close your current capture, unsaved annotations and pinned images.")
     alert.window.level = .popUpMenu
-    alert.addButton(withTitle: "继续使用")
-    alert.addButton(withTitle: "退出")
+    alert.addButton(withTitle: tr("继续使用", "Keep Working"))
+    alert.addButton(withTitle: tr("退出", "Quit"))
     // A modal confirmation must have normal access to Return and Escape.
     keys.scrollKeys.stop()
     if alert.runModal() == .alertSecondButtonReturn { return .terminateNow }
@@ -185,14 +203,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
-    menu.addItem(.sectionHeader(title: movies.engaged ? "录屏" : "截图"))
+    menu.addItem(.sectionHeader(title: movies.engaged ? tr("录屏", "Recording") : tr("截图", "Screenshot")))
     let commands = movies.engaged ? Action.controls : Action.shots + Action.movies
     for a in commands {
-      if a == .recordArea { menu.addItem(.sectionHeader(title: "录屏")) }
+      if a == .recordArea { menu.addItem(.sectionHeader(title: tr("录屏", "Recording"))) }
       let key = BindingKey(value: a.shortcut)
       let conflict = keys.failed.contains(a)
       let m = menu.addItem(
-        withTitle: a.title + (conflict ? "  ⚠︎ 快捷键冲突" : ""), action: #selector(trigger(_:)),
+        withTitle: a.title + (conflict ? tr("  ⚠︎ 快捷键冲突", "  ⚠︎ Shortcut conflict") : ""), action: #selector(trigger(_:)),
         keyEquivalent: conflict ? "" : String(key.value.suffix(1)).lowercased())
       m.keyEquivalentModifierMask = key.flags
       m.image = NSImage(systemSymbolName: a.symbol, accessibilityDescription: nil)
@@ -200,7 +218,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         m.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
       }
       if a == .pauseFilm {
-        m.title = movies.paused ? "继续录制" : "暂停录制"
+        m.title = movies.paused ? tr("继续录制", "Resume Recording") : tr("暂停录制", "Pause Recording")
         m.isEnabled = movies.canPause
       }
       if a == .stopFilm { m.title = movies.menuTitle }
@@ -208,10 +226,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       m.target = self
     }
     menu.addItem(.separator())
-    let appearance = menu.addItem(withTitle: "外观", action: nil, keyEquivalent: "")
+    let appearance = menu.addItem(withTitle: tr("外观", "Appearance"), action: nil, keyEquivalent: "")
     appearance.image = NSImage(
       systemSymbolName: "circle.lefthalf.filled", accessibilityDescription: nil)
-    let choices = NSMenu(title: "外观")
+    let choices = NSMenu(title: tr("外观", "Appearance"))
     for theme in ShotTheme.allCases {
       let entry = choices.addItem(
         withTitle: theme.title, action: #selector(selectTheme(_:)), keyEquivalent: "")
@@ -222,15 +240,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     appearance.submenu = choices
     if movies.engaged { return }
-    let open = menu.addItem(withTitle: "打开图片…", action: #selector(openImage), keyEquivalent: "o")
+    let open = menu.addItem(withTitle: tr("打开图片…", "Open Image…"), action: #selector(openImage), keyEquivalent: "o")
     open.target = self
     open.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
-    let prefs = menu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+    let prefs = menu.addItem(withTitle: tr("设置…", "Settings…"), action: #selector(showSettings), keyEquivalent: ",")
     prefs.target = self
     prefs.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+    addUpdateItem(to: menu)
     menu.addItem(.separator())
     menu.addItem(
-      withTitle: "退出 Shot42", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: tr("退出 Shot42", "Quit Shot42"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
   }
   @objc private func selectTheme(_ sender: NSMenuItem) {
     guard let value = sender.representedObject as? String else { return }
@@ -263,7 +282,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let creating = settings == nil
     if creating {
       let view = Preferences(
-        keys: keys, openImage: { [weak self] in self?.openImage() },
+        keys: keys, updates: updates, openImage: { [weak self] in self?.openImage() },
         updateDock: { [weak self] in self?.setDockVisible($0) ?? false }
       ) { [weak self] a in self?.begin(a) }
       let w = NSWindow(
@@ -271,7 +290,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
         backing: .buffered, defer: false)
       w.toolbarStyle = .unified
-      w.title = "通用"
+      w.title = tr("通用", "General")
       w.contentViewController = NSHostingController(rootView: view)
       w.setContentSize(CGSize(width: 840, height: min(650, target.visibleFrame.height - 90)))
       w.collectionBehavior.insert(.moveToActiveSpace)
@@ -352,8 +371,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     alert.informativeText = error.localizedDescription
     alert.window.level = .popUpMenu
     if case ShotError.permission = error {
-      alert.addButton(withTitle: "打开系统设置")
-      alert.addButton(withTitle: "取消")
+      alert.addButton(withTitle: tr("打开系统设置", "Open System Settings"))
+      alert.addButton(withTitle: tr("取消", "Cancel"))
       if alert.runModal() == .alertFirstButtonReturn,
         let url = URL(
           string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
@@ -378,7 +397,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       if a == .scroll, panels.count == 1, let canvas = panels.first?.contentView as? CanvasView,
         canvas.controls.scroll, !canvas.crop.isEmpty
       {
-        if canvas.canStartScroll { canvas.controls.action?(.scroll) } else { feedback("请先撤销标注") }
+        if canvas.canStartScroll { canvas.controls.action?(.scroll) } else { feedback(tr("请先撤销标注", "Undo the annotations first")) }
       }
       return
     }
@@ -387,7 +406,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if canvas.canStartScroll {
           canvas.controls.action?(.scroll)
         } else {
-          feedback("请先撤销标注")
+          feedback(tr("请先撤销标注", "Undo the annotations first"))
         }
         return
       }
@@ -570,14 +589,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   ) {
     let rect = crop ?? CGRect(x: 0, y: 0, width: image.width, height: image.height)
     do {
-      let safe = try SafeImage(source: image, crop: rect, scale: scale, marks: [])
+      let safe = try SafeImage(source: image, crop: rect, scale: scale, marks: [], watermark: .current)
       closeCapture(restoreFocus: false)
       let title = try? delivery.deliver(safe, to: clipboard)
       if delivery.floating || title == nil {
         // Screen and window captures are still inside the capture task here.
         // Use the internal transition, not the public busy guard for unrelated edits.
-        showEditor(safe.image, on: screen, source: source)
-        if title == nil { feedback("复制失败") }
+        showEditor(safe.image, on: screen, layers: safe.stampLayers, source: source)
+        if title == nil { feedback(tr("复制失败", "Copy failed")) }
       } else if let title {
         returnFocus()
         if delivery.preview { preview(safe, title, on: screen) } else { feedback(title) }
@@ -611,10 +630,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
   private func startScroll(_ source: ScrollSource, firstFrame: CGImage? = nil) {
     guard source.isCurrent else {
-      feedback("显示器已改变")
+      feedback(tr("显示器已改变", "Display changed"))
       return
     }
-    let backTitle = firstFrame == nil ? nil : (editor == nil ? "返回选区" : "返回大图")
+    let backTitle = firstFrame == nil ? nil : (editor == nil ? tr("返回选区", "Back to selection") : tr("返回大图", "Back to editor"))
     let session = ScrollSession(source: source, backTitle: backTitle)
     // Retain the original editor while stitching so cancel restores the same placement and zoom.
     if let editor {
@@ -673,7 +692,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
       if action == .scroll {
         guard c.canStartScroll else {
-          if c.fixed { self.feedback("请先撤销标注") } else { NSSound.beep() }
+          if c.fixed { self.feedback(tr("请先撤销标注", "Undo the annotations first")) } else { NSSound.beep() }
           return
         }
         if c.fixed, c.controls.scroll, let source {
@@ -700,7 +719,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if let id = self.editingPin, let view = self.pins[id]?.contentView as? PinnedImage {
           view.update(safe, layers: c.previewLayers)
           self.closeCapture()
-          if action != .pin { self.feedback(action == .copy ? "已复制并更新贴图" : "已保存并更新贴图") }
+          if action != .pin { self.feedback(action == .copy ? tr("已复制并更新贴图", "Copied and updated pin") : tr("已保存并更新贴图", "Saved and updated pin")) }
           return
         }
         let screen = c.window?.screen
@@ -714,13 +733,13 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         self.closeCapture()
         if action == .pin {
           self.pin(safe, layers: layers, on: screen, anchor: anchor)
-          if copyFailed { self.feedback("复制失败") }
+          if copyFailed { self.feedback(tr("复制失败", "Copy failed")) }
         } else if copyFailed {
-          self.preview(safe, "已保存，复制失败", on: screen, layers: layers)
+          self.preview(safe, tr("已保存，复制失败", "Saved, but copy failed"), on: screen, layers: layers)
         } else if CaptureDelivery().preview {
-          self.preview(safe, action == .copy ? "已复制" : "已保存", on: screen, layers: layers)
+          self.preview(safe, action == .copy ? tr("已复制", "Copied") : tr("已保存", "Saved"), on: screen, layers: layers)
         } else {
-          self.feedback(action == .copy ? "已复制" : "已保存")
+          self.feedback(action == .copy ? tr("已复制", "Copied") : tr("已保存", "Saved"))
         }
       } catch { self.report(error) }
     }
@@ -756,7 +775,12 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let layout = EditorLayout(
       image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor,
       anchor: source?.frame)
-    if let layers { canvas.restore(layers.marks) }
+    if let layers {
+      canvas.restore(layers.marks)
+      canvas.controls.watermark = layers.watermark ?? Watermark()
+    } else if id != nil {
+      canvas.controls.watermark = Watermark()
+    }
     connect(canvas, source: source)
     let w = layout.makePanel(for: canvas)
     w.delegate = self
@@ -808,7 +832,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let view = PinnedImage(frame: CGRect(origin: .zero, size: frame.size))
     view.update(safe, layers: layers, initialSize: CGSize(width: w, height: h))
     view.imageScaling = .scaleProportionallyUpOrDown
-    view.toolTip = "拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 点铅笔编辑贴图"
+    view.toolTip = tr("拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 点铅笔编辑贴图", "Drag to move · Scroll to zoom · ⌥ scroll for opacity · Click the pencil to edit")
     view.edit = { [weak self, weak view] in
       guard let self, let view, let image = view.pixels, let panel = self.pins[id] else { return }
       self.edit(image, on: panel.screen, layers: view.layers, fromPin: id)
@@ -863,6 +887,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   func preview(
     _ safe: SafeImage, _ title: String, on screen: NSScreen? = nil, layers: PreviewLayers? = nil
   ) {
+    let layers = layers ?? safe.stampLayers
     clearQuick()
     let display = screen ?? currentScreen
     let s = display.visibleFrame
@@ -881,17 +906,17 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard let self else { return }
             do {
               try safe.copy(to: self.clipboard)
-              self.preview(safe, "已复制", on: display, layers: layers)
+              self.preview(safe, tr("已复制", "Copied"), on: display, layers: layers)
             } catch { self.report(error) }
             return
           }
           self?.clearQuick()
-          if act == "edit" { self?.edit(safe.image, on: display, layers: layers) }
+          if act == "edit" { self?.edit(safe.image, on: display, layers: layers ?? PreviewLayers(image: safe.image, scale: display.backingScaleFactor, marks: [])) }
           if act == "pin" { self?.pin(safe, layers: layers) }
           if act == "save" {
             do {
               if try safe.save() {
-                self?.feedback("已保存")
+                self?.feedback(tr("已保存", "Saved"))
               } else {
                 self?.preview(safe, title, on: display, layers: layers)
               }

@@ -107,6 +107,7 @@ final class CanvasView: NSView {
     }
     controls.change = { [weak self] in self?.changeStyle() }
     controls.remove = { [weak self] in self?.removeSelected() }
+    controls.redraw = { [weak self] in self?.needsDisplay = true }
     controls.editor = fixed
     toolbar = NSHostingView(rootView: Toolbar(c: controls))
     toolbar.sizingOptions = []
@@ -136,7 +137,7 @@ final class CanvasView: NSView {
     guard !marks.isEmpty, !marks.contains(where: { $0.tool == .mask }),
       let image = try? selectionImage()
     else { return nil }
-    return PreviewLayers(image: image, scale: scale, marks: localMarks(marks))
+    return PreviewLayers(image: image, scale: scale, marks: localMarks(marks), watermark: controls.watermark)
   }
 
   func selectWindow(_ image: CGImage, source: ScrollSource) {
@@ -285,9 +286,9 @@ final class CanvasView: NSView {
     if selectedWindow != nil, let windowShot {
       return try SafeImage(
         source: windowShot.image, crop: CGRect(origin: .zero, size: crop.size),
-        scale: scale, marks: localMarks(marks))
+        scale: scale, marks: localMarks(marks), watermark: controls.watermark)
     }
-    return try SafeImage(source: source, crop: crop, scale: scale, marks: marks)
+    return try SafeImage(source: source, crop: crop, scale: scale, marks: marks, watermark: controls.watermark)
   }
   func zoomTo(_ factor: CGFloat) {
     guard let scroller = enclosingScrollView else { return }
@@ -299,7 +300,7 @@ final class CanvasView: NSView {
   }
   private func input(_ m: Mark, index: Int? = nil) {
     let f = NSTextField(string: m.text)
-    f.placeholderString = "输入文字"
+    f.placeholderString = tr("输入文字", "Enter text")
     f.font = .systemFont(ofSize: m.fontSize, weight: .semibold)
     f.usesSingleLineMode = true
     f.cell?.isScrollable = true
@@ -344,7 +345,7 @@ final class CanvasView: NSView {
     else {
       NSColor.black.setFill()
       bounds.fill()
-      badge("显示尺寸已改变，请按 Esc 重新截图", at: CGPoint(x: 20, y: 52))
+      badge(tr("显示尺寸已改变，请按 Esc 重新截图", "Display size changed. Press Esc and capture again."), at: CGPoint(x: 20, y: 52))
       return
     }
     c.interpolationQuality = fixed ? .high : .none
@@ -418,6 +419,7 @@ final class CanvasView: NSView {
         }
         if let image = image { drawImage(image, box, c) }
       }
+      try? controls.watermark.draw(in: c, bounds: crop)
       c.restoreGState()
       if let m = selection {
         c.saveGState()
@@ -449,22 +451,22 @@ final class CanvasView: NSView {
           ?? crop.applying(.init(scaleX: scale, y: scale)).integral
         let info =
           "\(Int(r.width)) × \(Int(r.height)) px"
-          + (controls.masks > 0 ? "   ·   已遮挡 \(controls.masks) 处" : "")
+          + (controls.masks > 0 ? tr("   ·   已遮挡 \(controls.masks) 处", "   ·   \(controls.masks) redacted") : "")
         badge(info, at: CGPoint(x: crop.minX, y: crop.minY > 34 ? crop.minY - 32 : crop.minY + 7))
       }
     } else if !fixed {
       let message: String
       if let target = hoverTarget {
-        message = "\(target.name)   ·   单击截取窗口    拖动框选    Tab 切换    Esc 取消"
+        message = tr("\(target.name)   ·   单击截取窗口    拖动框选    Tab 切换    Esc 取消", "\(target.name)   ·   Click for window    Drag for area    Tab to switch    Esc to cancel")
       } else if recordRegion != nil {
-        message = "拖动选择录屏区域    松开后可调整    Esc 取消"
+        message = tr("拖动选择录屏区域    松开后可调整    Esc 取消", "Drag to select a recording area    Release to adjust    Esc to cancel")
       } else if wantLong {
-        message = "框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出"
+        message = tr("框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出", "Select scrollable content  ·  Avoid fixed headers  ·  Esc to exit")
       } else {
         message =
           windowTargets.isEmpty
-          ? "拖动框选    松开后可标注或截长图    Esc 退出"
-          : "悬停选择窗口    拖动框选    Esc 退出"
+          ? tr("拖动框选    松开后可标注或截长图    Esc 退出", "Drag to select    Release to annotate or scroll    Esc to exit")
+          : tr("悬停选择窗口    拖动框选    Esc 退出", "Hover for window    Drag for area    Esc to exit")
       }
       let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
       let width = (message as NSString).size(withAttributes: [.font: font]).width + 20

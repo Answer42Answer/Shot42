@@ -4,6 +4,8 @@ enum Output { case capture, copy, save, pin, cancel, scroll }
 
 final class Controls: ObservableObject {
   @Published var tool: Tool = .select
+  @Published var watermark = Watermark.current { didSet { redraw?() } }
+  var redraw: (() -> Void)?
   @Published var color = 0
   @Published var size = 20
   @Published var selection: Tool?
@@ -69,7 +71,7 @@ struct KeyButton<Icon: View>: View {
     Button(action: call) {
       icon()
         .font(.system(size: compact ? 13 : 14, weight: selected ? .semibold : .medium))
-        .frame(width: compact ? 23 : 31, height: compact ? 23 : 31)
+        .frame(width: compact ? 22 : 30, height: compact ? 22 : 30)
         .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
         .background(
           primary
@@ -157,9 +159,9 @@ struct PanelGrip: NSViewRepresentable {
   }
   func makeNSView(context: Context) -> Handle {
     let handle = Handle()
-    handle.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "移动工具栏")
+    handle.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: tr("移动工具栏", "Move toolbar"))
     handle.contentTintColor = .secondaryLabelColor
-    handle.toolTip = "拖动移动"
+    handle.toolTip = tr("拖动移动", "Drag to move")
     return handle
   }
   func updateNSView(_ nsView: Handle, context: Context) {}
@@ -171,6 +173,8 @@ private struct ToolbarDivider: View {
 
 struct Toolbar: View {
   @ObservedObject var c: Controls
+  @State private var stampPanel = false
+  @AppStorage(Language.key) private var language = "zh-Hans"
   @AppStorage("mode") var mode = 0
   @AppStorage("light") var light = false
   @AppStorage("pad") var pad = 4
@@ -180,11 +184,11 @@ struct Toolbar: View {
   @Environment(\.accessibilityReduceTransparency) var solid
   var animation: Animation? { reduce ? nil : .spring(response: 0.26, dampingFraction: 0.85) }
   var tools: some View {
-    HStack(spacing: c.compact ? 0 : 2) {
+    HStack(spacing: c.compact ? 0 : 1) {
       ForEach(Tool.allCases, id: \.self) { t in
         let title =
           t == .select
-          ? (c.editor ? "选择标注或拖动图片移动窗口" : "拖动选区或选择标注") : t.title
+          ? (c.editor ? tr("选择标注或拖动图片移动窗口", "Select an annotation or drag the image to move") : tr("拖动选区或选择标注", "Drag selection or select an annotation")) : t.title
         KeyButton(
           icon: {
             if t == .highlight { HighlighterIcon() } else { Image(systemName: t.symbol) }
@@ -192,26 +196,38 @@ struct Toolbar: View {
           title: title + "  " + t.key.uppercased(), selected: c.active == t, compact: c.compact
         ) { c.select?(t) }
       }
+      KeyButton(icon: "seal", title: tr("水印", "Watermark"), selected: c.watermark.enabled, compact: c.compact) {
+        stampPanel.toggle()
+      }
+      .popover(isPresented: $stampPanel, arrowEdge: .bottom) {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            WatermarkForm(value: $c.watermark)
+            Button(tr("完成", "Done")) { stampPanel = false }
+              .disabled(c.watermark.enabled && !c.watermark.valid)
+          }.padding().frame(width:320)
+        }.frame(width:330,height:410)
+      }
       ToolbarDivider()
       if c.scroll {
         KeyButton(
           icon: "arrow.up.and.down.square",
-          title: c.hasMarks ? "撤销全部标注后可截长图" : "长图 · 在选区内继续滚动截图",
+          title: c.hasMarks ? tr("撤销全部标注后可截长图", "Undo annotations to capture a long image") : tr("长图 · 在选区内继续滚动截图", "Scroll capture · Continue scrolling in the selection"),
           compact: c.compact
         ) { c.action?(.scroll) }.disabled(c.hasMarks)
       }
       KeyButton(
         icon: c.editingPin ? "pin.fill" : "pin",
-        title: c.editingPin ? "更新贴图并贴回原位" : "悬浮贴图", compact: c.compact
+        title: c.editingPin ? tr("更新贴图并贴回原位", "Update pin in place") : tr("悬浮贴图", "Pin to screen"), compact: c.compact
       ) { c.action?(.pin) }
-      KeyButton(icon: "square.and.arrow.down", title: "保存  ⌘S", compact: c.compact) {
+      KeyButton(icon: "square.and.arrow.down", title: tr("保存  ⌘S", "Save  ⌘S"), compact: c.compact) {
         c.action?(.save)
       }
       KeyButton(
-        icon: "xmark", title: c.editingPin ? "取消编辑并恢复原贴图  Esc" : "关闭  Esc", compact: c.compact
+        icon: "xmark", title: c.editingPin ? tr("取消编辑并恢复原贴图  Esc", "Cancel and restore pin  Esc") : tr("关闭  Esc", "Close  Esc"), compact: c.compact
       ) { c.action?(.cancel) }
       KeyButton(
-        icon: "checkmark", title: c.editingPin ? "更新贴图并复制  ↩" : "完成并复制  ↩",
+        icon: "checkmark", title: c.editingPin ? tr("更新贴图并复制  ↩", "Update pin and copy  ↩") : tr("完成并复制  ↩", "Done and copy  ↩"),
         primary: true, compact: c.compact
       ) { c.action?(.copy) }
     }
@@ -226,11 +242,11 @@ struct Toolbar: View {
   var content: some View {
     VStack(spacing: 7) {
       tools.padding(7).shotGlass(23, solid: solid)
-        .accessibilityElement(children: .contain).accessibilityLabel("标注和截图操作")
+        .accessibilityElement(children: .contain).accessibilityLabel(tr("标注和截图操作", "Annotations and capture actions"))
       if c.active != .select {
         HStack(spacing: 5) {
           if c.active == .mask {
-            Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help("输出时覆盖选区内的原始像素")
+            Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help(tr("输出时覆盖选区内的原始像素", "Replace original pixels in the selected area on export"))
             ForEach(Mode.allCases, id: \.rawValue) { m in
               Button {
                 mode = m.rawValue
@@ -248,16 +264,16 @@ struct Toolbar: View {
             }
             ToolbarDivider()
             Menu {
-              Picker("配色", selection: $palette) {
+              Picker(tr("配色", "Palette"), selection: $palette) {
                 ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
               }
-              Toggle("浅色纹理", isOn: $light)
-              Picker("保护边距", selection: $pad) {
+              Toggle(tr("浅色纹理", "Light textures"), isOn: $light)
+              Picker(tr("保护边距", "Safety margin"), selection: $pad) {
                 ForEach(Array(Set([0, 2, 4, 8, 12, pad])).sorted(), id: \.self) {
                   Text("\($0) pt").tag($0)
                 }
               }
-              Picker("纹理尺寸", selection: $step) {
+              Picker(tr("纹理尺寸", "Texture size"), selection: $step) {
                 ForEach(Array(Set([4, 8, 12, 16, 24, 32, step])).sorted(), id: \.self) {
                   Text("\($0) px").tag($0)
                 }
@@ -265,7 +281,7 @@ struct Toolbar: View {
             } label: {
               Image(systemName: "slider.horizontal.3").frame(minWidth: 26, minHeight: 27)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-              .accessibilityLabel("打码设置").help("保护边距 \(pad) pt · 调整最近绘制的遮挡。缩小边距仅影响后续绘制。")
+              .accessibilityLabel(tr("打码设置", "Redaction settings")).help(tr("保护边距 \(pad) pt · 调整最近绘制的遮挡。缩小边距仅影响后续绘制。", "Margin \(pad) pt · Adjust the last mask. Smaller margins apply only to future masks."))
           } else {
             ForEach(c.inks.indices, id: \.self) { i in
               Button {
@@ -277,7 +293,7 @@ struct Toolbar: View {
                   .padding(3).overlay(
                     Circle().stroke(c.color == i ? Color.primary : .clear, lineWidth: 1.5))
               }.buttonStyle(.plain).accessibilityLabel(
-                Text(["红", "橙", "绿", "蓝", "紫", "白", "黑"][i]))
+                Text([tr("红", "Red"), tr("橙", "Orange"), tr("绿", "Green"), tr("蓝", "Blue"), tr("紫", "Purple"), tr("白", "White"), tr("黑", "Black")][i]))
             }
             if c.active == .text || c.active == .number {
               ToolbarDivider()
@@ -305,12 +321,12 @@ struct Toolbar: View {
                     width: 20, height: 20
                   )
                   .background(c.weight == w ? iris.opacity(0.22) : .clear, in: Circle())
-                }.buttonStyle(.plain).help("粗细 \(w)")
+                }.buttonStyle(.plain).help(tr("粗细 \(w)", "Width \(w)"))
               }
             }
             if c.selection != nil {
               ToolbarDivider()
-              KeyButton(icon: "trash", title: "删除标注  ⌫") { c.remove?() }
+              KeyButton(icon: "trash", title: tr("删除标注  ⌫", "Delete annotation  ⌫")) { c.remove?() }
             }
           }
         }.padding(.horizontal, 13).frame(height: 39).shotGlass(20, solid: solid)
@@ -318,6 +334,7 @@ struct Toolbar: View {
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }
     }.padding(.top, 3)
+      .environment(\.locale, Locale(identifier: language))
       .animation(animation, value: c.active).animation(animation, value: mode)
       .onChange(of: palette) { _, _ in c.updateMask?() }
       .onChange(of: mode) { _, _ in c.updateMask?() }

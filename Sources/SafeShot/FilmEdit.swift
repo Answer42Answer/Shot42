@@ -64,7 +64,7 @@ struct ShieldPath {
         track: track,
         outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
       output.alwaysCopiesSampleData = false
-      guard reader.canAdd(output) else { throw FilmError("此视频无法读取。") }
+      guard reader.canAdd(output) else { throw FilmError(tr("此视频无法读取。", "Could not open this video.")) }
       reader.add(output)
       guard reader.startReading() else { throw reader.error ?? ShotError.lost }
       defer { if reader.status == .reading { reader.cancelReading() } }
@@ -123,7 +123,7 @@ struct ShieldPath {
     guard let original = gaps.first(where: { $0.start <= range.start && $0.end >= range.end }),
       range.end > range.start, patch.samples.first?.time == range.start,
       patch.samples.allSatisfy({ $0.time >= range.start && $0.time < range.end })
-    else { throw FilmError("选段已变化，请重新选择需要复核的片段。") }
+    else { throw FilmError(tr("选段已变化，请重新选择需要复核的片段。", "The edit changed. Select the segment for review again.")) }
     samples.removeAll { $0.time >= range.start && $0.time < range.end }
     if range.end < original.end && !samples.contains(where: { $0.time == range.end }) {
       samples.append(.init(time: range.end, box: FilmMask.unit))
@@ -178,14 +178,14 @@ struct FilmEdits {
     return out
   }
   mutating func apply(_ a: Double, _ b: Double, keep: Bool) throws {
-    guard a >= 0, b <= duration + 0.0001, b > a else { throw FilmError("先在时间轴上选中一段视频。") }
+    guard a >= 0, b <= duration + 0.0001, b > a else { throw FilmError(tr("先在时间轴上选中一段视频。", "Select a range on the timeline first.")) }
     let next = keep ? slice(from: a, to: b) : slice(from: 0, to: a) + slice(from: b, to: duration)
-    guard next.reduce(0, { $0 + $1.length }) >= 0.1 else { throw FilmError("请至少保留 0.1 秒画面。") }
+    guard next.reduce(0, { $0 + $1.length }) >= 0.1 else { throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage.")) }
     spans = next
   }
   // Adding a privacy effect must never mutate cuts, selection or audio.
   mutating func addTrack(_ path: ShieldPath) throws {
-    guard !path.samples.isEmpty else { throw FilmError("无法定位目标，请重新框选。") }
+    guard !path.samples.isEmpty else { throw FilmError(tr("无法定位目标，请重新框选。", "Target not found. Select it again.")) }
     tracks.append(path)
   }
 
@@ -258,7 +258,7 @@ struct FilmMix {
       let picture = out.addMutableTrack(
         withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
       !edits.spans.isEmpty
-    else { throw FilmError("无法读取录屏画面。") }
+    else { throw FilmError(tr("无法读取录屏画面。", "Could not read recording frames.")) }
     let available = try await original.load(.timeRange)
     _ = try edits.boxes(at: 0)
     var cursor = CMTime.zero
@@ -266,7 +266,7 @@ struct FilmMix {
       let a = filmTime(part.start)
       let b = filmTime(part.end)
       guard a >= .zero, b > a, b.seconds <= available.end.seconds + 0.0001 else {
-        throw FilmError("剪辑范围超出视频时长。")
+        throw FilmError(tr("剪辑范围超出视频时长。", "The edit exceeds the video duration."))
       }
       let range = CMTimeRange(start: a, end: min(available.end, b))
       try picture.insertTimeRange(range, of: original, at: cursor)
@@ -280,7 +280,7 @@ struct FilmMix {
       guard let src = try await file.loadTracks(withMediaType: .audio).first,
         let dst = out.addMutableTrack(
           withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-      else { throw FilmError("无法读取" + audio.kind.title + "。") }
+      else { throw FilmError(tr("无法读取\(audio.kind.title)。", "Could not read \(audio.kind.title).")) }
       let srcRange = try await src.load(.timeRange)
       var head = 0.0
       for part in edits.spans {
@@ -351,7 +351,7 @@ struct FilmMix {
       let session = AVAssetExportSession(
         asset: composition, presetName: AVAssetExportPresetHighestQuality),
       session.supportedFileTypes.contains(.mp4)
-    else { throw FilmError("MP4 编码器不可用。") }
+    else { throw FilmError(tr("MP4 编码器不可用。", "MP4 encoder unavailable.")) }
     session.outputURL = url
     session.outputFileType = .mp4
     session.metadata = []
@@ -371,14 +371,14 @@ struct FilmMix {
         }
       }, onCancel: { session.cancelExport() })
     try Task.checkCancellation()
-    guard session.status == .completed else { throw session.error ?? FilmError("视频导出失败。") }
+    guard session.status == .completed else { throw session.error ?? FilmError(tr("视频导出失败。", "Video export failed.")) }
     let exported = AVURLAsset(url: url)
     let tracks = try await exported.loadTracks(withMediaType: .video)
     let sounds = try await exported.loadTracks(withMediaType: .audio)
     let length = try await exported.load(.duration).seconds
     guard tracks.count == 1, sounds.count == (mix == nil ? 0 : 1), abs(length - duration) < 0.15
     else {
-      throw FilmError("导出文件的画面、音轨或时长不符合预期，已停止保存。")
+      throw FilmError(tr("导出文件的画面、音轨或时长不符合预期，已停止保存。", "Video, audio or duration verification failed. The export was not saved."))
     }
   }
 }

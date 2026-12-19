@@ -3,12 +3,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 folder="$PWD/dist"
+requirement='anchor apple generic and identifier "studio.safeshot.mac"'
 if (( $# != 0 )); then
-  if [[ $# != 2 || $1 != --from || ! -d "$2" ]]; then
-    echo "Usage: $0 [--from staging-directory]" >&2
+  if [[ $# != 2 || ( $1 != --from && $1 != --adhoc-preview ) || ! -d "$2" ]]; then
+    echo "Usage: $0 [--from staging-directory | --adhoc-preview preview-directory]" >&2
     exit 2
   fi
   folder=$(cd "$2" && pwd)
+  if [[ $1 == --adhoc-preview ]]; then
+    [[ "$folder" == "$PWD"/.build/preview.* ]]
+    codesign -dv "$folder/Shot42.app" 2>&1 | grep -q '^Signature=adhoc$'
+    requirement='identifier "studio.safeshot.mac"'
+  fi
 fi
 app="$folder/Shot42.app"
 info="$app/Contents/Info.plist"
@@ -33,7 +39,7 @@ if [[ -e "$out" || -L "$out" ]]; then
   echo "已存在 $out，未覆盖。" >&2
   exit 1
 fi
-codesign --verify --strict --deep -R '=anchor apple generic and identifier "studio.safeshot.mac"' "$app"
+codesign --verify --strict --deep -R "=$requirement" "$app"
 mkdir -p .build
 tmp=$(mktemp -d "$PWD/.build/dmg.XXXXXXXX")
 mount="$tmp/volume"
@@ -64,7 +70,7 @@ ditto "$mount/Shot42.app" "$copy"
 hdiutil detach "$mount" -quiet
 attached=false
 codesign --verify --strict --deep "$copy"
-diff -qr "$app/Contents" "$copy/Contents"
+diff --no-dereference -qr "$app/Contents" "$copy/Contents"
 echo "已验证 Shot42 $version ($build) $arch 的磁盘映像、应用程序快捷方式、签名与复制结果。"
 mv "$tmp/$name" "$out"
 if [[ "$folder" == "$PWD/dist" ]]; then

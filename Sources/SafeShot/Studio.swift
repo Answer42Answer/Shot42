@@ -46,7 +46,7 @@ import UniformTypeIdentifiers
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
   var notice: String {
     if !warning.isEmpty { return warning }
-    if !reviewGaps.isEmpty { return "已保留完整时长，橙色横条标出的 \(reviewGaps.count) 段暂用全画面打码。" }
+    if !reviewGaps.isEmpty { return tr("已保留完整时长，橙色横条标出的 \(reviewGaps.count) 段暂用全画面打码。", "Full duration kept. \(reviewGaps.count) ranges marked in orange are temporarily masked in full.") }
     return take.warnings.joined(separator: " ")
   }
   static func create(_ take: FilmTake) async throws -> StudioModel {
@@ -56,7 +56,7 @@ import UniformTypeIdentifiers
     }
     let size = try await track.load(.naturalSize)
     let duration = try await track.load(.timeRange).duration.seconds
-    guard duration.isFinite, duration > 0 else { throw FilmError("录制时间过短。") }
+    guard duration.isFinite, duration > 0 else { throw FilmError(tr("录制时间过短。", "Recording too short.")) }
     let edits = FilmEdits(duration: duration, audio: Set(take.audio.map(\.kind)))
     let mix = try await FilmMix.make(take, edits)
     return StudioModel(take: take, size: size, mix: mix, edits: edits)
@@ -162,7 +162,7 @@ import UniformTypeIdentifiers
     } else {
       guard time < 0.025 else {
         seek(0)
-        warning = "请在首帧框选需要追踪的目标。"
+        warning = tr("请在首帧框选需要追踪的目标。", "Select the tracking target on the first frame.")
         return
       }
       next.time = 0
@@ -194,7 +194,7 @@ import UniformTypeIdentifiers
       var range = gap.source
       range.start += offset
       guard offset.isFinite, offset >= 0, filmTime(range.start) < filmTime(range.end) else {
-        warning = "请向前移动一帧，再框选目标。"
+        warning = tr("请向前移动一帧，再框选目标。", "Step back one frame and select the target.")
         return
       }
       next.time += offset
@@ -220,7 +220,7 @@ import UniformTypeIdentifiers
     progress = 0
     let previous = snapshot
     clearStrip()
-    job = follow == nil ? "更新预览" : "正在本机追踪"
+    job = follow == nil ? tr("更新预览", "Updating preview") : tr("正在本机追踪", "Tracking locally")
     task = Task { [self] in
       defer {
         job = ""
@@ -267,7 +267,7 @@ import UniformTypeIdentifiers
         upper = next.upper
         tool = .watch
         seek(next.time)
-      } catch is CancellationError { warning = "操作已取消，保留之前的剪辑。" } catch {
+      } catch is CancellationError { warning = tr("操作已取消，保留之前的剪辑。", "Cancelled. Previous edit kept.") } catch {
         warning = error.localizedDescription
       }
     }
@@ -286,7 +286,7 @@ import UniformTypeIdentifiers
     guard panel.runModal() == .OK, let url = panel.url else { return }
     let temp = take.workspace.folder.appendingPathComponent(UUID().uuidString + ".mp4")
     progress = 0
-    job = "正在导出 MP4"
+    job = tr("正在导出 MP4", "Exporting MP4")
     warning = ""
     task = Task { [self] in
       defer {
@@ -312,7 +312,7 @@ import UniformTypeIdentifiers
           }
         }.value
         exportedRevision = revision
-      } catch is CancellationError { warning = "已取消导出。" } catch {
+      } catch is CancellationError { warning = tr("已取消导出。", "Export cancelled.") } catch {
         warning = error.localizedDescription
       }
     }
@@ -435,7 +435,7 @@ private struct Timeline: View {
           })
     }.frame(height: 50).padding(.horizontal, 7).padding(.vertical, 6)
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel("时间轴")
+      .accessibilityLabel(tr("时间轴", "Timeline"))
       .accessibilityValue(timeLabel(model.time, decimal: true))
       .accessibilityAdjustableAction { direction in
         model.seek(model.time + (direction == .increment ? 1 : -1) / Double(model.take.fps))
@@ -479,11 +479,11 @@ struct StudioView: View {
                 model.pause()
                 review = gap
               } label: {
-                Label("查看原画并补码", systemImage: "viewfinder")
-              }.help("仅在复核窗口显示这一段的原始目标，其他打码仍然有效")
+                Label(tr("查看原画并补码", "Review and repair"), systemImage: "viewfinder")
+              }.help(tr("仅在复核窗口显示这一段的原始目标，其他打码仍然有效", "Show this target only in the review window. Other masks stay active."))
             }
             if model.saved {
-              Label("已导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+              Label(tr("已导出", "Exported"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
           }.font(.callout).frame(minHeight: 18)
         }.padding(.horizontal, 26).padding(.vertical, 15).panelSurface()
@@ -493,7 +493,7 @@ struct StudioView: View {
         VStack(spacing: 16) {
           Text(model.job).font(.headline)
           ProgressView(value: model.progress).frame(width: 235)
-          Button("取消") { model.cancel() }
+          Button(tr("取消", "Cancel")) { model.cancel() }
         }.padding(26).shotGlass(20, solid: solid)
       }
     }.tint(irisInk)
@@ -505,19 +505,19 @@ struct StudioView: View {
     ZStack {
       HStack(spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
-          Text("录屏剪辑").font(.headline)
+          Text(tr("录屏剪辑", "Video Editor")).font(.headline)
           Text("\(Int(model.size.width)) × \(Int(model.size.height))")
             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         Spacer()
-        KeyButton(icon: "arrow.uturn.backward", title: "撤销剪辑  ⌘Z") { model.undo() }
+        KeyButton(icon: "arrow.uturn.backward", title: tr("撤销剪辑  ⌘Z", "Undo edit  ⌘Z")) { model.undo() }
           .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
-        KeyButton(icon: "arrow.uturn.forward", title: "重做剪辑  ⇧⌘Z") { model.redo() }
+        KeyButton(icon: "arrow.uturn.forward", title: tr("重做剪辑  ⇧⌘Z", "Redo edit  ⇧⌘Z")) { model.redo() }
           .disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.shift, .command])
         Button {
           model.export()
         } label: {
-          Label("导出 MP4", systemImage: "square.and.arrow.up")
+          Label(tr("导出 MP4", "Export MP4"), systemImage: "square.and.arrow.up")
             .fontWeight(.semibold).padding(.horizontal, 5)
         }.keyboardShortcut("s", modifiers: .command).controlSize(.large).mainAction()
       }.padding(.leading, 94).padding(.trailing, 22)
@@ -540,11 +540,11 @@ struct StudioView: View {
           audioControl(track.kind)
         }
         if model.take.audio.isEmpty {
-          Label("无音轨", systemImage: "speaker.slash").font(.callout).foregroundStyle(.secondary)
+          Label(tr("无音轨", "No audio"), systemImage: "speaker.slash").font(.callout).foregroundStyle(.secondary)
         }
       }.monospacedDigit()
       HStack(spacing: 6) {
-        KeyButton(icon: "backward.frame", title: "向前一帧  ←") {
+        KeyButton(icon: "backward.frame", title: tr("向前一帧  ←", "Previous frame  ←")) {
           model.seek(model.time - 1 / Double(model.take.fps))
         }.keyboardShortcut(.leftArrow, modifiers: [])
         Button {
@@ -555,8 +555,8 @@ struct StudioView: View {
             .foregroundStyle(.white).frame(width: 32, height: 32)
             .background(iris, in: Circle())
         }.buttonStyle(PressFeedback()).keyboardShortcut(.space, modifiers: [])
-          .accessibilityLabel(model.playing ? "暂停播放" : "播放").help("播放或暂停  空格")
-        KeyButton(icon: "forward.frame", title: "向后一帧  →") {
+          .accessibilityLabel(model.playing ? tr("暂停播放", "Pause") : tr("播放", "Play")).help(tr("播放或暂停  空格", "Play or pause  Space"))
+        KeyButton(icon: "forward.frame", title: tr("向后一帧  →", "Next frame  →")) {
           model.seek(model.time + 1 / Double(model.take.fps))
         }.keyboardShortcut(.rightArrow, modifiers: [])
       }.padding(.horizontal, 7).padding(.vertical, 4).shotGlass(20)
@@ -576,8 +576,8 @@ struct StudioView: View {
       .padding(.horizontal, 11).frame(height: 28)
       .background(on ? irisInk.opacity(0.10) : .primary.opacity(0.045), in: Capsule())
       .overlay(Capsule().strokeBorder(on ? irisInk.opacity(0.25) : .primary.opacity(0.10)))
-    }.buttonStyle(PressFeedback()).help(on ? "点击移除" + kind.title : "点击保留" + kind.title)
-      .accessibilityValue(on ? "开启" : "已静音")
+    }.buttonStyle(PressFeedback()).help(on ? tr("点击移除", "Click to remove") + kind.title : tr("点击保留", "Click to keep") + kind.title)
+      .accessibilityValue(on ? tr("开启", "On") : tr("已静音", "Muted"))
   }
   private var cuts: some View {
     HStack(spacing: 10) {
@@ -585,12 +585,12 @@ struct StudioView: View {
       Text(timeLabel(model.lower, decimal: true) + " – " + timeLabel(model.upper, decimal: true))
         .monospacedDigit().font(.callout.weight(.medium))
       Divider().frame(height: 16)
-      Button("设为起点") { model.lower = min(model.time, max(0, model.upper - 0.04)) }
-        .keyboardShortcut("i", modifiers: []).help("设为起点  I")
-      Button("设为终点") {
+      Button(tr("设为起点", "Set start")) { model.lower = min(model.time, max(0, model.upper - 0.04)) }
+        .keyboardShortcut("i", modifiers: []).help(tr("设为起点  I", "Set start  I"))
+      Button(tr("设为终点", "Set end")) {
         model.upper = max(model.time, min(model.duration, model.lower + 0.04))
-      }.keyboardShortcut("o", modifiers: []).help("设为终点  O")
-      Button("全选") {
+      }.keyboardShortcut("o", modifiers: []).help(tr("设为终点  O", "Set end  O"))
+      Button(tr("全选", "Select All")) {
         model.lower = 0
         model.upper = model.duration
       }
@@ -598,22 +598,22 @@ struct StudioView: View {
       Button {
         model.cut(keep: true)
       } label: {
-        Label("保留选段", systemImage: "crop")
-      }.disabled(!model.canKeep).help("选段需至少 0.1 秒")
+        Label(tr("保留选段", "Keep range"), systemImage: "crop")
+      }.disabled(!model.canKeep).help(tr("选段需至少 0.1 秒", "Select at least 0.1 seconds"))
       Button {
         model.cut(keep: false)
       } label: {
-        Label("删除选段", systemImage: "scissors")
-      }.disabled(!model.canDelete).help("删除后需至少保留 0.1 秒")
+        Label(tr("删除选段", "Delete range"), systemImage: "scissors")
+      }.disabled(!model.canDelete).help(tr("删除后需至少保留 0.1 秒", "Keep at least 0.1 seconds after deletion"))
     }.tint(.primary)
   }
   var hint: String {
     switch model.tool {
-    case .fixed: return "拖动框选敏感信息。固定打码会覆盖整条时间线。"
-    case .follow: return "在首帧框选目标。暂时找不到时会继续搜索，并标出需要复核的片段。"
+    case .fixed: return tr("拖动框选敏感信息。固定打码会覆盖整条时间线。", "Drag over sensitive information. Fixed masks cover the full timeline.")
+    case .follow: return tr("在首帧框选目标。暂时找不到时会继续搜索，并标出需要复核的片段。", "Select a target on the first frame. Tracking keeps searching and flags uncertain ranges for review.")
     case .watch:
       return model.edits.tracks.isEmpty
-        ? "拖动两端选择片段，点击时间轴定位。关闭后清理临时录屏。" : "请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。"
+        ? tr("拖动两端选择片段，点击时间轴定位。关闭后清理临时录屏。", "Drag the ends to select a range. Click to seek. Closing removes temporary footage.") : tr("请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。", "Review tracking carefully, especially around overlaps, cuts and obstructions.")
     }
   }
 }

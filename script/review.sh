@@ -6,6 +6,7 @@ compile_shot debug
 app="$PWD/.build/Shot42 Review.app"
 dir=$(mktemp -d "$PWD/.build/review-XXXXXX")
 assemble_shot "$app"
+sign_sparkle "$app" - --timestamp=none
 plutil -replace CFBundleIdentifier -string studio.safeshot.review "$app/Contents/Info.plist"
 plutil -remove CFBundleDocumentTypes "$app/Contents/Info.plist"
 codesign --force --sign - "$app"

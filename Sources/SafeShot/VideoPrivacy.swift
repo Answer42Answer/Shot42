@@ -26,11 +26,11 @@ struct FilmMask: Equatable, Identifiable {
   static func pixels(_ r: CGRect, in extent: CGRect, padding: CGFloat = 8) throws -> CGRect {
     guard !r.isEmpty, unit.contains(r), extent.width > 0, extent.height > 0,
       padding.isFinite, padding >= 0
-    else { throw FilmError("遮挡位置无效，已停止处理。") }
+    else { throw FilmError(tr("遮挡位置无效，已停止处理。", "Invalid mask location. Processing stopped.")) }
     let box = flip(r).applying(.init(scaleX: extent.width, y: extent.height))
       .offsetBy(dx: extent.minX, dy: extent.minY).insetBy(dx: -padding, dy: -padding)
       .integral.intersection(extent)
-    guard !box.isEmpty else { throw FilmError("无法生成遮挡区域。") }
+    guard !box.isEmpty else { throw FilmError(tr("无法生成遮挡区域。", "Could not create the mask.")) }
     return box
   }
   // A stable opaque tile, generated independently of the recorded content.
@@ -73,18 +73,18 @@ final class FilmTracker {
   private(set) var ambiguous = false
 
   init(box: CGRect, referenceImage: CGImage) throws {
-    guard FilmMask(rect: box).valid else { throw FilmError("追踪框无效。") }
+    guard FilmMask(rect: box).valid else { throw FilmError(tr("追踪框无效。", "Invalid tracking box.")) }
     previous = box
     original = box
     guard let patch = WindowMotion(image: referenceImage, box: box) else {
-      throw FilmError("追踪取样范围无效。")
+      throw FilmError(tr("追踪取样范围无效。", "Invalid tracking sample area."))
     }
     motion = patch
     request = VNTrackObjectRequest(
       detectedObjectObservation: VNDetectedObjectObservation(boundingBox: FilmMask.flip(box)))
     request.trackingLevel = .accurate
     guard patch.variation >= 28 else {
-      throw FilmError("追踪目标缺少明显特征，请扩大选框或改用固定遮挡。")
+      throw FilmError(tr("追踪目标缺少明显特征，请扩大选框或改用固定遮挡。", "Add distinctive details to your selection or use a fixed mask."))
     }
     try sequence.perform([request], on: referenceImage)
     if let first = request.results?.first as? VNDetectedObjectObservation {
@@ -160,10 +160,10 @@ final class VideoGuard {
   private let context = CIContext(options: [.cacheIntermediates: false])
   private(set) var blocked = false
   init(_ masks: [FilmMask], reference: CGImage?) throws {
-    guard masks.allSatisfy(\.valid) else { throw FilmError("遮挡范围无效。") }
+    guard masks.allSatisfy(\.valid) else { throw FilmError(tr("遮挡范围无效。", "Invalid mask area.")) }
     fixed = masks.filter { !$0.follows }.map(\.rect)
     for m in masks where m.follows {
-      guard let reference else { throw FilmError("缺少追踪参考帧。") }
+      guard let reference else { throw FilmError(tr("缺少追踪参考帧。", "Missing tracking reference frame.")) }
       followers.append(try FilmTracker(box: m.rect, referenceImage: reference))
     }
   }
@@ -178,7 +178,7 @@ final class VideoGuard {
     let frame = try FilmMask.cover(source, boxes: boxes)
     guard CVPixelBufferGetWidth(output) == CVPixelBufferGetWidth(input),
       CVPixelBufferGetHeight(output) == CVPixelBufferGetHeight(input)
-    else { throw FilmError("录屏大小发生变化。") }
+    else { throw FilmError(tr("录屏大小发生变化。", "Recording dimensions changed.")) }
     // startTask surfaces rendering failures instead of reusing stale pixels.
     let task = try context.startTask(toRender: frame, to: CIRenderDestination(pixelBuffer: output))
     try task.waitUntilCompleted()
@@ -212,7 +212,7 @@ final class MovieWorkspace {
     try FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     lock = open(folder.appendingPathComponent(".owner").path, O_RDWR | O_CREAT | O_EXCL, 0o600)
-    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw FilmError("无法创建录屏工作区。") }
+    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw FilmError(tr("无法创建录屏工作区。", "Cannot create recording workspace.")) }
   }
   deinit {
     try? FileManager.default.removeItem(at: folder)

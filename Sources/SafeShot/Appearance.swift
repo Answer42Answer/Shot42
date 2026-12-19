@@ -8,9 +8,9 @@ enum ShotTheme: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var title: String {
     switch self {
-    case .system: "跟随系统"
-    case .light: "浅色"
-    case .dark: "深色"
+    case .system: tr("跟随系统", "System")
+    case .light: tr("浅色", "Light")
+    case .dark: tr("深色", "Dark")
     }
   }
   var symbol: String {

@@ -7,28 +7,47 @@
 </h1>
 
 <p align="center">
-  <strong>Native Mac screenshots and screen recordings, with redaction built in.</strong><br>
-  Capture a long page, pin a reference or trim a demo. Shot42 processes your images and video on your Mac.
+  <strong>Capture and redact on Mac. Stitch and annotate on iPhone.</strong><br>
+  Shot42 processes images and video on your device. <a href="iOS/README.md">Explore the iPhone app →</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/Shot42/releases/download/v0.4.2/Shot42-0.4.2-macOS-arm64.dmg"><img src="Docs/Readme/download-en.svg" width="216" height="44" alt="Download Shot42 0.4.2 for Mac (DMG)"></a>
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.3/Shot42-0.4.3-macOS-arm64.dmg"><img src="Docs/Readme/download-en.svg" width="216" height="44" alt="Download Shot42 0.4.3 for Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/Shot42/releases/tag/v0.4.2">v0.4.2 preview &amp; release notes</a> &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; macOS 14+ &nbsp;·&nbsp; Chinese interface
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.3">v0.4.3 preview &amp; release notes</a> &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; macOS 14+ &nbsp;·&nbsp; English &amp; 简体中文
 </p>
+
+## Install on Mac
+
+With [Homebrew](https://brew.sh/) installed, run this command in Terminal. It installs the Mac app from the [public distribution repository](https://github.com/Answer42Answer/homebrew-shot42) without a GitHub login.
+
+```sh
+brew install --cask answer42answer/shot42/shot42
+```
+
+Prefer the DMG? Use the download button above, drag **Shot42** to **Applications**, then open it from there.
+
+### Update from Shot42
+
+1. Choose **Shot42 → Check for Updates…** from the app menu, or click the Shot42 menu bar icon and choose **Check for Updates…**.
+2. When a new version is available, confirm the download. Save your work and choose to install and restart.
+
+In **Settings → About**, turn on **Automatically check for updates daily** if you want reminders. Daily checks are off by default. You decide when to install.
+
+**On 0.4.2 or earlier?** Quit the old app and install 0.4.3 or later once using the DMG. Future updates are available in the app.
 
 <details>
-<summary><strong>Installation and permissions</strong></summary>
+<summary><strong>Preferences and permissions</strong></summary>
 
-Sign in to GitHub with access to this private repository. If you’re upgrading from Safe Shot, quit it first. Open the DMG, drag **Shot42** to **Applications** and launch it from there. Your preferences and shortcuts carry over.
+If you’re upgrading from Safe Shot, your preferences and shortcuts carry over.
 
 Allow screen recording when prompted. Microphone access is only needed for narration. You can open and annotate an existing image without screen recording access.
 
 </details>
 
-This preview is signed with Apple Development and hasn’t been notarized. macOS may block it on first launch. [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445)
+This public preview is ad hoc signed and hasn’t been notarized by Apple. macOS may block first launch or ask for permissions again after an update. [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445)
 
 ## Share a flight number without the passenger’s name
 
@@ -62,9 +81,15 @@ Drag the timeline handles to keep a section or cut it out. Mute a track, cover a
 
 Customize shortcuts in **Settings → Shortcuts** (设置 → 快捷键).
 
+## Shot42 for iPhone
+
+Swipe across photos to select them. Choose **Auto stitch** to remove overlap, or arrange photos vertically or horizontally and drag either side of a seam to fine-tune it. Draw over private details, type on the image or add a watermark before sharing.
+
+The iPhone app and Photos share extension are available as an [Xcode project](iOS/Shot42.xcodeproj) for iOS 17 and later. See the [iPhone guide and build instructions](iOS/README.md).
+
 ---
 
 <p align="center">
-  <a href="Docs/Guide.zh-CN.md">User guide (中文)</a> &nbsp;·&nbsp; <a href="Docs/Development.md">Development (中文)</a> &nbsp;·&nbsp; <a href="https://github.com/Answer42Answer/Shot42/releases">Releases</a><br>
+  <a href="Docs/Guide.zh-CN.md">User guide (中文)</a> &nbsp;·&nbsp; <a href="Docs/Development.md">Development (中文)</a> &nbsp;·&nbsp; <a href="https://github.com/Answer42Answer/homebrew-shot42/releases">Releases</a><br>
   <sub>Made by Answer42</sub>
 </p>

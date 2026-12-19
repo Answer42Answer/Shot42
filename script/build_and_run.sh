@@ -27,8 +27,9 @@ mkdir -p "$PWD/dist" "$PWD/.build"
 work=$(mktemp -d "$PWD/.build/package.XXXXXX")
 candidate="$work/Shot42.app"
 assemble_shot "$candidate"
+sign_sparkle "$candidate" "${identity:--}" --timestamp=none
 codesign --force --sign "${identity:--}" --identifier studio.safeshot.mac "$candidate"
-codesign --verify --strict "$candidate"
+codesign --verify --strict --deep "$candidate"
 # First installation after the rename: retire the signed predecessor only after
 # we have a valid replacement. Leave other apps and user-installed copies alone.
 installed="$app"

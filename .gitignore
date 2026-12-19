@@ -14,3 +14,6 @@ Safe-Shot-macOS.zip
 *.provisionprofile
 .env
 .env.*
+
+xcuserdata/
+*.mobileprovision

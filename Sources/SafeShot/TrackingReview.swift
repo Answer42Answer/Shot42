@@ -30,14 +30,14 @@ struct TrackingReview: View {
     VStack(spacing: 14) {
       HStack {
         VStack(alignment: .leading, spacing: 3) {
-          Text("复核追踪范围").font(.headline)
-          Text("\(timestamp(gap.start)) – \(timestamp(gap.end)) · 仅此处显示待确认的画面")
+          Text(tr("复核追踪范围", "Review tracking")).font(.headline)
+          Text(tr("\(timestamp(gap.start)) – \(timestamp(gap.end)) · 仅此处显示待确认的画面", "\(timestamp(gap.start)) – \(timestamp(gap.end)) · Unverified content is visible only here"))
             .foregroundStyle(.secondary).font(.callout)
         }
         Spacer()
-        Picker("处理方式", selection: $tool) {
-          Text("固定补码").tag(ShieldTool.fixed)
-          Text("重新追踪").tag(ShieldTool.follow)
+        Picker(tr("处理方式", "Repair mode"), selection: $tool) {
+          Text(tr("固定补码", "Fixed patch")).tag(ShieldTool.fixed)
+          Text(tr("重新追踪", "Track again")).tag(ShieldTool.follow)
         }.labelsHidden().pickerStyle(.segmented).fixedSize()
           .onChange(of: tool) { _, _ in patch = nil }
       }
@@ -66,7 +66,7 @@ struct TrackingReview: View {
           reader.requestedTimeToleranceBefore = .zero
           reader.requestedTimeToleranceAfter = .zero
           generator = reader
-        } catch { self.error = "无法读取此段，原有打码已保留。" }
+        } catch { self.error = tr("无法读取此段，原有打码已保留。", "Cannot read this range. Existing masks kept.") }
       }
       if let generator {
         HStack {
@@ -76,16 +76,16 @@ struct TrackingReview: View {
           } label: {
             Image(systemName: "backward.frame")
           }.disabled(position <= 0).keyboardShortcut(.leftArrow, modifiers: [])
-            .accessibilityLabel("向前一帧")
+            .accessibilityLabel(tr("向前一帧", "Previous frame"))
           Slider(value: $position, in: 0...max(0.001, lastTime))
             .disabled(lastTime == 0)
-            .accessibilityLabel("复核画面位置")
+            .accessibilityLabel(tr("复核画面位置", "Review position"))
           Button {
             position = min(lastTime, position + step)
           } label: {
             Image(systemName: "forward.frame")
           }.disabled(position >= lastTime).keyboardShortcut(.rightArrow, modifiers: [])
-            .accessibilityLabel("向后一帧")
+            .accessibilityLabel(tr("向后一帧", "Next frame"))
         }.onChange(of: position) { _, _ in
           if tool == .follow { patch = nil }
         }.task(id: position) {
@@ -99,24 +99,24 @@ struct TrackingReview: View {
           } catch {
             if !Task.isCancelled {
               image = nil
-              self.error = "无法读取此帧，请移动时间滑块。"
+              self.error = tr("无法读取此帧，请移动时间滑块。", "Cannot read this frame. Move the playhead.")
             }
           }
         }
       }
-      Text(tool == .follow ? "移到目标清晰的一帧再框选。从这里追踪到本段末尾，前面仍保留遮挡。" : "拖动滑块检查整段，框选覆盖目标移动范围的区域。")
+      Text(tool == .follow ? tr("移到目标清晰的一帧再框选。从这里追踪到本段末尾，前面仍保留遮挡。", "Find a clear frame and select the target. Tracking continues to the end of this range. Earlier frames stay masked.") : tr("拖动滑块检查整段，框选覆盖目标移动范围的区域。", "Scrub through this range and cover the entire path of the target."))
         .font(.callout).foregroundStyle(.secondary)
       HStack {
-        Button("此段无目标…") { confirmClear = true }.disabled(!ready)
-          .confirmationDialog("确认这一整段都不含需要遮挡的目标？", isPresented: $confirmClear) {
-            Button("确认，移除此段的追踪遮挡", role: .destructive) { apply(nil) }
-            Button("取消", role: .cancel) {}
+        Button(tr("此段无目标…", "Target absent…")) { confirmClear = true }.disabled(!ready)
+          .confirmationDialog(tr("确认这一整段都不含需要遮挡的目标？", "Are you sure the entire range contains no sensitive target?"), isPresented: $confirmClear) {
+            Button(tr("确认，移除此段的追踪遮挡", "Remove tracking mask for this range"), role: .destructive) { apply(nil) }
+            Button(tr("取消", "Cancel"), role: .cancel) {}
           } message: {
-            Text("这会在预览和导出中显示该段画面，其他打码保持不变。")
+            Text(tr("这会在预览和导出中显示该段画面，其他打码保持不变。", "This range will be visible in previews and exports. Other masks are unchanged."))
           }
         Spacer()
-        Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-        Button(tool == .follow ? "重新追踪" : "应用补码") {
+        Button(tr("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(tool == .follow ? tr("重新追踪", "Track again") : tr("应用补码", "Apply patch")) {
           if let patch { apply(patch) }
         }.disabled(patch == nil || !ready).keyboardShortcut(.defaultAction)
       }

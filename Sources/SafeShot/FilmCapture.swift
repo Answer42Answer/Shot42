@@ -5,7 +5,7 @@ import ScreenCaptureKit
 enum SoundSource: String, CaseIterable, Identifiable {
   case system, microphone
   var id: String { rawValue }
-  var title: String { self == .system ? "系统声音" : "麦克风" }
+  var title: String { self == .system ? tr("系统声音", "System audio") : tr("麦克风", "Microphone") }
   var symbol: String { self == .system ? "speaker.wave.2.fill" : "mic.fill" }
 }
 struct RecordOptions {
@@ -29,13 +29,13 @@ struct CaptureTarget {
   static func dimensions(_ size: CGSize, scale: CGFloat) throws -> CGSize {
     guard size.width >= 32, size.height >= 32, size.width.isFinite, size.height.isFinite, scale > 0
     else {
-      throw FilmError("录制区域太小，请重新选择。")
+      throw FilmError(tr("录制区域太小，请重新选择。", "The recording area is too small. Select a larger area."))
     }
     let ratio = min(
       scale, 3840 / max(size.width, size.height), sqrt(8_294_400 / (size.width * size.height)))
     let w = floor(size.width * ratio / 2) * 2
     let h = floor(size.height * ratio / 2) * 2
-    guard min(w, h) >= 32 else { throw FilmError("录屏长宽比超出范围。") }
+    guard min(w, h) >= 32 else { throw FilmError(tr("录屏长宽比超出范围。", "Unsupported aspect ratio.")) }
     return CGSize(width: w, height: h)
   }
   func configuration(_ options: RecordOptions) -> SCStreamConfiguration {
@@ -68,7 +68,7 @@ struct CaptureTarget {
       content.applications.contains(where: {
         $0.processID == ProcessInfo.processInfo.processIdentifier
       })
-    else { throw FilmError("无法从画面排除录制控件，请重试。") }
+    else { throw FilmError(tr("无法从画面排除录制控件，请重试。", "Could not hide the recording controls. Try again.")) }
     let display = try DisplayShot(screen, content: content)
     return CaptureTarget(
       screen: screen, filter: area == nil ? filter : display.filter,
@@ -136,7 +136,7 @@ private final class AudioSink {
     writer = try AVAssetWriter(outputURL: file, fileType: .m4a)
     guard let format = sample.formatDescription,
       let desc = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
-    else { throw FilmError("无效音频格式。") }
+    else { throw FilmError(tr("无效音频格式。", "Invalid audio format.")) }
     let channels = min(2, max(1, Int(desc.mChannelsPerFrame)))
     input = AVAssetWriterInput(
       mediaType: .audio,
@@ -146,9 +146,9 @@ private final class AudioSink {
         AVEncoderBitRateKey: channels * 96000,
       ], sourceFormatHint: format)
     input.expectsMediaDataInRealTime = true
-    guard writer.canAdd(input) else { throw FilmError("无法添加音轨。") }
+    guard writer.canAdd(input) else { throw FilmError(tr("无法添加音轨。", "Could not add audio track.")) }
     writer.add(input)
-    guard writer.startWriting() else { throw writer.error ?? FilmError("音频编码器未就绪。") }
+    guard writer.startWriting() else { throw writer.error ?? FilmError(tr("音频编码器未就绪。", "Audio encoder is not ready.")) }
     writer.startSession(atSourceTime: .zero)
   }
   func append(_ sample: CMSampleBuffer, time: Double) throws {
@@ -156,7 +156,7 @@ private final class AudioSink {
     guard t >= 0, t > last, input.isReadyForMoreMediaData else { return }
     var timing = CMSampleTimingInfo()
     guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else {
-      throw FilmError("声音时间戳无效。")
+      throw FilmError(tr("声音时间戳无效。", "Invalid audio timestamp."))
     }
     timing.presentationTimeStamp = filmTime(t)
     timing.decodeTimeStamp = .invalid
@@ -166,7 +166,7 @@ private final class AudioSink {
         allocator: kCFAllocatorDefault, sampleBuffer: sample, sampleTimingEntryCount: 1,
         sampleTimingArray: &timing, sampleBufferOut: &result) == noErr, let result,
       input.append(result)
-    else { throw writer.error ?? FilmError("音轨写入失败。") }
+    else { throw writer.error ?? FilmError(tr("音轨写入失败。", "Could not write audio track.")) }
     last = t
   }
 }
@@ -228,9 +228,9 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
         kCVPixelBufferIOSurfacePropertiesKey as String: [:],
       ])
     super.init()
-    guard writer.canAdd(input) else { throw FilmError("当前画面不支持视频编码。") }
+    guard writer.canAdd(input) else { throw FilmError(tr("当前画面不支持视频编码。", "Video encoding is unavailable for this content.")) }
     writer.add(input)
-    guard writer.startWriting() else { throw writer.error ?? FilmError("无法开始写入视频。") }
+    guard writer.startWriting() else { throw writer.error ?? FilmError(tr("无法开始写入视频。", "Could not start writing video.")) }
     writer.startSession(atSourceTime: .zero)
   }
 
@@ -245,13 +245,13 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       if #available(macOS 15, *) {
         try main.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
       } else {
-        guard let device = AVCaptureDevice.default(for: .audio) else { throw FilmError("未找到麦克风。") }
+        guard let device = AVCaptureDevice.default(for: .audio) else { throw FilmError(tr("未找到麦克风。", "Microphone not found.")) }
         let session = AVCaptureSession()
         let output = AVCaptureAudioDataOutput()
         let deviceInput = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(deviceInput) else { throw FilmError("麦克风不可用。") }
+        guard session.canAddInput(deviceInput) else { throw FilmError(tr("麦克风不可用。", "Microphone unavailable.")) }
         session.addInput(deviceInput)
-        guard session.canAddOutput(output) else { throw FilmError("无法添加麦克风。") }
+        guard session.canAddOutput(output) else { throw FilmError(tr("无法添加麦克风。", "Could not add microphone.")) }
         output.setSampleBufferDelegate(self, queue: queue)
         session.addOutput(output)
         legacy = session
@@ -283,7 +283,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   }
 
   func stream(_ stream: SCStream, didStopWithError error: Error) {
-    queue.async { [weak self] in self?.interrupt("录制意外中断，已保留可用片段。") }
+    queue.async { [weak self] in self?.interrupt(tr("录制意外中断，已保留可用片段。", "Recording interrupted. Available footage was kept.")) }
   }
   private func interrupt(_ text: String) {
     guard !ended, failure == nil else { return }
@@ -301,7 +301,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
         status != .complete
       {
         if status == .stopped || status == .suspended || status == .blank {
-          interrupt("画面暂不可用，录制已停止。")
+          interrupt(tr("画面暂不可用，录制已停止。", "Image unavailable. Recording stopped."))
         }
         return
       }
@@ -338,17 +338,17 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       try audio[kind]?.append(sample, time: time)
     } catch {
       disabled.insert(kind)
-      warnings.append(kind.title + "录制异常，请检查音轨。")
-      interrupt(kind.title + "中断，已停止录制。")
+      warnings.append(kind.title + tr("录制异常，请检查音轨。", "Recording error. Check the audio tracks."))
+      interrupt(kind.title + tr("中断，已停止录制。", " interrupted. Recording stopped."))
     }
   }
   func push(_ image: CVPixelBuffer, hostTime: Double) throws {
     guard !ended, failure == nil, hostTime.isFinite, clock.pausedAt == nil else { return }
-    guard writer.status == .writing else { throw writer.error ?? FilmError("录制已中断。") }
+    guard writer.status == .writing else { throw writer.error ?? FilmError(tr("录制已中断。", "Recording interrupted.")) }
     guard input.isReadyForMoreMediaData else { return }
     guard CVPixelBufferGetWidth(image) == Int(dimensions.width),
       CVPixelBufferGetHeight(image) == Int(dimensions.height)
-    else { throw FilmError("画面大小改变，录制已停止。") }
+    else { throw FilmError(tr("画面大小改变，录制已停止。", "Frame size changed. Recording stopped.")) }
     // The first verified frame establishes the recording clock for video and audio.
     guard let time = clock.start == nil ? 0 : clock.timestamp(hostTime),
       time > lastTime + 0.0001
@@ -358,7 +358,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       var next: CVPixelBuffer?
       guard let pool = adaptor.pixelBufferPool,
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &next) == kCVReturnSuccess, let next
-      else { throw FilmError("遮挡缓存不足，录制已停止。") }
+      else { throw FilmError(tr("遮挡缓存不足，录制已停止。", "Insufficient redaction buffer. Recording stopped.")) }
       do {
         try guardLayer.render(image, into: next)
       } catch TrackingIssue.unconfirmed {
@@ -373,7 +373,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       frame = next
     }
     guard adaptor.append(frame, withPresentationTime: filmTime(time)) else {
-      throw writer.error ?? FilmError("写入画面失败。")
+      throw writer.error ?? FilmError(tr("写入画面失败。", "Could not write video frame."))
     }
     if holdStart != nil {
       if lastFrame != nil { recoveredGaps += 1 }
@@ -408,15 +408,15 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       for sink in audio.values { sink.writer.cancelWriting() }
       if discard { return nil }
       if holdStart != nil {
-        throw FilmError("第一帧未能定位追踪目标，未录制。请重新框选特征明显的区域，或使用固定打码。")
+        throw FilmError(tr("第一帧未能定位追踪目标，未录制。请重新框选特征明显的区域，或使用固定打码。", "Target missing in the first frame. Recording did not start. Select a distinctive area or use a fixed mask."))
       }
-      throw failure ?? FilmError("没有收到有效画面，请检查窗口是否仍可见。")
+      throw failure ?? FilmError(tr("没有收到有效画面，请检查窗口是否仍可见。", "No frames received. Check that the window is still visible."))
     }
     if recoveredGaps > 0 {
-      warnings.append("追踪恢复了 \(recoveredGaps) 次。重新定位期间画面停留在上一帧，请检查成片和声音。")
+      warnings.append(tr("追踪恢复了 \(recoveredGaps) 次。重新定位期间画面停留在上一帧，请检查成片和声音。", "Tracking recovered \(recoveredGaps) times. The image froze while searching. Check video and audio."))
     }
     if holdStart != nil {
-      warnings.append("停止时追踪目标仍不可见，已裁去末尾未确认的部分。")
+      warnings.append(tr("停止时追踪目标仍不可见，已裁去末尾未确认的部分。", "Tracking was lost at the end. The unverified tail was trimmed."))
     }
     let finalTime = holdStart ?? max(lastTime + 1 / Double(options.fps), end)
     if let lastFrame, finalTime - lastTime > 0.10, input.isReadyForMoreMediaData {
@@ -427,7 +427,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
     writer.endSession(atSourceTime: filmTime(finalTime))
     input.markAsFinished()
     await writer.finishWriting()
-    guard writer.status == .completed else { throw writer.error ?? FilmError("视频写入失败。") }
+    guard writer.status == .completed else { throw writer.error ?? FilmError(tr("视频写入失败。", "Could not write video.")) }
     var tracks = [FilmAudio]()
     for kind in options.sounds {
       if let sink = audio[kind] {
@@ -438,7 +438,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
           continue
         }
       }
-      warnings.append("没有收到" + kind.title + "，请检查音频设备和权限。")
+      warnings.append(tr("没有收到", "No input from ") + kind.title + tr("，请检查音频设备和权限。", ". Check audio devices and permissions."))
     }
     if let failure { warnings.append(failure.localizedDescription) }
     return FilmTake(

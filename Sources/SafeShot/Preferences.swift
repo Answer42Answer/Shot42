@@ -10,7 +10,7 @@ enum Action: Int, CaseIterable, Identifiable {
   static let controls: [Action] = [.pauseFilm, .stopFilm]
   var id: Int { rawValue }
   var title: String {
-    ["区域截图", "窗口截图", "全屏截图", "滚动长截图", "区域录屏", "窗口录屏", "全屏录制", "暂停或继续录制", "停止录制"][id]
+    [tr("区域截图", "Capture Area"), tr("窗口截图", "Capture Window"), tr("全屏截图", "Capture Display"), tr("滚动长截图", "Scroll Capture"), tr("区域录屏", "Record Area"), tr("窗口录屏", "Record Window"), tr("全屏录制", "Record Display"), tr("暂停或继续录制", "Pause or Resume"), tr("停止录制", "Stop Recording")][id]
   }
   var symbol: String {
     [
@@ -28,7 +28,7 @@ struct BindingKey {
   let value: String
   var name: String {
     value.isEmpty
-      ? "未启用"
+      ? tr("未启用", "Disabled")
       : String(value.dropLast()).replacingOccurrences(of: "C", with: "⌃").replacingOccurrences(
         of: "O", with: "⌥"
       ).replacingOccurrences(of: "S", with: "⇧").replacingOccurrences(of: "D", with: "⌘")
@@ -184,6 +184,7 @@ final class HotKeys: ObservableObject {
 
 struct Preferences: View {
   @ObservedObject var keys: HotKeys
+  @ObservedObject var updates: SoftwareUpdates
   let openImage: () -> Void
   let updateDock: (Bool) -> Bool
   let launch: (Action) -> Void
@@ -217,10 +218,11 @@ struct Preferences: View {
   @State var allowed = false
   @State var login = SMAppService.mainApp.status
   @State var loginError = ""
-  let pages = ["通用", "截图", "标注", "安全打码", "快捷键", "快捷预览", "保存与导出", "关于", "录屏"]
+  @AppStorage(Language.key) private var language = "zh-Hans"
+  var pages: [String] { [tr("通用", "General"), tr("截图", "Screenshot"), tr("标注", "Annotations"), tr("安全打码", "Redaction"), tr("快捷键", "Shortcuts"), tr("快捷预览", "Quick Preview"), tr("保存与导出", "Save & Export"), tr("关于", "About"), tr("录屏", "Recording"), tr("水印", "Watermark")] }
   let symbols = [
     "gearshape", "viewfinder", "pencil.tip", "lock.shield", "command", "rectangle.on.rectangle",
-    "square.and.arrow.down", "info.circle", "record.circle",
+    "square.and.arrow.down", "info.circle", "record.circle", "seal",
   ]
   var body: some View {
     NavigationSplitView {
@@ -246,10 +248,10 @@ struct Preferences: View {
           }
         }.padding(.vertical, 8).accessibilityElement(children: .combine).selectionDisabled()
         sidePage(0)
-        Section("创作") {
-          ForEach([1, 8, 2, 3], id: \.self) { sidePage($0) }
+        Section(tr("创作", "Create")) {
+          ForEach([1, 8, 2, 3, 9], id: \.self) { sidePage($0) }
         }
-        Section("工作流程") {
+        Section(tr("工作流程", "Workflow")) {
           ForEach([4, 5, 6], id: \.self) { sidePage($0) }
         }
         Section { sidePage(7) }
@@ -265,32 +267,37 @@ struct Preferences: View {
         case 5: previewPage
         case 6: exportPage
         case 8: recordingPage
+        case 9: SettingsCard(tr("水印", "Watermark"), "seal") { WatermarkSettings() }
         default: aboutPage
         }
       }
-      .id(tab).transition(.opacity)
+      .id("\(tab)-\(language)").transition(.opacity)
       .navigationTitle(pages[tab])
       .toolbar {
         ToolbarItemGroup(placement: .primaryAction) {
           Button {
             launch(.area)
           } label: {
-            Label("截图", systemImage: "viewfinder")
+            Label(tr("截图", "Screenshot"), systemImage: "viewfinder")
           }
-          .help("截图")
+          .help(tr("截图", "Screenshot"))
           Button {
             launch(.recordArea)
           } label: {
-            Label("区域录屏", systemImage: "record.circle")
+            Label(tr("区域录屏", "Record Area"), systemImage: "record.circle")
           }
-          .help("区域录屏")
-          Button(action: openImage) { Label("打开图片", systemImage: "photo") }
-            .help("打开本地图片")
+          .help(tr("区域录屏", "Record Area"))
+          Button(action: openImage) { Label(tr("打开图片", "Open Image"), systemImage: "photo") }
+            .help(tr("打开本地图片", "Open a local image"))
         }
       }
     }
     .navigationSplitViewStyle(.balanced)
     .frame(minWidth: 762, idealWidth: 840, minHeight: 500, idealHeight: 650)
+    .environment(\.locale, Locale(identifier: language))
+    .onChange(of: language) { _, _ in
+      NotificationCenter.default.post(name: .shotLanguageChanged, object: nil)
+    }
     .onAppear { syncStatus() }
     #if DEBUG
       .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ReviewTab"))) { n in
@@ -312,18 +319,19 @@ struct Preferences: View {
     Label(pages[index], systemImage: symbols[index]).tag(index).font(.body).padding(.vertical, 5)
   }
   @ViewBuilder var generalPage: some View {
+    SettingsCard(tr("语言", "Language"), "globe") { LanguagePicker() }
     ThemePicker()
-    SettingsCard("屏幕录制权限", "display") {
+    SettingsCard(tr("屏幕录制权限", "Screen Recording Access"), "display") {
       HStack {
         Label {
-          Text(allowed ? "已允许截取屏幕" : "需要屏幕录制权限")
+          Text(allowed ? tr("已允许截取屏幕", "Screen capture allowed") : tr("需要屏幕录制权限", "Screen recording access required"))
         } icon: {
           Image(systemName: allowed ? "checkmark.circle.fill" : "display")
             .foregroundStyle(allowed ? Color.green : Color.orange)
         }
         Spacer()
         if !allowed {
-          Button("请求权限") {
+          Button(tr("请求权限", "Request Access")) {
             _ = CGRequestScreenCaptureAccess()
             syncStatus()
             if !allowed,
@@ -335,18 +343,18 @@ struct Preferences: View {
             }
           }
         } else {
-          Button("设置快捷键") { tab = 4 }.buttonStyle(.link)
+          Button(tr("设置快捷键", "Set Shortcuts")) { tab = 4 }.buttonStyle(.link)
         }
       }
       if !allowed {
-        Text("授权后请重新打开 Shot42。编辑本地图片无需屏幕权限。")
+        Text(tr("授权后请重新打开 Shot42。编辑本地图片无需屏幕权限。", "Reopen Shot42 after allowing access. Local image editing works without screen access."))
           .foregroundStyle(.secondary).font(.callout)
       }
     }
-    SettingsCard("常用选项", "slider.horizontal.3") {
-      SettingSwitch("截图时悬停高亮窗口", isOn: $snapWindows)
+    SettingsCard(tr("常用选项", "General Options"), "slider.horizontal.3") {
+      SettingSwitch(tr("截图时悬停高亮窗口", "Highlight windows on hover"), isOn: $snapWindows)
       SettingSwitch(
-        "在 Dock 中显示 Shot42",
+        tr("在 Dock 中显示 Shot42", "Show Shot42 in the Dock"),
         isOn: Binding(
           get: { showDock },
           set: { enabled in
@@ -354,13 +362,13 @@ struct Preferences: View {
             if !dockError { showDock = enabled }
           }))
       if dockError {
-        Text("无法更改 Dock 图标，已保留原设置。").foregroundStyle(.secondary)
+        Text(tr("无法更改 Dock 图标，已保留原设置。", "Could not change the Dock icon. Previous setting kept.")).foregroundStyle(.secondary)
       } else if !showDock {
-        Text("仍可从菜单栏打开。若图标被隐藏，再次打开 Shot42 即可回到当前任务或设置。")
+        Text(tr("仍可从菜单栏打开。若图标被隐藏，再次打开 Shot42 即可回到当前任务或设置。", "You can still open Shot42 from the menu bar. If the icon is hidden, reopen Shot42 to return to your task or settings."))
           .font(.callout).foregroundStyle(.secondary)
       }
       SettingSwitch(
-        "登录时启动 Shot42",
+        tr("登录时启动 Shot42", "Open Shot42 at login"),
         isOn: Binding(
           get: { login == .enabled || login == .requiresApproval },
           set: { value in
@@ -377,30 +385,30 @@ struct Preferences: View {
             }
           }))
       if login == .requiresApproval {
-        Button("在登录项中允许…") { SMAppService.openSystemSettingsLoginItems() }
+        Button(tr("在登录项中允许…", "Allow in Login Items…")) { SMAppService.openSystemSettingsLoginItems() }
       }
       if !loginError.isEmpty { Text(loginError).foregroundStyle(.orange) }
     }
   }
   @ViewBuilder var capturePage: some View {
-    SettingsCard("选取方式", "viewfinder") {
-      SettingSwitch("悬停高亮窗口", isOn: $snapWindows)
-      Text(snapWindows ? "单击截取高亮窗口，拖动框选区域。按 Tab 切换重叠窗口。" : "拖动框选区域。也可以用「窗口截图」单独选择窗口。")
+    SettingsCard(tr("选取方式", "Selection"), "viewfinder") {
+      SettingSwitch(tr("悬停高亮窗口", "Highlight windows on hover"), isOn: $snapWindows)
+      Text(snapWindows ? tr("单击截取高亮窗口，拖动框选区域。按 Tab 切换重叠窗口。", "Click to capture a highlighted window or drag to select an area. Press Tab to switch overlapping windows.") : tr("拖动框选区域。也可以用「窗口截图」单独选择窗口。", "Drag to select an area or use Capture Window to choose a window."))
         .font(.callout).foregroundStyle(.secondary)
       Divider()
-      SettingSwitch("显示像素放大镜", isOn: $loupe)
-      SettingSwitch("包含鼠标指针", isOn: $pointer)
-      SettingSwitch("确认截图时自动复制", isOn: $autoCopy)
+      SettingSwitch(tr("显示像素放大镜", "Show pixel magnifier"), isOn: $loupe)
+      SettingSwitch(tr("包含鼠标指针", "Include pointer"), isOn: $pointer)
+      SettingSwitch(tr("确认截图时自动复制", "Copy on confirmation"), isOn: $autoCopy)
       Text(
         autoCopy
           ? (floatCapture
-            ? "调整选区时不复制。完成、保存或贴图时，复制最终画面。"
-            : "已跳过选区确认，截图将直接复制。")
-          : "仅在点「完成」或按 ⌘C 时复制。保存、贴图和拼接长图不会自动复制。"
+            ? tr("调整选区时不复制。完成、保存或贴图时，复制最终画面。", "Adjusting a selection leaves the clipboard alone. Done, Save and Pin copy the finished image.")
+            : tr("已跳过选区确认，截图将直接复制。", "Confirmation is off. Captures are copied immediately."))
+          : tr("仅在点「完成」或按 ⌘C 时复制。保存、贴图和拼接长图不会自动复制。", "Only Done or ⌘C copies the image. Save, Pin and Scroll Capture leave the clipboard alone.")
       )
       .font(.callout).foregroundStyle(.secondary)
     }
-    SettingsCard("开始截图", "camera") {
+    SettingsCard(tr("开始截图", "Start Capture"), "camera") {
       ForEach(Action.shots) { a in
         Button {
           launch(a)
@@ -408,7 +416,7 @@ struct Preferences: View {
           HStack {
             Label(a.title, systemImage: a.symbol)
             Spacer()
-            KeyCap(text: keys.failed.contains(a) ? "快捷键冲突" : BindingKey(value: a.shortcut).name)
+            KeyCap(text: keys.failed.contains(a) ? tr("快捷键冲突", "Shortcut conflict") : BindingKey(value: a.shortcut).name)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
           }.contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -416,98 +424,98 @@ struct Preferences: View {
     }
   }
   @ViewBuilder var annotationPage: some View {
-    SettingsCard("默认工具", "pencil.tip") {
-      SettingSwitch("打开大图编辑时记住上次工具", isOn: $lastTool)
-      SettingRow("颜色") {
-        Picker("颜色", selection: $ink) {
-          ForEach(0..<7, id: \.self) { i in Text(["红", "橙", "绿", "蓝", "紫", "白", "黑"][i]).tag(i) }
+    SettingsCard(tr("默认工具", "Default Tools"), "pencil.tip") {
+      SettingSwitch(tr("打开大图编辑时记住上次工具", "Remember the last tool in the editor"), isOn: $lastTool)
+      SettingRow(tr("颜色", "Color")) {
+        Picker(tr("颜色", "Color"), selection: $ink) {
+          ForEach(0..<7, id: \.self) { i in Text([tr("红", "Red"), tr("橙", "Orange"), tr("绿", "Green"), tr("蓝", "Blue"), tr("紫", "Purple"), tr("白", "White"), tr("黑", "Black")][i]).tag(i) }
         }
       }
-      SettingRow("线条粗细") {
-        Picker("线条粗细", selection: $weight) {
+      SettingRow(tr("线条粗细", "Stroke width")) {
+        Picker(tr("线条粗细", "Stroke width"), selection: $weight) {
           ForEach([2, 3, 5, 8], id: \.self) { Text("\($0) pt").tag($0) }
         }.pickerStyle(.segmented)
       }
-      SettingStepper(title: "字号", unit: "pt", value: $fontSize, range: 10...120)
+      SettingStepper(title: tr("字号", "Font size"), unit: "pt", value: $fontSize, range: 10...120)
     }
-    SettingsCard("编辑提示", "keyboard") {
-      Text("直接拖动标注，拖动控制点调整大小，双击文字修改内容。按 Delete 删除，按住 ⌥ 可在标注上新绘制。")
-      Text("安全遮挡无法拖移或直接删除。如需重画，请使用 ⌘Z 撤销。").foregroundStyle(.secondary)
+    SettingsCard(tr("编辑提示", "Editing Tips"), "keyboard") {
+      Text(tr("直接拖动标注，拖动控制点调整大小，双击文字修改内容。按 Delete 删除，按住 ⌥ 可在标注上新绘制。", "Drag an annotation to move it or its handles to resize. Double-click text to edit. Press Delete to remove it or hold ⌥ to draw over it."))
+      Text(tr("安全遮挡无法拖移或直接删除。如需重画，请使用 ⌘Z 撤销。", "Redactions are locked. Undo with ⌘Z to redraw one.")).foregroundStyle(.secondary)
     }
   }
   @ViewBuilder var privacyPage: some View {
-    SettingsCard("遮挡外观", "square.grid.3x3.fill") {
+    SettingsCard(tr("遮挡外观", "Redaction Appearance"), "square.grid.3x3.fill") {
       MaskSample(mode: mode, step: step, light: light, palette: palette)
-      SettingRow("样式") {
-        Picker("样式", selection: $mode) {
+      SettingRow(tr("样式", "Style")) {
+        Picker(tr("样式", "Style"), selection: $mode) {
           ForEach(Mode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
         }.pickerStyle(.segmented)
       }
-      SettingRow("配色") {
-        Picker("配色", selection: $palette) {
+      SettingRow(tr("配色", "Palette")) {
+        Picker(tr("配色", "Palette"), selection: $palette) {
           ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
         }
       }
-      SettingSwitch("浅色纹理", isOn: $light)
-      SettingStepper(title: "纹理尺寸", unit: "px", value: $step, range: 4...48, step: 2)
+      SettingSwitch(tr("浅色纹理", "Light textures"), isOn: $light)
+      SettingStepper(title: tr("纹理尺寸", "Texture size"), unit: "px", value: $step, range: 4...48, step: 2)
         .disabled(mode == 2 || mode == 3)
     }
-    SettingsCard("隐私保护", "lock.shield") {
-      SettingStepper(title: "保护边距", unit: "pt", value: $pad, range: 0...32)
-      Text("「跟随周围」只参考截图范围内所有遮挡框以外的颜色。色块独立生成，缩小边距只影响新遮挡。")
+    SettingsCard(tr("隐私保护", "Privacy"), "lock.shield") {
+      SettingStepper(title: tr("保护边距", "Safety margin"), unit: "pt", value: $pad, range: 0...32)
+      Text(tr("「跟随周围」只参考截图范围内所有遮挡框以外的颜色。色块独立生成，缩小边距只影响新遮挡。", "Match Surroundings samples only outside all masks in the crop. Tiles are generated independently. Smaller margins apply only to new masks."))
         .font(.callout).foregroundStyle(.secondary)
     }
   }
   @ViewBuilder var previewPage: some View {
-    SettingsCard("确认截图", "rectangle.on.rectangle") {
+    SettingsCard(tr("确认截图", "Confirm Capture"), "rectangle.on.rectangle") {
       SettingSwitch(
-        "保留选区以便调整", isOn: Binding(get: { floatCapture || !autoCopy }, set: { floatCapture = $0 })
+        tr("保留选区以便调整", "Keep selection adjustable"), isOn: Binding(get: { floatCapture || !autoCopy }, set: { floatCapture = $0 })
       ).disabled(!autoCopy)
       Text(
         floatCapture || !autoCopy
-          ? "松开鼠标后，选区外保持暗色。拖动选区调整位置，拖动边角调整大小。点「完成」或按回车复制。"
-          : "松开鼠标后直接复制到剪贴板。" + (preview ? "点击快捷预览可编辑图片。" : "")
+          ? tr("松开鼠标后，选区外保持暗色。拖动选区调整位置，拖动边角调整大小。点「完成」或按回车复制。", "The background stays dimmed. Drag the selection to move or resize it. Click Done or press Return to copy.")
+          : tr("松开鼠标后直接复制到剪贴板。", "Copy to the clipboard on release.") + (preview ? tr("点击快捷预览可编辑图片。", "Click Quick Preview to edit.") : "")
       ).font(.callout).foregroundStyle(.secondary)
     }
-    SettingsCard("快捷预览", "rectangle.inset.bottomright.filled") {
+    SettingsCard(tr("快捷预览", "Quick Preview"), "rectangle.inset.bottomright.filled") {
       SettingSwitch(
-        floatCapture || !autoCopy ? "完成或保存后显示快捷预览" : "复制或保存后显示快捷预览", isOn: $preview)
-      SettingRow("屏幕位置") {
-        Picker("屏幕位置", selection: $corner) {
-          ForEach(0..<4, id: \.self) { i in Text(["左上角", "右上角", "左下角", "右下角"][i]).tag(i) }
+        floatCapture || !autoCopy ? tr("完成或保存后显示快捷预览", "Show preview after confirming or saving") : tr("复制或保存后显示快捷预览", "Show preview after copying or saving"), isOn: $preview)
+      SettingRow(tr("屏幕位置", "Position")) {
+        Picker(tr("屏幕位置", "Position"), selection: $corner) {
+          ForEach(0..<4, id: \.self) { i in Text([tr("左上角", "Top left"), tr("右上角", "Top right"), tr("左下角", "Bottom left"), tr("右下角", "Bottom right")][i]).tag(i) }
         }.pickerStyle(.segmented).disabled(!preview)
       }
-      SettingStepper(title: "停留时间", unit: "秒", value: $seconds, range: 2...60).disabled(!preview)
+      SettingStepper(title: tr("停留时间", "Duration"), unit: tr("秒", "s"), value: $seconds, range: 2...60).disabled(!preview)
       Divider()
-      Text("指针悬停时暂停计时。点击图片继续编辑，或把已处理的 PNG 拖入其他应用。")
+      Text(tr("指针悬停时暂停计时。点击图片继续编辑，或把已处理的 PNG 拖入其他应用。", "Hover to pause the timer. Click to edit or drag the processed PNG into another app."))
         .font(.callout).foregroundStyle(.secondary)
     }
   }
   @ViewBuilder var exportPage: some View {
-    SettingsCard("PNG 文件", "photo") {
-      SettingRow("文件名前缀") {
-        TextField("文件名前缀", text: $prefix).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+    SettingsCard(tr("PNG 文件", "PNG Files"), "photo") {
+      SettingRow(tr("文件名前缀", "Filename prefix")) {
+        TextField(tr("文件名前缀", "Filename prefix"), text: $prefix).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
       }
-      LabeledContent("示例", value: ExportSettings.filename()).foregroundStyle(.secondary).lineLimit(
+      LabeledContent(tr("示例", "Example"), value: ExportSettings.filename()).foregroundStyle(.secondary).lineLimit(
         1)
       HStack {
-        Text("起始目录")
+        Text(tr("起始目录", "Default folder"))
         Spacer()
-        Text(directory.isEmpty ? "上次使用的位置" : URL(fileURLWithPath: directory).lastPathComponent)
+        Text(directory.isEmpty ? tr("上次使用的位置", "Last location") : URL(fileURLWithPath: directory).lastPathComponent)
           .foregroundStyle(.secondary).lineLimit(1).help(directory)
-        Button("选择…") {
+        Button(tr("选择…", "Choose…")) {
           let panel = NSOpenPanel()
           panel.canChooseFiles = false
           panel.canChooseDirectories = true
           panel.canCreateDirectories = true
           if panel.runModal() == .OK, let url = panel.url { directory = url.path }
         }
-        if !directory.isEmpty { Button("重置") { directory = "" } }
+        if !directory.isEmpty { Button(tr("重置", "Reset")) { directory = "" } }
       }
     }
-    SettingsCard("本机处理", "lock.shield") {
-      Label("只在你选择保存时写入图片", systemImage: "internaldrive")
-      Text("复制、保存、拖放和贴图均使用合并后的图像，不携带原图图层或编辑记录。系统剪贴板可能同步到其他设备。").foregroundStyle(.secondary)
+    SettingsCard(tr("本机处理", "On-device Processing"), "lock.shield") {
+      Label(tr("只在你选择保存时写入图片", "Images are saved only when you choose Save"), systemImage: "internaldrive")
+      Text(tr("复制、保存、拖放和贴图均使用合并后的图像，不携带原图图层或编辑记录。系统剪贴板可能同步到其他设备。", "Copy, Save, drag and pin use flattened images without original layers or edit history. The system clipboard can sync across devices.")).foregroundStyle(.secondary)
     }
   }
   var aboutPage: some View {
@@ -515,14 +523,24 @@ struct Preferences: View {
       VStack(spacing: 12) {
         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 100, height: 100)
         Text(ShotBrand.name).font(.title.bold())
-        Text("随心截取，只分享你想分享的。")
+        Text(tr("随心截取，只分享你想分享的。", "Capture freely. Share only what you choose."))
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
           as? String,
           let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         {
-          Text("版本 \(version)（\(build)）").font(.callout).foregroundStyle(.secondary)
+          Text(tr("版本 \(version)（\(build)）", "Version \(version) (\(build))")).font(.callout).foregroundStyle(.secondary)
         }
-        Text("Answer42 · 答案42").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        Button(action: updates.check) {
+          Label(updates.title, systemImage: "arrow.triangle.2.circlepath")
+        }
+        .buttonStyle(.borderedProminent).controlSize(.large)
+        .disabled(!updates.canCheck)
+        Toggle(tr("每天自动检查更新", "Automatically check for updates daily"),
+               isOn: Binding(get: { updates.checksAutomatically }, set: updates.enableAutomaticChecks))
+          .toggleStyle(.switch).controlSize(.small)
+        Text(tr("由你确认后再下载和重启安装。", "You decide when to download and restart to install."))
+          .font(.caption).foregroundStyle(.secondary)
+        Text(tr("Answer42 · 答案42", "Answer42")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
       }.padding(24).frame(maxWidth: .infinity)
     }
   }
@@ -532,7 +550,7 @@ struct Preferences: View {
   @ViewBuilder var shortcutPage: some View {
     ForEach([Action.shots, Action.movies + Action.controls], id: \.self) { items in
       SettingsCard(
-        items == Action.shots ? "截图" : "录屏", items == Action.shots ? "viewfinder" : "record.circle"
+        items == Action.shots ? tr("截图", "Screenshot") : tr("录屏", "Recording"), items == Action.shots ? "viewfinder" : "record.circle"
       ) {
         ForEach(items) { a in
           HStack {
@@ -550,17 +568,17 @@ struct Preferences: View {
             Button {
               record(a)
             } label: {
-              KeyCap(text: listening == a ? "按下组合键…" : BindingKey(value: a.shortcut).name)
+              KeyCap(text: listening == a ? tr("按下组合键…", "Press a shortcut…") : BindingKey(value: a.shortcut).name)
                 .overlay(
                   RoundedRectangle(cornerRadius: 6).strokeBorder(
                     irisInk, lineWidth: listening == a ? 1.5 : 0))
-            }.buttonStyle(.plain).accessibilityLabel("更改" + a.title + "快捷键")
+            }.buttonStyle(.plain).accessibilityLabel(tr("更改\(a.title)快捷键", "Change \(a.title) shortcut"))
             Button {
               stop()
               keys.set(a, "")
             } label: {
               Image(systemName: "xmark.circle")
-            }.buttonStyle(.plain).help("停用")
+            }.buttonStyle(.plain).help(tr("停用", "Disable"))
           }
         }
       }
@@ -571,15 +589,15 @@ struct Preferences: View {
           Text(warning).font(.callout).foregroundStyle(.orange)
             .fixedSize(horizontal: false, vertical: true)
         } else {
-          Text("点击组合键后，按 ⌘、⌥ 或 ⌃ 加字母或数字。按 Esc 取消。")
+          Text(tr("点击组合键后，按 ⌘、⌥ 或 ⌃ 加字母或数字。按 Esc 取消。", "Click a shortcut, then press ⌘, ⌥ or ⌃ with a letter or number. Press Esc to cancel."))
             .font(.callout).foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
-        Button("恢复默认快捷键") {
+        Button(tr("恢复默认快捷键", "Restore Default Shortcuts")) {
           stop()
           if let conflict = keys.restoreDefaults() {
             let key = BindingKey(value: conflict.suggested).name
-            warning = "「\(conflict.title)」的 \(key) 不可用。已保留原设置。"
+            warning = tr("「\(conflict.title)」的 \(key) 不可用。已保留原设置。", "\(key) is unavailable for \(conflict.title). Previous settings kept.")
           }
         }.fixedSize()
       }
@@ -604,18 +622,18 @@ struct Preferences: View {
       }
       guard let v = BindingKey.read(e) else {
         warningAction = a
-        warning = "请加上 ⌘、⌥ 或 ⌃，再按字母或数字。"
+        warning = tr("请加上 ⌘、⌥ 或 ⌃，再按字母或数字。", "Press ⌘, ⌥ or ⌃ with a letter or number.")
         return nil
       }
       stop()
       if !keys.set(a, v) {
         warningAction = a
         if let other = Action.allCases.first(where: { $0 != a && $0.shortcut == v }) {
-          warning = "已用于「\(other.title)」，请换一个组合键。"
+          warning = tr("已用于「\(other.title)」，请换一个组合键。", "Already assigned to \(other.title). Choose a different shortcut.")
         } else if BindingKey(value: v).reserved {
-          warning = "这是系统或编辑器的保留快捷键。"
+          warning = tr("这是系统或编辑器的保留快捷键。", "Reserved by macOS or the editor.")
         } else {
-          warning = "组合键不可用，已保留原快捷键。"
+          warning = tr("组合键不可用，已保留原快捷键。", "Shortcut unavailable. Previous shortcut kept.")
         }
       }
       return nil
@@ -636,10 +654,10 @@ struct MaskSample: View {
       }
       Text("@example.com").font(.system(size: 14, weight: .medium))
       Spacer()
-      Text("效果预览").font(.caption).foregroundStyle(.secondary)
+      Text(tr("效果预览", "Preview")).font(.caption).foregroundStyle(.secondary)
     }
     .padding(14).background(Color(nsColor: background), in: RoundedRectangle(cornerRadius: 12))
-    .accessibilityElement(children: .ignore).accessibilityLabel("邮箱打码示例")
+    .accessibilityElement(children: .ignore).accessibilityLabel(tr("邮箱打码示例", "Email redaction example"))
   }
   private func preview(on color: NSColor) throws -> CGImage {
     let source = try Raster(288, 76)

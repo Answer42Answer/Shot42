@@ -10,13 +10,13 @@
 
 ## 本地构建
 
-SwiftPM 工程，最低部署目标 macOS 14，建议 Xcode 26 或更高版本。在本机使用 Xcode 27.2。没有第三方 Swift 依赖。双击 `Run Shot42.command` 或执行以下入口。日常使用直接打开已构建的 App，无需每次编译。
+SwiftPM 工程，最低部署目标 macOS 14，建议 Xcode 26 或更高版本。在本机使用 Xcode 27.2。SwiftPM 会从 GitHub 下载固定版本的 Sparkle 更新框架并校验 SHA-256。双击 `Run Shot42.command` 或执行以下入口。日常使用直接打开已构建的 App，无需每次编译。
 
 ```sh
 ./script/build_and_run.sh --verify
 ```
 
-脚本依次运行 C 回归、XCTest 和 Release 构建，正常退出本目录中旧版本，打包图标与 Info.plist，签名并校验启动进程。若有编辑或贴图任务，先保留或完成任务。可选参数包括 `--build-only`、`--settings`、`--logs`、`--debug` 和主动发起系统权限请求的 `--request-access`。Codex 的 Run 动作使用同一脚本。
+脚本依次运行 C 回归、XCTest 和 Release 构建，嵌入并签名 Sparkle，正常退出本目录中旧版本，打包图标与 Info.plist，签名并校验启动进程。若有编辑或贴图任务，先保留或完成任务。可选参数包括 `--build-only`、`--settings`、`--logs`、`--debug` 和主动发起系统权限请求的 `--request-access`。Codex 的 Run 动作使用同一脚本。
 
 本机采用 Apple Development 开发签名，未公证，供本机验收。登录启动默认关闭。构建脚本先签名并校验候选包，确认它满足原包的签名要求后再正常退出旧进程并替换。已有编辑任务时可以取消退出。不要将其他证书或临时签名直接覆盖已授权的构建。
 

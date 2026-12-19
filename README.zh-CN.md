@@ -7,28 +7,47 @@
 </h1>
 
 <p align="center">
-  <strong>Shot42 是一款内置隐私打码功能的 Mac 原生截图与录屏工具。</strong><br>
-  把整篇文章截成长图，贴一张参考图，或剪一段操作演示。图片和视频都在本机处理。
+  <strong>在 Mac 上截图、录屏和打码，在 iPhone 上拼长图、做标注。</strong><br>
+  图片和视频都在本机处理。<a href="iOS/README.md">了解 iPhone 版 →</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/Shot42/releases/download/v0.4.2/Shot42-0.4.2-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.2 Mac 版（DMG）"></a>
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.3/Shot42-0.4.3-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.3 Mac 版（DMG）"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/Shot42/releases/tag/v0.4.2">v0.4.2 内测版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中文界面
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.3">v0.4.3 内测版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
 </p>
+
+## 在 Mac 上安装
+
+已安装 [Homebrew](https://brew.sh/) 的用户可以打开「终端」，运行下面的命令。安装包来自[公开分发仓库](https://github.com/Answer42Answer/homebrew-shot42)，无需登录 GitHub。
+
+```sh
+brew install --cask answer42answer/shot42/shot42
+```
+
+也可以点击上方按钮下载 DMG，把 **Shot42** 拖入「应用程序」，再从那里打开。
+
+### 在客户端内更新
+
+1. 点击 **Shot42 → 检查更新…**，或点菜单栏的 Shot42 图标，选择「检查更新…」。
+2. 有新版本时，确认下载。保存好手头的工作后，选择安装并重启。
+
+需要更新提醒时，在 **设置 → 关于** 开启「每天自动检查更新」。这项功能默认关闭，开启后仍由你决定何时安装。
+
+**还在使用 0.4.2 或更早版本？** 先退出旧版，通过 DMG 手动安装一次 0.4.3 或更高版本，之后就能在客户端内更新。
 
 <details>
-<summary><strong>安装与权限设置</strong></summary>
+<summary><strong>偏好设置与权限</strong></summary>
 
-请先登录有此私有仓库访问权限的 GitHub 账号。从 Safe Shot 升级时，请先退出旧版。打开 DMG，把 **Shot42** 拖到「应用程序」，再从那里启动。原有设置和自定义快捷键都会保留。
+从 Safe Shot 升级时，原有设置和自定义快捷键都会保留。
 
 首次截图或录屏时，按系统提示允许屏幕录制。需要录制讲解时再授权麦克风。直接打开本地图片做标注，无需屏幕录制权限。
 
 </details>
 
-内测版使用 Apple Development 开发签名，未经 Apple 公证，首次打开可能被 macOS 拦截。[查看 Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)
+公开预览版使用临时签名，未经 Apple 公证。macOS 可能阻止首次打开，升级后也可能需要重新授权。[查看 Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)
 
 ## 把航班号发给朋友，遮住乘客姓名
 
@@ -62,9 +81,15 @@
 
 截图、录屏和录制控制的快捷键都可以在「**设置 → 快捷键**」里修改。
 
+## iPhone 版 Shot42
+
+在相册里滑选多张图片，点「自动长截图」去掉重复区域。也可以选择纵向或横向拼接，点接缝分别拖动两侧图片，手动对齐。分享前，直接在图上涂抹打码、输入文字或添加水印。
+
+iPhone 应用和「照片」分享扩展支持 iOS 17 及更高版本，目前通过 [Xcode 工程](iOS/Shot42.xcodeproj) 构建安装。[查看手机版使用与构建说明](iOS/README.md)。
+
 ---
 
 <p align="center">
-  <a href="Docs/Guide.zh-CN.md">完整使用指南</a> &nbsp;·&nbsp; <a href="Docs/Development.md">开发与发布</a> &nbsp;·&nbsp; <a href="https://github.com/Answer42Answer/Shot42/releases">历史版本</a><br>
+  <a href="Docs/Guide.zh-CN.md">完整使用指南</a> &nbsp;·&nbsp; <a href="Docs/Development.md">开发与发布</a> &nbsp;·&nbsp; <a href="https://github.com/Answer42Answer/homebrew-shot42/releases">历史版本</a><br>
   <sub>答案42 · Answer42</sub>
 </p>

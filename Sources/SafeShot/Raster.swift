@@ -1,31 +1,39 @@
+#if os(iOS)
+import UIKit
+typealias ShotColor = UIColor
+typealias ShotFont = UIFont
+#else
 import AppKit
-import ImageIO
 import Pixels
+typealias ShotColor = NSColor
+typealias ShotFont = NSFont
+#endif
+import ImageIO
 import UniformTypeIdentifiers
 
 enum ShotError: LocalizedError {
   case render, permission, lost, large, paste
   var errorDescription: String? {
     switch self {
-    case .render: return "无法安全绘制这张图片，已停止导出。"
+    case .render: return tr("无法安全绘制这张图片，已停止导出。", "Could not render safely. Export stopped.")
     case .permission:
-      return "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Shot42，然后重新打开。若开关已开启仍无效，请移除旧条目并重新添加当前应用。"
-    case .lost: return "没有找到目标窗口或屏幕。请重新截图。"
-    case .large: return "图像过大，请缩小范围或分段截图。"
-    case .paste: return "剪贴板暂不可用，请重试。"
+      return tr("请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Shot42，然后重新打开。若开关已开启仍无效，请移除旧条目并重新添加当前应用。", "Allow Shot42 in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app. If access is already on, remove the old entry and add this copy.")
+    case .lost: return tr("没有找到目标窗口或屏幕。请重新截图。", "Window or display unavailable. Try another capture.")
+    case .large: return tr("图像过大，请缩小范围或分段截图。", "Image too large. Choose a smaller area or split the capture.")
+    case .paste: return tr("剪贴板暂不可用，请重试。", "Clipboard unavailable. Try again.")
     }
   }
 }
 
 enum Mode: Int, CaseIterable {
   case pixel, frost, solid, noise, stripe
-  var label: String { ["像素", "柔雾", "纯色", "颗粒", "斜纹"][rawValue] }
+  var label: String { [tr("像素", "Pixel"), tr("柔雾", "Mist"), tr("纯色", "Solid"), tr("颗粒", "Grain"), tr("斜纹", "Stripe")][rawValue] }
 }
 enum Palette: Int, CaseIterable {
   case surround = 4
   case iris = 0
   case graphite, sea, amber
-  var name: String { ["紫罗兰", "石墨", "海蓝", "琥珀", "跟随周围"][rawValue] }
+  var name: String { [tr("紫罗兰", "Iris"), tr("石墨", "Graphite"), tr("海蓝", "Ocean"), tr("琥珀", "Amber"), tr("跟随周围", "Match surroundings")][rawValue] }
 }
 
 struct Mask: Equatable {
@@ -55,17 +63,18 @@ enum Tool: String, CaseIterable {
       "highlighter", "1.circle", "t.square", "square.grid.3x3.fill",
     ][index]
   }
-  var title: String { ["选区", "矩形", "椭圆", "箭头", "直线", "画笔", "高亮", "编号", "文字", "安全打码"][index] }
+  var title: String { [tr("选区", "Select"), tr("矩形", "Rectangle"), tr("椭圆", "Ellipse"), tr("箭头", "Arrow"), tr("直线", "Line"), tr("画笔", "Pen"), tr("高亮", "Highlight"), tr("编号", "Number"), tr("文字", "Text"), tr("安全打码", "Redaction")][index] }
   var key: String { ["v", "r", "o", "a", "l", "p", "h", "n", "t", "m"][index] }
 }
 struct Mark: Equatable {
   var tool: Tool
   var points: [CGPoint]
   var width: CGFloat
-  var color: NSColor
+  var color: ShotColor
   var text = ""
   var mask = Mask()
   var fontSize: CGFloat = 20
+  var brush = false
   var box: CGRect {
     let p = points[0]
     let q = points.last!
@@ -95,6 +104,16 @@ struct Mark: Equatable {
     var t = CGAffineTransform(translationX: p.x, y: p.y).rotated(by: atan2(q.y - p.y, q.x - p.x))
     return path.copy(using: &t) ?? CGMutablePath()
   }
+  private var badgeInk: ShotColor {
+    #if os(iOS)
+    var brightness: CGFloat = 0, saturation: CGFloat = 1
+    color.getHue(nil, saturation: &saturation, brightness: &brightness, alpha: nil)
+    return brightness > 0.95 && saturation < 0.2 ? .black : .white
+    #else
+    let rgb = color.usingColorSpace(.sRGB)
+    return (rgb?.brightnessComponent ?? 0) > 0.95 && (rgb?.saturationComponent ?? 1) < 0.2 ? .black : .white
+    #endif
+  }
   func paint(_ c: CGContext) {
     let p = points[0]
     let q = points.last!
@@ -123,14 +142,11 @@ struct Mark: Equatable {
       c.fill(box)
     case .number, .text:
       let isBadge = tool == .number
-      let font = NSFont.systemFont(
+      let font = ShotFont.systemFont(
         ofSize: isBadge ? max(10, fontSize * 0.8) : fontSize, weight: .semibold)
       let attrs: [NSAttributedString.Key: Any] = [
         .font: font,
-        .foregroundColor: isBadge
-          ? (color.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 > 0.95
-            && (color.usingColorSpace(.sRGB)?.saturationComponent ?? 1) < 0.2
-            ? NSColor.black : NSColor.white) : color,
+        .foregroundColor: isBadge ? badgeInk : color,
       ]
       let label = text as NSString
       let size = label.size(withAttributes: attrs)
@@ -141,10 +157,16 @@ struct Mark: Equatable {
           in: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2))
         origin = CGPoint(x: p.x - size.width / 2, y: p.y - size.height / 2)
       }
+      #if os(iOS)
+      UIGraphicsPushContext(c)
+      label.draw(at: origin, withAttributes: attrs)
+      UIGraphicsPopContext()
+      #else
       NSGraphicsContext.saveGraphicsState()
       NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
       label.draw(at: origin, withAttributes: attrs)
       NSGraphicsContext.restoreGraphicsState()
+      #endif
     default: break
     }
   }
@@ -207,8 +229,9 @@ final class Raster {
       marks.allSatisfy({ mark in
         !mark.points.isEmpty && mark.points.allSatisfy { $0.x.isFinite && $0.y.isFinite }
           && (mark.tool != .mask
-            || (mark.points.count == 2 && !mark.box.isEmpty
-              && mark.mask.pad.isFinite && mark.mask.pad >= 0 && mark.box.intersects(crop)))
+            || (mark.mask.pad.isFinite && mark.mask.pad >= 0 &&
+                (mark.brush ? mark.width.isFinite && mark.width > 0 :
+                  mark.points.count == 2 && !mark.box.isEmpty && mark.box.intersects(crop))))
       })
     else { throw ShotError.render }
     let region = crop.applying(.init(scaleX: scale, y: scale)).integral.intersection(
@@ -219,9 +242,20 @@ final class Raster {
     func coverAll() throws {
       for patch in covers {
         guard !patch.area.isNull, !patch.area.isEmpty else { throw ShotError.render }
-        try out.cover(
-          patch.area.offsetBy(dx: -region.minX, dy: -region.minY),
-          patch.mask, tones: patch.tones)
+        if let stroke = patch.stroke {
+          let tile = try patch.texture()
+          let context = out.context
+          context.saveGState()
+          context.translateBy(x: -region.minX, y: region.maxY)
+          context.scaleBy(x: 1, y: -1)
+          stroke.fill(context, tile: tile)
+          context.restoreGState()
+          context.flush()
+        } else {
+          try out.cover(
+            patch.area.offsetBy(dx: -region.minX, dy: -region.minY),
+            patch.mask, tones: patch.tones)
+        }
       }
     }
     // Discard covered source pixels before any annotation can sample the bitmap.
@@ -233,7 +267,7 @@ final class Raster {
     c.scaleBy(x: scale, y: -scale)
     for mark in marks where mark.tool != .mask { mark.paint(c) }
     c.restoreGState()
-    // Last writer always wins. No interpolation, alpha blending or rounded edges.
+    // Last writer always wins. Use only opaque replacement pixels.
     c.flush()
     try coverAll()
     return try out.image()
