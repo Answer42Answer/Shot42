@@ -41,6 +41,7 @@ enum DockIcon {
 final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   var item: NSStatusItem!
   lazy var movies = MovieController(owner: self)
+  lazy var permissionGuide = PermissionGuideController()
   let keys = HotKeys()
   let updates = SoftwareUpdates()
   var settings: NSWindow?
@@ -113,15 +114,24 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     keys.start()
     updates.start { [weak self] in self?.hasActiveWork ?? true }
     let request = CommandLine.arguments.contains("--request-access")
+    let showGuide = CommandLine.arguments.contains("--permission-guide")
     if !UserDefaults.standard.bool(forKey: "introduced")
       || CommandLine.arguments.contains("--settings") || request
     {
       showSettings()
       UserDefaults.standard.set(true, forKey: "introduced")
       if request && !CGPreflightScreenCaptureAccess() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
           _ = CGRequestScreenCaptureAccess()
+          guard let self, !CGPreflightScreenCaptureAccess() else { return }
+          self.permissionGuide.show(on: self.currentScreen, openSettings: true)
         }
+      }
+    }
+    if showGuide {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        guard let self else { return }
+        self.permissionGuide.show(on: self.currentScreen, openSettings: false)
       }
     }
   }
@@ -286,7 +296,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if creating {
       let view = Preferences(
         keys: keys, updates: updates, openImage: { [weak self] in self?.openImage() },
-        updateDock: { [weak self] in self?.setDockVisible($0) ?? false }
+        updateDock: { [weak self] in self?.setDockVisible($0) ?? false },
+        openPermissionGuide: { [weak self] in
+          guard let self else { return }
+          self.permissionGuide.show(on: self.currentScreen, openSettings: true)
+        }
       ) { [weak self] a in self?.begin(a) }
       let w = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 840, height: 650),
@@ -368,23 +382,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     edit(image)
   }
   func report(_ error: Error) {
+    if case ShotError.permission = error {
+      permissionGuide.show(on: currentScreen, openSettings: true)
+      return
+    }
     NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.messageText = ShotBrand.name
     alert.informativeText = error.localizedDescription
     alert.window.level = .popUpMenu
-    if case ShotError.permission = error {
-      alert.addButton(withTitle: tr("打开系统设置", "Open System Settings"))
-      alert.addButton(withTitle: tr("取消", "Cancel"))
-      if alert.runModal() == .alertFirstButtonReturn,
-        let url = URL(
-          string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-      {
-        NSWorkspace.shared.open(url)
-      }
-    } else {
-      alert.runModal()
-    }
+    alert.runModal()
   }
   func begin(_ a: Action, fromShortcut: Bool = false) {
     if Action.controls.contains(a) {

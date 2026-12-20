@@ -187,6 +187,7 @@ struct Preferences: View {
   @ObservedObject var updates: SoftwareUpdates
   let openImage: () -> Void
   let updateDock: (Bool) -> Bool
+  var openPermissionGuide: () -> Void = {}
   let launch: (Action) -> Void
   @AppStorage(DockIcon.key) private var showDock = true
   @State private var dockError = false
@@ -307,6 +308,9 @@ struct Preferences: View {
     .onDisappear { stop() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in syncStatus() }
+    .onReceive(
+      NotificationCenter.default.publisher(for: PermissionGuideController.permissionChangedNotification)
+    ) { _ in syncStatus() }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
       stop()
     }
@@ -331,23 +335,20 @@ struct Preferences: View {
         }
         Spacer()
         if !allowed {
-          Button(tr("请求权限", "Request Access")) {
+          Button(tr("拖拽授权引导", "Guided Setup")) {
             _ = CGRequestScreenCaptureAccess()
             syncStatus()
-            if !allowed,
-              let url = URL(
-                string:
-                  "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-            {
-              NSWorkspace.shared.open(url)
+            if !allowed {
+              openPermissionGuide()
             }
           }
+          .mainAction()
         } else {
           Button(tr("设置快捷键", "Set Shortcuts")) { tab = 4 }.buttonStyle(.link)
         }
       }
       if !allowed {
-        Text(tr("授权后请重新打开 Shot42。编辑本地图片无需屏幕权限。", "Reopen Shot42 after allowing access. Local image editing works without screen access."))
+        Text(tr("将悬浮引导中的 Shot42 图标直接拖入系统设置列表即可完成授权，无需点「+」查找应用。编辑本地图片无需屏幕权限。", "Drag the Shot42 icon from the floating guide into System Settings—no need to browse with +. Local image editing works without screen access."))
           .foregroundStyle(.secondary).font(.callout)
       }
     }

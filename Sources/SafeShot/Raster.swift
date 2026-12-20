@@ -17,7 +17,7 @@ enum ShotError: LocalizedError {
     switch self {
     case .render: return tr("无法安全绘制这张图片，已停止导出。", "Could not render safely. Export stopped.")
     case .permission:
-      return tr("请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Shot42，然后重新打开。若开关已开启仍无效，请移除旧条目并重新添加当前应用。", "Allow Shot42 in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app. If access is already on, remove the old entry and add this copy.")
+      return tr("请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中将 Shot42 拖入列表完成授权，然后重新打开 Shot42。", "Drag Shot42 into System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Shot42.")
     case .lost: return tr("没有找到目标窗口或屏幕。请重新截图。", "Window or display unavailable. Try another capture.")
     case .large: return tr("图像过大，请缩小范围或分段截图。", "Image too large. Choose a smaller area or split the capture.")
     case .paste: return tr("剪贴板暂不可用，请重试。", "Clipboard unavailable. Try again.")
