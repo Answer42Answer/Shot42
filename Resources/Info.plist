@@ -12,6 +12,7 @@
 <key>CFBundleVersion</key><string>46</string>
 <key>SUFeedURL</key><string>https://raw.githubusercontent.com/Answer42Answer/homebrew-shot42/main/appcast.xml</string>
 <key>Shot42AlternateFeedURL</key><string>https://answer42answer.github.io/homebrew-shot42/appcast.xml</string>
+<key>Shot42MirrorFeedURL</key><string>https://answer42.oss-cn-shanghai.aliyuncs.com/shot42/appcast.xml</string>
 <key>SUPublicEDKey</key><string>WYwthLOlhu8acwMP5UCYJoxRmMcrcgCav6oEh2AMo2I=</string>
 <key>SURequireSignedFeed</key><true/>
 <key>SURequireFeedBundleIdentifier</key><true/>

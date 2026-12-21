@@ -8,6 +8,8 @@ enum ShotBrand {
   static let githubURL = URL(string: "https://github.com/Answer42Answer/Shot42")!
   static let releasesURL = URL(
     string: "https://github.com/Answer42Answer/homebrew-shot42/releases/latest")!
+  static let ossMirrorBaseURL = URL(
+    string: "https://answer42.oss-cn-shanghai.aliyuncs.com/shot42/")!
 
   // The menu bar uses a single-colour drawing with wider gaps at 18 pt.
   static let menuIcon: NSImage? = {

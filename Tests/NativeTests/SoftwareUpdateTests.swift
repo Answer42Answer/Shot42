@@ -70,11 +70,27 @@ final class SoftwareUpdateTests: XCTestCase {
       string:
         "https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.15/Shot42-0.4.15-macOS-arm64.dmg"
     )!
+    let validOSS = URL(
+      string: "https://answer42.oss-cn-shanghai.aliyuncs.com/shot42/Shot42-0.4.16-macOS-arm64.dmg"
+    )!
     XCTAssertEqual(SoftwareUpdates.validatedBrowserDownloadURL(valid), valid)
+    XCTAssertEqual(SoftwareUpdates.validatedBrowserDownloadURL(validOSS), validOSS)
     XCTAssertEqual(SoftwareUpdates.validatedBrowserDownloadURL(nil), ShotBrand.releasesURL)
     XCTAssertEqual(
       SoftwareUpdates.validatedBrowserDownloadURL(
         URL(string: "http://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.15/a.dmg")),
+      ShotBrand.releasesURL)
+    XCTAssertEqual(
+      SoftwareUpdates.validatedBrowserDownloadURL(
+        URL(string: "http://answer42.oss-cn-shanghai.aliyuncs.com/shot42/Shot42-0.4.16-macOS-arm64.dmg")),
+      ShotBrand.releasesURL)
+    XCTAssertEqual(
+      SoftwareUpdates.validatedBrowserDownloadURL(
+        URL(string: "https://answer42.oss-cn-shanghai.aliyuncs.com/other/Shot42-0.4.16-macOS-arm64.dmg")),
+      ShotBrand.releasesURL)
+    XCTAssertEqual(
+      SoftwareUpdates.validatedBrowserDownloadURL(
+        URL(string: "https://answer42.oss-cn-shanghai.aliyuncs.com/shot42/evil.pkg")),
       ShotBrand.releasesURL)
     XCTAssertEqual(
       SoftwareUpdates.validatedBrowserDownloadURL(
@@ -84,6 +100,35 @@ final class SoftwareUpdateTests: XCTestCase {
       SoftwareUpdates.validatedBrowserDownloadURL(
         URL(string: "https://github.com/other/repo/releases/download/v1.0.0/a.dmg")),
       ShotBrand.releasesURL)
+  }
+
+  func testOSSMirrorURLDerivationAndFeedOrdering() {
+    let gh = URL(
+      string:
+        "https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.16/Shot42-0.4.16-macOS-arm64.dmg"
+    )!
+    XCTAssertEqual(
+      SoftwareUpdates.ossMirrorDownloadURL(for: gh),
+      URL(string: "https://answer42.oss-cn-shanghai.aliyuncs.com/shot42/Shot42-0.4.16-macOS-arm64.dmg"))
+    XCTAssertNil(
+      SoftwareUpdates.ossMirrorDownloadURL(
+        for: URL(string: "https://github.com/Answer42Answer/homebrew-shot42/releases/latest")))
+    XCTAssertNil(
+      SoftwareUpdates.ossMirrorDownloadURL(
+        for: URL(string: "https://evil.example.com/Shot42-0.4.16-macOS-arm64.dmg")))
+
+    let p = "https://raw.githubusercontent.com/Answer42Answer/homebrew-shot42/main/appcast.xml"
+    let a = "https://answer42answer.github.io/homebrew-shot42/appcast.xml"
+    let m = "https://answer42.oss-cn-shanghai.aliyuncs.com/shot42/appcast.xml"
+    XCTAssertEqual(
+      SoftwareUpdates.orderedFeeds(primary: p, alternate: a, mirror: m, preferMirror: false),
+      [p, a, m])
+    XCTAssertEqual(
+      SoftwareUpdates.orderedFeeds(primary: p, alternate: a, mirror: m, preferMirror: true),
+      [m, p, a])
+    XCTAssertEqual(
+      SoftwareUpdates.orderedFeeds(primary: p, alternate: p, mirror: m, preferMirror: false),
+      [p, m])
   }
 
   func testUserCancellationDetection() {

@@ -27,6 +27,8 @@ With [Homebrew](https://brew.sh/) installed, run this command in Terminal. It in
 brew install --cask answer42answer/shot42/shot42
 # Update to the latest version via Homebrew:
 brew update && brew upgrade --cask --greedy answer42answer/shot42/shot42
+# If GitHub release downloads are slow or unstable, use the Aliyun OSS mirror fallback (same SHA-256 check):
+HOMEBREW_SHOT42_MIRROR=oss brew update && HOMEBREW_SHOT42_MIRROR=oss brew upgrade --cask --greedy answer42answer/shot42/shot42
 ```
 
 Prefer the DMG? Use the download button above, drag **Shot42** to **Applications**, then open it from there.

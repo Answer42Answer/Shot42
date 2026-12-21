@@ -13,11 +13,14 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
   private var updater: SPUUpdater?
   private var deadline: Task<Void, Never>?
   private var pendingFailure: UpdateCheckFailure?
-  private var firstFailure: UpdateCheckFailure?
+  private var feedAttemptIndex = 0
+  private var attemptFailures: [(url: String, failure: UpdateCheckFailure)] = []
+  private var preferMirrorForNextCheck = false
   private var latestDownloadURL: URL?
-  private var pendingDownloadFailure: (failure: UpdateCheckFailure, url: URL)?
+  private var pendingDownloadFailure: (failure: UpdateCheckFailure, url: URL, autoMirror: Bool)?
   private let primary = Bundle.main.infoDictionary?["SUFeedURL"] as? String
   private let alternate = Bundle.main.infoDictionary?["Shot42AlternateFeedURL"] as? String
+  private let mirror = Bundle.main.infoDictionary?["Shot42MirrorFeedURL"] as? String
   private var hasActiveWork: () -> Bool = { false }
 
   func start(hasActiveWork: @escaping () -> Bool) {
@@ -61,8 +64,28 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
     updater.checkForUpdates()
   }
 
+  nonisolated static func orderedFeeds(
+    primary: String?, alternate: String?, mirror: String?, preferMirror: Bool
+  ) -> [String] {
+    let raw = preferMirror ? [mirror, primary, alternate] : [primary, alternate, mirror]
+    var result: [String] = []
+    for entry in raw {
+      guard let entry, !entry.isEmpty, !result.contains(entry) else { continue }
+      result.append(entry)
+    }
+    return result
+  }
+
+  private func currentFeeds() -> [String] {
+    Self.orderedFeeds(
+      primary: primary, alternate: alternate, mirror: mirror,
+      preferMirror: preferMirrorForNextCheck)
+  }
+
   func feedURLString(for updater: SPUUpdater) -> String? {
-    firstFailure == nil ? primary : alternate
+    let feeds = currentFeeds()
+    guard !feeds.isEmpty else { return nil }
+    return feeds[min(feedAttemptIndex, feeds.count - 1)]
   }
 
   // A deadline only applies while Sparkle is fetching a user-requested feed.
@@ -79,26 +102,57 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
     }
   }
 
-  fileprivate func endCheck() {
+  fileprivate func endCheck(resetMirror: Bool = false) {
     deadline?.cancel()
     deadline = nil
     pendingFailure = nil
-    firstFailure = nil
+    feedAttemptIndex = 0
+    attemptFailures.removeAll()
+    if resetMirror { preferMirrorForNextCheck = false }
   }
 
   func updater(_ updater: SPUUpdater, didFinishLoading appcast: SUAppcast) {
-    endCheck()
+    endCheck(resetMirror: false)
+  }
+
+  nonisolated static func isOfficialDMGFilename(_ name: String) -> Bool {
+    guard name.hasPrefix("Shot42-"), name.hasSuffix("-macOS-arm64.dmg") else { return false }
+    let version = name.dropFirst("Shot42-".count).dropLast("-macOS-arm64.dmg".count)
+    let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+    return parts.count == 3 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+  }
+
+  nonisolated static func isOSSMirrorURL(_ url: URL?) -> Bool {
+    guard let url,
+      url.scheme?.lowercased() == "https",
+      url.host?.lowercased() == ShotBrand.ossMirrorBaseURL.host?.lowercased(),
+      url.path.hasPrefix("/shot42/")
+    else { return false }
+    let name = String(url.path.dropFirst("/shot42/".count))
+    return !name.contains("/") && isOfficialDMGFilename(name)
   }
 
   nonisolated static func validatedBrowserDownloadURL(_ candidate: URL?) -> URL {
-    guard let candidate,
-      candidate.scheme?.lowercased() == "https",
-      candidate.host?.lowercased() == "github.com",
-      candidate.path.hasPrefix("/Answer42Answer/homebrew-shot42/releases/")
-    else {
+    guard let candidate, candidate.scheme?.lowercased() == "https" else {
       return ShotBrand.releasesURL
     }
-    return candidate
+    if candidate.host?.lowercased() == "github.com",
+      candidate.path.hasPrefix("/Answer42Answer/homebrew-shot42/releases/")
+    {
+      return candidate
+    }
+    if isOSSMirrorURL(candidate) {
+      return candidate
+    }
+    return ShotBrand.releasesURL
+  }
+
+  nonisolated static func ossMirrorDownloadURL(for candidate: URL?) -> URL? {
+    let validated = validatedBrowserDownloadURL(candidate)
+    guard validated != ShotBrand.releasesURL else { return nil }
+    let filename = validated.lastPathComponent
+    guard isOfficialDMGFilename(filename) else { return nil }
+    return ShotBrand.ossMirrorBaseURL.appendingPathComponent(filename)
   }
 
   nonisolated static func isUserCancelled(_ error: Error) -> Bool {
@@ -131,7 +185,11 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
     if Self.isUserCancelled(error) { return false }
     let classified = UpdateCheckFailure.classify(error)
     guard classified.kind != .invalidFeed else { return false }
-    pendingDownloadFailure = (classified, Self.validatedBrowserDownloadURL(latestDownloadURL))
+    let url = Self.validatedBrowserDownloadURL(latestDownloadURL)
+    let autoMirror =
+      classified.canTryAlternate && mirror != nil && !preferMirrorForNextCheck
+      && !Self.isOSSMirrorURL(latestDownloadURL)
+    pendingDownloadFailure = (classified, url, autoMirror)
     return true
   }
 
@@ -140,45 +198,82 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
   ) {
     if let dl = pendingDownloadFailure {
       pendingDownloadFailure = nil
-      endCheck()
+      if dl.autoMirror {
+        endCheck(resetMirror: false)
+        preferMirrorForNextCheck = true
+        updater.checkForUpdates()
+        return
+      }
+      let wasMirror = preferMirrorForNextCheck || Self.isOSSMirrorURL(latestDownloadURL)
+      endCheck(resetMirror: true)
+      let ossURL = Self.ossMirrorDownloadURL(for: latestDownloadURL)
       let alert = NSAlert()
       alert.messageText = tr("下载更新包失败", "Failed to Download Update")
       alert.informativeText =
         tr(
-          "连接安装包服务器（release-assets.githubusercontent.com）中断或超时。你可以立即重试，或直接调用浏览器下载最新版 DMG 拖入「应用程序」完成更新。",
-          "Connection to the release asset server was interrupted or timed out. You can retry now, or download the latest DMG in your browser and drag Shot42 to Applications."
+          "连接安装包服务器中断或超时。你可以立即重试，或使用国内镜像 / 浏览器下载最新版 DMG 拖入「应用程序」完成更新。",
+          "Connection to the update download server was interrupted or timed out. You can retry now, or download the latest DMG in your browser and drag Shot42 to Applications."
         ) + "\n\n" + dl.failure.code
-      alert.addButton(withTitle: tr("重试", "Retry"))
-      alert.addButton(withTitle: tr("调用浏览器下载", "Download in Browser"))
-      alert.addButton(withTitle: tr("取消", "Cancel"))
-      switch alert.runModal() {
-      case .alertFirstButtonReturn: check()
-      case .alertSecondButtonReturn: NSWorkspace.shared.open(dl.url)
-      default: break
+      alert.addButton(
+        withTitle: !wasMirror && mirror != nil
+          ? tr("切换国内镜像重试", "Retry via Mirror") : tr("重试", "Retry"))
+      if let ossURL {
+        alert.addButton(withTitle: tr("国内镜像下载", "Download via Mirror"))
+        alert.addButton(withTitle: tr("GitHub 下载", "Download from GitHub"))
+        alert.addButton(withTitle: tr("取消", "Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+          if mirror != nil { preferMirrorForNextCheck = true }
+          check()
+        case .alertSecondButtonReturn:
+          NSWorkspace.shared.open(ossURL)
+        case .alertThirdButtonReturn:
+          NSWorkspace.shared.open(
+            Self.isOSSMirrorURL(dl.url) ? ShotBrand.releasesURL : dl.url)
+        default: break
+        }
+      } else {
+        alert.addButton(withTitle: tr("调用浏览器下载", "Download in Browser"))
+        alert.addButton(withTitle: tr("取消", "Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+          if mirror != nil { preferMirrorForNextCheck = true }
+          check()
+        case .alertSecondButtonReturn:
+          NSWorkspace.shared.open(dl.url)
+        default: break
+        }
       }
       return
     }
 
-    let issue = pendingFailure
-    let previous = firstFailure
-    endCheck()
-    guard let issue else { return }
+    guard let issue = pendingFailure else {
+      endCheck(resetMirror: true)
+      return
+    }
+    deadline?.cancel()
+    deadline = nil
+    pendingFailure = nil
+
+    let feeds = currentFeeds()
+    if feeds.indices.contains(feedAttemptIndex) {
+      attemptFailures.append((feeds[feedAttemptIndex], issue))
+    }
 
     // Sparkle has dismissed its progress UI and released the previous session.
-    // A second attempt still goes through all of Sparkle's signature checks.
-    if previous == nil, issue.canTryAlternate, let alternate, alternate != primary {
-      firstFailure = issue
+    // Every fallback attempt still goes through Sparkle's Ed25519 signature checks.
+    if issue.canTryAlternate, feedAttemptIndex + 1 < feeds.count {
+      feedAttemptIndex += 1
       updater.checkForUpdates()
       return
     }
 
-    var details: [String] = []
-    func append(_ address: String?, _ failure: UpdateCheckFailure) {
-      guard let address, let host = URL(string: address)?.host else { return }
-      details.append("\(host)  ·  \(failure.code)")
+    let details = attemptFailures.compactMap { entry -> String? in
+      guard let host = URL(string: entry.url)?.host else { return nil }
+      return "\(host)  ·  \(entry.failure.code)"
     }
-    if let previous { append(primary, previous) }
-    append(previous == nil ? primary : alternate, issue)
+    endCheck(resetMirror: true)
+
     let alert = NSAlert()
     alert.messageText = issue.message
     alert.informativeText = issue.advice + "\n\n" + details.joined(separator: "\n")

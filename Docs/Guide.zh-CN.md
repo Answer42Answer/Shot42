@@ -14,6 +14,8 @@
 
 ```sh
 brew install --cask answer42answer/shot42/shot42
+# 更新至最新版（如连接 GitHub 附件不稳定，可在命令前加 HOMEBREW_SHOT42_MIRROR=oss 走阿里云 OSS 镜像兜底）
+brew update && brew upgrade --cask --greedy answer42answer/shot42/shot42
 ```
 
 在菜单栏的 Shot42 图标、应用菜单或「设置 → 关于」选择「检查更新」。看到新版本后，确认下载，准备好再重启安装。关于页可开启每日自动检查，默认关闭。不会自动安装。0.4.2 及更早版本需要先手动安装一次新版。

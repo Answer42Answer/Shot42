@@ -27,6 +27,8 @@
 brew install --cask answer42answer/shot42/shot42
 # 后续通过 Homebrew 命令行更新至最新版：
 brew update && brew upgrade --cask --greedy answer42answer/shot42/shot42
+# 若连接 GitHub Release 下载慢或中断，可临时切换到阿里云 OSS 镜像兜底（同样校验 SHA-256）：
+HOMEBREW_SHOT42_MIRROR=oss brew update && HOMEBREW_SHOT42_MIRROR=oss brew upgrade --cask --greedy answer42answer/shot42/shot42
 ```
 
 也可以点击上方按钮下载 DMG，把 **Shot42** 拖入「应用程序」，再从那里打开。
