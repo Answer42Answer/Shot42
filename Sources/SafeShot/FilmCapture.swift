@@ -14,6 +14,9 @@ struct RecordOptions {
   var cursor = true
   var countdown = 3
   var fps = 30
+  var format: RecordFormat = .mp4
+  var gifPreset: GIFPreset = .standard
+  var micDeviceID: String? = nil
   var masks: [FilmMask] = []
   var sounds: [SoundSource] { SoundSource.allCases.filter { $0 == .system ? system : mic } }
 }
@@ -55,7 +58,12 @@ struct CaptureTarget {
     c.excludesCurrentProcessAudio = true
     c.sampleRate = 48000
     c.channelCount = 2
-    if #available(macOS 15, *) { c.captureMicrophone = options.mic }
+    if #available(macOS 15, *) {
+      c.captureMicrophone = options.mic
+      if let micID = options.micDeviceID, !micID.isEmpty {
+        c.microphoneCaptureDeviceID = micID
+      }
+    }
     return c
   }
   // Query after the setup panels are visible, including after adjusting the crop.
@@ -198,6 +206,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   private var holdStart: Double?
   private var recoveredGaps = 0
   var onAudio: ((SoundSource) -> Void)?
+  var onAudioLevel: ((SoundSource, Double) -> Void)?
 
   init(size: CGSize, options: RecordOptions, reference: CGImage?) throws {
     self.options = options
@@ -245,7 +254,9 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       if #available(macOS 15, *) {
         try main.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
       } else {
-        guard let device = AVCaptureDevice.default(for: .audio) else { throw FilmError(tr("未找到麦克风。", "Microphone not found.")) }
+        guard let device = AudioInputDevice.resolve(uniqueID: options.micDeviceID) else {
+          throw FilmError(tr("未找到麦克风。", "Microphone not found."))
+        }
         let session = AVCaptureSession()
         let output = AVCaptureAudioDataOutput()
         let deviceInput = try AVCaptureDeviceInput(device: device)
@@ -336,6 +347,9 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
         onAudio?(kind)
       }
       try audio[kind]?.append(sample, time: time)
+      if let onAudioLevel {
+        onAudioLevel(kind, AudioInputMonitor.rmsLevel(of: sample))
+      }
     } catch {
       disabled.insert(kind)
       warnings.append(kind.title + tr("录制异常，请检查音轨。", "Recording error. Check the audio tracks."))

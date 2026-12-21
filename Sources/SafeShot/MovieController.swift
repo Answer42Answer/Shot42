@@ -20,18 +20,68 @@ private final class MovieWindow: NSWindow {
   }
 }
 
+enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
+  case free, r16x9, r9x16, r4x3, r1x1, hd1080, hd720
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .free: return tr("自由比例", "Free")
+    case .r16x9: return "16:9"
+    case .r9x16: return tr("9:16 竖屏", "9:16 Vertical")
+    case .r4x3: return "4:3"
+    case .r1x1: return tr("1:1 方形", "1:1 Square")
+    case .hd1080: return "1920 × 1080"
+    case .hd720: return "1280 × 720"
+    }
+  }
+
+  var ratio: CGFloat? {
+    switch self {
+    case .free: return nil
+    case .r16x9, .hd1080, .hd720: return 16.0 / 9.0
+    case .r9x16: return 9.0 / 16.0
+    case .r4x3: return 4.0 / 3.0
+    case .r1x1: return 1.0
+    }
+  }
+
+  var fixedPixels: CGSize? {
+    switch self {
+    case .hd1080: return CGSize(width: 1920, height: 1080)
+    case .hd720: return CGSize(width: 1280, height: 720)
+    default: return nil
+    }
+  }
+}
+
 @MainActor final class MovieController: NSObject, ObservableObject, NSWindowDelegate {
   enum Phase {
     case idle, setup, authorizing, countdown, starting, recording, paused, finishing, review
   }
   unowned let owner: SafeShotApp
   @Published private(set) var phase = Phase.idle
-  @Published var options = RecordOptions()
+  @Published var options = RecordOptions() {
+    didSet {
+      if phase == .setup,
+        oldValue.mic != options.mic || oldValue.micDeviceID != options.micDeviceID
+      {
+        syncMicMonitor()
+      }
+    }
+  }
   @Published var tool = ShieldTool.watch
+  @Published var aspectPreset = RecordingAspectPreset.free
   @Published var remaining = 0
   @Published private(set) var countdownEscape = false
   private var nextOptions: RecordOptions?
   @Published var received = Set<SoundSource>()
+  @Published var audioLevels: [SoundSource: Double] = [:]
+  @Published var micSilentWarning = false
+  @Published var availableMics: [AudioInputDevice] = []
+  let micMonitor = AudioInputMonitor()
+  private var lastMicVoiceAt: Double = 0
   @Published var elapsed = 0.0
   @Published var message = ""
   @Published private(set) var trackingHold = false
@@ -191,19 +241,88 @@ private final class MovieWindow: NSWindow {
     targetDisplay = CaptureDisplay(value.screen)
     poster = nil
     tool = .watch
+    aspectPreset = .free
+    region?.lockedAspectRatio = nil
+    availableMics = AudioInputDevice.available()
     let d = defaults
     let delay = d.object(forKey: "filmDelay") as? Int ?? 3
+    let savedFormat = RecordFormat(rawValue: d.string(forKey: "filmFormat") ?? "") ?? .mp4
+    let savedGIFPreset = GIFPreset(rawValue: d.string(forKey: "filmGIFPreset") ?? "") ?? .standard
+    let savedMicID = d.string(forKey: "filmMicID")
     options =
       nextOptions
       ?? RecordOptions(
         mic: d.bool(forKey: "filmMic"), system: d.bool(forKey: "filmSound"),
         cursor: !d.bool(forKey: "filmNoCursor"),
         countdown: [0, 3, 5, 10].contains(delay) ? delay : 3,
-        fps: d.integer(forKey: "filmRate") == 60 ? 60 : 30)
+        fps: d.integer(forKey: "filmRate") == 60 ? 60 : 30,
+        format: savedFormat,
+        gifPreset: savedGIFPreset,
+        micDeviceID: savedMicID)
     nextOptions = nil
     phase = .setup
     message = ""
     showSetup(name: value.name, screen: value.screen, selected: selected)
+    syncMicMonitor()
+  }
+
+  func syncMicMonitor() {
+    if phase == .setup && options.mic {
+      micMonitor.start(deviceID: options.micDeviceID)
+    } else {
+      micMonitor.stop()
+    }
+  }
+
+  func applyAspectPreset(_ preset: RecordingAspectPreset) {
+    guard canAdjust, let canvas = region else { return }
+    aspectPreset = preset
+    canvas.lockedAspectRatio = preset.ratio
+    let bounds = canvas.bounds
+    let center = CGPoint(x: canvas.crop.midX, y: canvas.crop.midY)
+    var nextSize = canvas.crop.size
+    if let px = preset.fixedPixels {
+      let ptW = px.width / canvas.scale
+      let ptH = px.height / canvas.scale
+      let fit = min(1, bounds.width / max(1, ptW), bounds.height / max(1, ptH))
+      nextSize = CGSize(width: floor(ptW * fit), height: floor(ptH * fit))
+    } else if let ratio = preset.ratio {
+      var w = nextSize.width
+      var h = w / ratio
+      if h > bounds.height {
+        h = bounds.height
+        w = h * ratio
+      }
+      if w > bounds.width {
+        w = bounds.width
+        h = w / ratio
+      }
+      nextSize = CGSize(width: max(64, floor(w)), height: max(64, floor(h)))
+    } else {
+      return
+    }
+    let nx = max(bounds.minX, min(bounds.maxX - nextSize.width, center.x - nextSize.width / 2))
+    let ny = max(bounds.minY, min(bounds.maxY - nextSize.height, center.y - nextSize.height / 2))
+    let rect = CGRect(x: floor(nx), y: floor(ny), width: nextSize.width, height: nextSize.height)
+    canvas.crop = rect
+    canvas.needsDisplay = true
+    commitRegion(rect)
+  }
+
+  func applyCustomDimensions(pixelWidth: Int, pixelHeight: Int) {
+    guard canAdjust, let canvas = region, pixelWidth >= 64, pixelHeight >= 64 else { return }
+    aspectPreset = .free
+    canvas.lockedAspectRatio = nil
+    let bounds = canvas.bounds
+    let ptW = min(bounds.width, CGFloat(pixelWidth) / canvas.scale)
+    let ptH = min(bounds.height, CGFloat(pixelHeight) / canvas.scale)
+    let center = CGPoint(x: canvas.crop.midX, y: canvas.crop.midY)
+    let nx = max(bounds.minX, min(bounds.maxX - ptW, center.x - ptW / 2))
+    let ny = max(bounds.minY, min(bounds.maxY - ptH, center.y - ptH / 2))
+    let rect = CGRect(x: floor(nx), y: floor(ny), width: floor(ptW), height: floor(ptH))
+    canvas.crop = rect
+    canvas.needsDisplay = true
+    commitRegion(rect)
   }
 
   private func showSetup(name: String, screen: NSScreen, selected: CGRect) {
@@ -216,7 +335,7 @@ private final class MovieWindow: NSWindow {
     bar.setupKey = { [weak self] in self?.setupKey($0) ?? false }
     bar.escape = { [weak self] in self?.escapeSetup() }
     let host = RecordingHost(
-      rootView: RecordingSetup(model: self, name: name, compact: frame.width < 730))
+      rootView: RecordingSetup(model: self, name: name, compact: frame.width < 800))
     host.sizingOptions = []
     bar.contentView = host
     window = bar
@@ -445,6 +564,7 @@ private final class MovieWindow: NSWindow {
     countdownEscape = false
   }
   private func reset() {
+    micMonitor.stop()
     endCountdownKeys()
     maskRequest?.cancel()
     maskRequest = nil
@@ -475,6 +595,8 @@ private final class MovieWindow: NSWindow {
     poster = nil
     elapsed = 0
     received = []
+    audioLevels = [:]
+    micSilentWarning = false
     closing = false
     message = ""
     updateStatus()
@@ -494,6 +616,9 @@ private final class MovieWindow: NSWindow {
   }
   func start() {
     guard canStart, let target else { return }
+    micMonitor.stop()
+    audioLevels = [:]
+    micSilentWarning = false
     let poster = self.poster
     trackingHold = false
     message = ""
@@ -506,7 +631,7 @@ private final class MovieWindow: NSWindow {
         var ok = access == .authorized
         if access == .notDetermined { ok = await AVCaptureDevice.requestAccess(for: .audio) }
         guard !Task.isCancelled else { return }
-        if !ok || AVCaptureDevice.default(for: .audio) == nil {
+        if !ok || AudioInputDevice.resolve(uniqueID: options.micDeviceID) == nil {
           phase = .setup
           regionPanel?.ignoresMouseEvents = false
           message = tr("麦克风不可用。请在系统设置中允许访问，或关闭麦克风后重试。", "Microphone unavailable. Allow access in System Settings or turn the microphone off.")
@@ -520,6 +645,9 @@ private final class MovieWindow: NSWindow {
       d.set(!options.cursor, forKey: "filmNoCursor")
       d.set(options.fps, forKey: "filmRate")
       d.set(options.countdown, forKey: "filmDelay")
+      d.set(options.format.rawValue, forKey: "filmFormat")
+      d.set(options.gifPreset.rawValue, forKey: "filmGIFPreset")
+      if let micID = options.micDeviceID { d.set(micID, forKey: "filmMicID") } else { d.removeObject(forKey: "filmMicID") }
       remaining = options.countdown
       window?.orderOut(nil)
       regionPanel?.orderOut(nil)
@@ -573,12 +701,18 @@ private final class MovieWindow: NSWindow {
             else { return }
             self.phase = .recording
             self.since = hostSeconds()
+            self.lastMicVoiceAt = self.since
             self.updateStatus()
             self.timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) {
               [weak self] _ in
               Task { @MainActor in
                 guard let self, self.phase == .recording else { return }
-                self.elapsed = hostSeconds() - self.since
+                let now = hostSeconds()
+                self.elapsed = now - self.since
+                self.updateStatus()
+                if self.options.mic && self.elapsed >= 6.0 && now - self.lastMicVoiceAt >= 6.0 {
+                  self.micSilentWarning = true
+                }
               }
             }
           }
@@ -588,12 +722,22 @@ private final class MovieWindow: NSWindow {
             if let self, let sink, self.session === sink { self.received.insert(kind) }
           }
         }
+        sink.onAudioLevel = { [weak self, weak sink] kind, level in
+          Task { @MainActor in
+            guard let self, let sink, self.session === sink else { return }
+            self.audioLevels[kind] = (self.audioLevels[kind] ?? 0) * 0.4 + level * 0.6
+            if kind == .microphone && level > 0.04 {
+              self.lastMicVoiceAt = hostSeconds()
+              self.micSilentWarning = false
+            }
+          }
+        }
         try await sink.start(target: capture)
         if closing {
           await finish(sink, discard: phase == .starting && message.isEmpty)
           return
         }
-        self.poster = nil
+        // Retain `poster` until finish/reset so one-click Restart works with privacy masks.
         self.releaseRegion()
         self.window?.delegate = nil
         self.window?.contentView = nil
@@ -643,31 +787,103 @@ private final class MovieWindow: NSWindow {
     func endReview() { reset() }
   #endif
   private func updateStatus() {
-    guard let button = owner.item?.button else { return }
+    guard let item = owner.item, let button = item.button else { return }
     let active = canPause || phase == .countdown || phase == .starting
     if active {
       button.image = NSImage(
         systemSymbolName: paused ? "pause.circle.fill" : "record.circle.fill",
         accessibilityDescription: paused ? tr("Shot42 已暂停录制", "Shot42 Recording Paused") : tr("Shot42 录屏", "Shot42 Recording"))
+      if canPause {
+        item.length = NSStatusItem.variableLength
+        button.imagePosition = .imageLeading
+        button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        button.title = " " + timeLabel(elapsed)
+      } else {
+        item.length = NSStatusItem.squareLength
+        button.imagePosition = .imageOnly
+        button.title = ""
+      }
+      button.contentTintColor = paused ? .systemOrange : .systemRed
     } else {
+      item.length = NSStatusItem.squareLength
+      button.imagePosition = .imageOnly
+      button.title = ""
       button.image = ShotBrand.menuIcon
+      button.contentTintColor = nil
     }
-    button.contentTintColor = active ? .systemRed : nil
+  }
+
+  func restart() {
+    guard canPause, let sink = session, let currentTarget = target else { return }
+    let keptOptions = options
+    let keptTarget = currentTarget
+    let keptSelection = selectionFrame
+    let keptApp = previousApp
+    let keptWindow = followedWindow
+    let keptPoster = poster
+    phase = .finishing
+    timer?.invalidate()
+    timer = nil
+    session = nil
+    Task { [weak self] in
+      _ = try? await sink.finish(discard: true)
+      guard let self else { return }
+      self.hideControls()
+      self.elapsed = 0
+      self.received = []
+      self.audioLevels = [:]
+      self.micSilentWarning = false
+      self.target = keptTarget
+      self.selectionFrame = keptSelection
+      self.previousApp = keptApp
+      self.followedWindow = keptWindow
+      self.poster = keptPoster
+      self.options = keptOptions
+      self.phase = .setup
+      if self.canStart {
+        self.start()
+      } else {
+        self.reset()
+      }
+    }
+  }
+
+  func openEditor(with take: FilmTake, on screen: NSScreen? = nil) {
+    guard phase == .idle else {
+      bringForward()
+      return
+    }
+    let display = screen ?? owner.currentScreen
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        let model = try await StudioModel.create(take)
+        self.studio = model
+        self.phase = .review
+        self.show(
+          StudioView(model: model), title: tr("录屏剪辑", "Video Editor"), screen: display,
+          preferred: CGSize(width: 1180, height: 800), minimum: CGSize(width: 856, height: 590))
+      } catch {
+        self.reset()
+        self.owner.report(error)
+      }
+    }
   }
   private func showControls(_ target: CaptureTarget) {
     showLiveSelection()
     let visible = target.screen.visibleFrame
-    var position = CGPoint(x: visible.midX - 198, y: visible.minY + 18)
+    let panelWidth: CGFloat = 460
+    var position = CGPoint(x: visible.midX - panelWidth / 2, y: visible.minY + 18)
     let r = shade.frame ?? selectionFrame
     if r.intersects(visible), !r.contains(visible) {
-      position.x = max(visible.minX, min(r.midX - 198, visible.maxX - 396))
+      position.x = max(visible.minX, min(r.midX - panelWidth / 2, visible.maxX - panelWidth))
       if r.minY >= visible.minY + 80 {
         position.y = r.minY - 76
       } else if r.maxY < visible.maxY - 80 {
         position.y = r.maxY + 6
       }
     }
-    let bar = ShotPanel(CGRect(origin: position, size: CGSize(width: 396, height: 68)))
+    let bar = ShotPanel(CGRect(origin: position, size: CGSize(width: panelWidth, height: 68)))
     bar.styleMask.insert(.nonactivatingPanel)
     bar.isMovableByWindowBackground = true
     let host = RecordingHost(rootView: FilmControls(model: self))
@@ -696,6 +912,7 @@ private final class MovieWindow: NSWindow {
       hideControls()
       phase = .setup
       updatePlane()
+      syncMicMonitor()
       updateStatus()
       bringForward()
     } else if (phase == .starting || canPause) && window != nil && session != nil {
@@ -730,16 +947,44 @@ private final class MovieWindow: NSWindow {
         return
       }
       self.session = nil
-      hideControls()
       window?.delegate = nil
       window?.contentView = nil
       window = nil
+      let afterMode = defaults.string(forKey: "filmAfterCapture") ?? "quick"
+      let wantsQuick =
+        afterMode == "quick" && take.warnings.isEmpty && CaptureDelivery(defaults).preview
+      if wantsQuick {
+        let asset = AVURLAsset(url: take.workspace.source)
+        let duration = try await asset.load(.duration).seconds
+        let edits = FilmEdits(duration: duration, audio: Set(take.audio.map(\.kind)))
+        let mix = try await FilmMix.make(take, edits)
+        let isGIF = options.format == .gif
+        let rawExportURL = take.workspace.folder.appendingPathComponent(
+          "quick-" + UUID().uuidString + (isGIF ? ".gif" : ".mp4"))
+        if isGIF {
+          try await GIFExporter.export(mix: mix, preset: options.gifPreset, to: rawExportURL)
+        } else {
+          try await mix.export(to: rawExportURL) { _ in }
+        }
+        let generator = AVAssetImageGenerator(asset: mix.composition)
+        generator.videoComposition = mix.video
+        generator.appliesPreferredTrackTransform = true
+        let posterImage = try await generator.image(at: .zero).image
+        let screen = target.screen
+        hideControls()
+        reset()
+        owner.previewVideo(
+          take, fileURL: rawExportURL, poster: posterImage, duration: duration, isGIF: isGIF,
+          on: screen)
+        return
+      }
+      hideControls()
       let model = try await StudioModel.create(take)
       studio = model
       phase = .review
       show(
         StudioView(model: model), title: tr("录屏剪辑", "Video Editor"), screen: target.screen,
-        preferred: CGSize(width: 1100, height: 776), minimum: CGSize(width: 856, height: 590))
+        preferred: CGSize(width: 1180, height: 800), minimum: CGSize(width: 856, height: 590))
     } catch {
       reset()
       owner.report(error)

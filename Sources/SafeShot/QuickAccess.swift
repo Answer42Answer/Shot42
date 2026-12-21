@@ -1,12 +1,71 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+enum QuickFlashKind: Equatable {
+  case success, loading, error
+}
+
+struct QuickVideoPayload {
+  let take: FilmTake
+  var fileURL: URL
+  let duration: Double
+  var isGIF: Bool
+
+  static var deliveryDirectory: URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("Shot42QuickMedia", isDirectory: true)
+  }
+
+  static func purgeAbandonedFiles() {
+    try? FileManager.default.removeItem(at: deliveryDirectory)
+  }
+
+  /// Stage a persistent copy outside `MovieWorkspace` so copied/dragged/opened files
+  /// remain valid even after Quick Access closes or auto-dismisses.
+  static func stageDeliveryCopy(from source: URL, isGIF: Bool) throws -> URL {
+    let dir = deliveryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+      .replacingOccurrences(of: ":", with: "-")
+    let dest = dir.appendingPathComponent("\(ShotBrand.name) \(stamp).\(isGIF ? "gif" : "mp4")")
+    try FileManager.default.copyItem(at: source, to: dest)
+    return dest
+  }
+
+  func provider() -> NSItemProvider {
+    let provider = NSItemProvider()
+    let baseName =
+      ShotBrand.name + " "
+      + Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+      .replacingOccurrences(of: ":", with: "-")
+    provider.suggestedName = baseName
+    let utType: UTType = isGIF ? .gif : .mpeg4Movie
+    let sourceURL = fileURL
+    let gif = isGIF
+    provider.registerFileRepresentation(
+      forTypeIdentifier: utType.identifier, fileOptions: [], visibility: .all
+    ) { done in
+      do {
+        let staged = try Self.stageDeliveryCopy(from: sourceURL, isGIF: gif)
+        done(staged, false, nil)
+      } catch {
+        done(sourceURL, false, nil)
+      }
+      return nil
+    }
+    return provider
+  }
+}
 
 struct QuickItem: Identifiable {
   let id = UUID()
   let safe: SafeImage
   let layers: PreviewLayers?
   let screen: NSScreen?
-  var flashMessage: String?
+  var video: QuickVideoPayload? = nil
+  var flashMessage: String? = nil
+  var flashKind: QuickFlashKind = .success
+  var isBusy = false
 }
 
 @MainActor
@@ -73,15 +132,19 @@ final class QuickAccessModel: ObservableObject {
     dragTranslation = 0
   }
 
-  func flash(_ text: String, for id: UUID) {
+  func flash(_ text: String, kind: QuickFlashKind = .success, for id: UUID) {
     guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
     items[idx].flashMessage = text
+    items[idx].flashKind = kind
+    items[idx].isBusy = kind == .loading
+    guard kind != .loading else { return }
     Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .milliseconds(1150))
+      try? await Task.sleep(for: .milliseconds(1250))
       guard let self, let current = self.items.firstIndex(where: { $0.id == id }),
         self.items[current].flashMessage == text
       else { return }
       self.items[current].flashMessage = nil
+      self.items[current].isBusy = false
     }
   }
 
@@ -357,7 +420,7 @@ private struct QuickPeekTab: View {
           }
         }
     )
-    .help(tr("点击恢复悬浮截图", "Click to restore overlays"))
+    .help(tr("点击恢复悬浮预览", "Click to restore overlays"))
   }
 }
 
@@ -397,25 +460,58 @@ private struct QuickCardView: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onAction("edit") }
         .onDrag {
-          item.safe.provider()
+          item.video?.provider() ?? item.safe.provider()
         } preview: {
           thumbnailImage
             .clipShape(cardShape)
         }
 
+      if let video = item.video, !hovered, item.flashMessage == nil {
+        VStack {
+          HStack {
+            HStack(spacing: 4) {
+              Image(systemName: video.isGIF ? "sparkles.tv" : "play.fill")
+                .font(.system(size: 9, weight: .bold))
+              Text(video.isGIF ? "GIF · \(timeLabel(video.duration))" : timeLabel(video.duration))
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Color.black.opacity(0.68)))
+            Spacer()
+          }
+          Spacer()
+        }
+        .padding(7)
+        .allowsHitTesting(false)
+      }
+
       if let flash = item.flashMessage {
         ZStack {
-          Color.black.opacity(0.62)
-          VStack(spacing: 5) {
-            Image(systemName: "checkmark.circle.fill")
-              .font(.system(size: 18, weight: .semibold))
-              .foregroundStyle(Color(.sRGB, red: 0.32, green: 0.88, blue: 0.52))
+          Color.black.opacity(0.66)
+          VStack(spacing: 6) {
+            switch item.flashKind {
+            case .loading:
+              ProgressView()
+                .controlSize(.small)
+                .colorScheme(.dark)
+            case .success:
+              Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color(.sRGB, red: 0.32, green: 0.88, blue: 0.52))
+            case .error:
+              Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color.orange)
+            }
             Text(flash)
               .font(.system(size: 12, weight: .semibold))
               .foregroundStyle(.white)
           }
         }
-        .allowsHitTesting(false)
+        .allowsHitTesting(item.isBusy)
         .transition(.opacity)
       } else if hovered {
         ZStack {
@@ -435,18 +531,36 @@ private struct QuickCardView: View {
                 onAction("close")
               }
               Spacer()
-              QuickCircleButton(icon: "pencil", title: tr("标注编辑", "Annotate")) {
-                onAction("edit")
+              if item.video != nil {
+                QuickCircleButton(icon: "scissors", title: tr("剪辑视频", "Edit Video")) {
+                  onAction("edit")
+                }
+              } else {
+                QuickCircleButton(icon: "pencil", title: tr("标注编辑", "Annotate")) {
+                  onAction("edit")
+                }
               }
             }
             Spacer()
             HStack {
-              QuickCircleButton(icon: "pin.fill", title: tr("贴图", "Pin")) {
-                onAction("pin")
-              }
-              Spacer()
-              QuickCircleButton(icon: "text.viewfinder", title: tr("识别文字", "Copy Text (OCR)")) {
-                onAction("ocr")
+              if let video = item.video {
+                if !video.isGIF {
+                  QuickCircleButton(icon: "sparkles.tv", title: tr("转为 GIF", "Convert to GIF")) {
+                    onAction("gif")
+                  }
+                }
+                Spacer()
+                QuickCircleButton(icon: "play.fill", title: tr("播放预览", "Open Video")) {
+                  onAction("openExternal")
+                }
+              } else {
+                QuickCircleButton(icon: "pin.fill", title: tr("贴图", "Pin")) {
+                  onAction("pin")
+                }
+                Spacer()
+                QuickCircleButton(icon: "text.viewfinder", title: tr("识别文字", "Copy Text (OCR)")) {
+                  onAction("ocr")
+                }
               }
             }
           }

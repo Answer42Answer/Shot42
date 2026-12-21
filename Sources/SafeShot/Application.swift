@@ -101,6 +101,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     ShotTheme.current().apply()
     MovieWorkspace.purgeAbandoned()
     SafeImage.purgeAbandonedDragFiles()
+    QuickVideoPayload.purgeAbandonedFiles()
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = ShotBrand.menuIcon
     item.button?.toolTip = ShotBrand.name
@@ -1062,6 +1063,92 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     guard let item = quickModel.items.first(where: { $0.id == id }) else { return }
     let display = item.screen ?? quickScreen ?? currentScreen
+    if let video = item.video {
+      if item.isBusy && action != "close" { return }
+      switch action {
+      case "copy":
+        do {
+          let persistentURL = try QuickVideoPayload.stageDeliveryCopy(
+            from: video.fileURL, isGIF: video.isGIF)
+          clipboard.clearContents()
+          clipboard.writeObjects([persistentURL as NSURL])
+          quickModel.flash(
+            video.isGIF ? tr("GIF 已复制", "GIF copied") : tr("视频已复制", "Video copied"),
+            kind: .success, for: id)
+        } catch {
+          quickModel.flash(tr("复制失败", "Copy failed"), kind: .error, for: id)
+        }
+      case "save":
+        countdown(true)
+        let panel = NSSavePanel()
+        let ext = video.isGIF ? "gif" : "mp4"
+        panel.allowedContentTypes = [video.isGIF ? .gif : .mpeg4Movie]
+        panel.level = .popUpMenu
+        panel.nameFieldStringValue =
+          ShotBrand.name + " "
+          + Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+          .replacingOccurrences(of: ":", with: "-") + "." + ext
+        panel.directoryURL = ExportSettings.directory
+        if panel.runModal() == .OK, let dest = panel.url {
+          do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            try fm.copyItem(at: video.fileURL, to: dest)
+            quickModel.flash(tr("已保存", "Saved"), kind: .success, for: id)
+          } catch { report(error) }
+        }
+        countdown(false)
+      case "gif":
+        guard !video.isGIF, !item.isBusy else { return }
+        countdown(true)
+        quickModel.flash(tr("正在转 GIF…", "Exporting GIF…"), kind: .loading, for: id)
+        let preset =
+          GIFPreset(rawValue: UserDefaults.standard.string(forKey: "filmGIFPreset") ?? "")
+          ?? .standard
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          do {
+            let edits = FilmEdits(duration: video.duration, audio: [])
+            let mix = try await FilmMix.make(video.take, edits)
+            let gifURL = video.take.workspace.folder.appendingPathComponent(
+              "quick-" + UUID().uuidString + ".gif")
+            try await GIFExporter.export(mix: mix, preset: preset, to: gifURL)
+            let persistentURL = try QuickVideoPayload.stageDeliveryCopy(from: gifURL, isGIF: true)
+            if let idx = self.quickModel.items.firstIndex(where: { $0.id == id }) {
+              self.quickModel.items[idx].video?.fileURL = persistentURL
+              self.quickModel.items[idx].video?.isGIF = true
+            }
+            self.clipboard.clearContents()
+            self.clipboard.writeObjects([persistentURL as NSURL])
+            self.quickModel.flash(tr("GIF 已复制", "GIF copied"), kind: .success, for: id)
+          } catch {
+            self.quickModel.flash(tr("转换失败", "GIF failed"), kind: .error, for: id)
+          }
+          self.countdown(false)
+        }
+      case "openExternal":
+        let target = (try? QuickVideoPayload.stageDeliveryCopy(from: video.fileURL, isGIF: video.isGIF)) ?? video.fileURL
+        NSWorkspace.shared.open(target)
+      case "edit":
+        quickModel.remove(id)
+        if quickModel.items.isEmpty {
+          clearQuick()
+        } else {
+          updateQuickPanelFrame()
+        }
+        movies.openEditor(with: video.take, on: display)
+      case "close":
+        quickModel.remove(id)
+        if quickModel.items.isEmpty {
+          clearQuick()
+        } else {
+          updateQuickPanelFrame()
+        }
+      default:
+        break
+      }
+      return
+    }
     switch action {
     case "copy":
       do {
@@ -1087,14 +1174,14 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let result = try await TextRecognizer.recognize(in: image, pointSize: pointSize)
           let text = result.formattedText(joinLines: false).trimmingCharacters(in: .whitespacesAndNewlines)
           if text.isEmpty {
-            self.quickModel.flash(tr("未识别到文字", "No text found"), for: id)
+            self.quickModel.flash(tr("未识别到文字", "No text found"), kind: .error, for: id)
           } else {
             self.clipboard.clearContents()
             self.clipboard.setString(text, forType: .string)
-            self.quickModel.flash(tr("文字已复制", "Text copied"), for: id)
+            self.quickModel.flash(tr("文字已复制", "Text copied"), kind: .success, for: id)
           }
         } catch {
-          self.quickModel.flash(tr("识别失败", "OCR failed"), for: id)
+          self.quickModel.flash(tr("识别失败", "OCR failed"), kind: .error, for: id)
         }
         self.countdown(false)
       }
@@ -1127,6 +1214,66 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     default:
       break
     }
+  }
+
+  func previewVideo(
+    _ take: FilmTake, fileURL: URL, poster: CGImage, duration: Double, isGIF: Bool,
+    on screen: NSScreen? = nil
+  ) {
+    guard
+      let safe = try? SafeImage(
+        source: poster, crop: CGRect(x: 0, y: 0, width: poster.width, height: poster.height),
+        scale: 1, marks: [])
+    else {
+      movies.openEditor(with: take, on: screen)
+      return
+    }
+    let display = screen ?? currentScreen
+    quickScreen = display
+    quickSuspendedForCapture = false
+    quickModel.corner = CaptureDelivery().corner
+    quickModel.onAction = { [weak self] id, action in
+      self?.handleQuickAction(id: id, action: action)
+    }
+    quickModel.onHoverChanged = { [weak self] hovering in
+      self?.countdown(hovering)
+    }
+    quickModel.onCollapseChanged = { [weak self] collapsed in
+      guard let self else { return }
+      self.countdown(collapsed)
+    }
+    quickModel.onLayoutChanged = { [weak self] in
+      self?.updateQuickPanelFrame()
+    }
+    let payload = QuickVideoPayload(
+      take: take, fileURL: fileURL, duration: duration, isGIF: isGIF)
+    let item = QuickItem(safe: safe, layers: nil, screen: display, video: payload)
+    quickModel.push(item)
+
+    let frame = QuickAccessModel.panelFrame(
+      itemCount: quickModel.items.count, corner: quickModel.corner,
+      visibleFrame: display.visibleFrame)
+    if let existing = quick {
+      existing.setFrame(frame, display: true, animate: false)
+      presentShot(existing, .reveal)
+    } else {
+      let p = ShotPanel(frame)
+      p.level = .floating
+      p.styleMask.insert(.nonactivatingPanel)
+      let host = QuickHostingView(
+        rootView: QuickView(model: quickModel) { [weak self] action in
+          if let top = self?.quickModel.items.first {
+            self?.handleQuickAction(id: top.id, action: action)
+          }
+        })
+      host.model = quickModel
+      p.contentView = host
+      quick = p
+      presentShot(p, .reveal)
+    }
+    let configured = UserDefaults.standard.integer(forKey: "seconds")
+    remaining = Double(max(12, min(120, configured == 0 ? 30 : configured)))
+    countdown(false)
   }
 
   func preview(

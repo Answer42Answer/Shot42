@@ -138,6 +138,7 @@ final class CanvasView: NSView {
   // the live desktop show through without passing drags to the app underneath.
   var adjustingRecording: ((Bool) -> Void)?
   var recordingSize: CGSize?
+  var lockedAspectRatio: CGFloat?
   private(set) var lockedCrop = false
   var locked: Bool { fixed || lockedCrop || !marks.isEmpty }
   var canStartScroll: Bool {
@@ -1112,14 +1113,54 @@ final class CanvasView: NSView {
     if drag == -1 {
       crop = moved(old, dx: p.x - anchor.x, dy: p.y - anchor.y)
     } else if drag == -2 {
-      crop =
+      var rect =
         CGRect(x: anchor.x, y: anchor.y, width: p.x - anchor.x, height: p.y - anchor.y).standardized
+      if let ratio = lockedAspectRatio, ratio > 0 {
+        let maxW = p.x >= anchor.x ? bounds.maxX - anchor.x : anchor.x - bounds.minX
+        let maxH = p.y >= anchor.y ? bounds.maxY - anchor.y : anchor.y - bounds.minY
+        var w = max(rect.width, rect.height * ratio)
+        var h = w / ratio
+        if w > maxW { w = maxW; h = w / ratio }
+        if h > maxH { h = maxH; w = h * ratio }
+        let x = p.x >= anchor.x ? anchor.x : anchor.x - w
+        let y = p.y >= anchor.y ? anchor.y : anchor.y - h
+        rect = CGRect(x: x, y: y, width: w, height: h)
+      }
+      crop = rect
     } else if drag >= 0 {
       let x1 = [0, 6, 7].contains(drag) ? p.x : old.minX
       let x2 = [2, 3, 4].contains(drag) ? p.x : old.maxX
       let y1 = [0, 1, 2].contains(drag) ? p.y : old.minY
       let y2 = [4, 5, 6].contains(drag) ? p.y : old.maxY
-      crop = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1).standardized
+      var rect = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1).standardized
+      if let ratio = lockedAspectRatio, ratio > 0 {
+        let verticalEdge = drag == 1 || drag == 5
+        var w: CGFloat
+        var h: CGFloat
+        let nx: CGFloat
+        let ny: CGFloat
+        if verticalEdge {
+          let maxH = drag == 1 ? old.maxY - bounds.minY : bounds.maxY - old.minY
+          let maxW = 2 * min(old.midX - bounds.minX, bounds.maxX - old.midX)
+          h = min(maxH, max(10, rect.height))
+          w = h * ratio
+          if w > maxW { w = maxW; h = w / ratio }
+          nx = old.midX - w / 2
+          ny = drag == 1 ? old.maxY - h : old.minY
+        } else {
+          let fixedRight = [0, 6, 7].contains(drag)
+          let fixedBottom = [0, 1, 2].contains(drag)
+          let maxW = fixedRight ? old.maxX - bounds.minX : bounds.maxX - old.minX
+          let maxH = fixedBottom ? old.maxY - bounds.minY : bounds.maxY - old.minY
+          w = min(maxW, max(10, rect.width))
+          h = w / ratio
+          if h > maxH { h = maxH; w = h * ratio }
+          nx = fixedRight ? old.maxX - w : old.minX
+          ny = fixedBottom ? old.maxY - h : old.minY
+        }
+        rect = CGRect(x: nx, y: ny, width: w, height: h)
+      }
+      crop = rect
     }
   }
   override func mouseUp(with e: NSEvent) {

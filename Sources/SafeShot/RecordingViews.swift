@@ -97,6 +97,25 @@ struct MaskDrawing: View {
   }
 }
 
+struct AudioLevelBars: View {
+  let level: Double
+  var activeColor: Color = Color(.sRGB, red: 0.24, green: 0.80, blue: 0.44)
+
+  var body: some View {
+    HStack(spacing: 1.5) {
+      ForEach(0..<4, id: \.self) { index in
+        let threshold = Double(index) * 0.24
+        let filled = max(0.18, min(1.0, (level - threshold) / 0.26))
+        RoundedRectangle(cornerRadius: 1)
+          .fill(level > threshold ? (index == 3 && level > 0.88 ? Color.orange : activeColor) : Color.primary.opacity(0.18))
+          .frame(width: 2.5, height: 4 + CGFloat(index) * 2.2 * CGFloat(filled) + 2)
+      }
+    }
+    .frame(height: 13, alignment: .bottom)
+    .animation(.easeOut(duration: 0.08), value: level)
+  }
+}
+
 struct RecordingPreferences: View {
   let launch: (Action) -> Void
   @State var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -105,6 +124,9 @@ struct RecordingPreferences: View {
   @AppStorage("filmNoCursor") var noCursor = false
   @AppStorage("filmDelay") var delay = 3
   @AppStorage("filmRate") var fps = 30
+  @AppStorage("filmFormat") var format = RecordFormat.mp4.rawValue
+  @AppStorage("filmGIFPreset") var gifPreset = GIFPreset.standard.rawValue
+  @AppStorage("filmAfterCapture") var afterCapture = "quick"
   var body: some View {
     SettingsCard(tr("录制范围", "Capture area"), "record.circle") {
       ForEach(Action.movies) { a in
@@ -155,6 +177,25 @@ struct RecordingPreferences: View {
         Picker(tr("帧率上限", "Frame rate limit"), selection: $fps) {
           Text("30 fps").tag(30)
           Text("60 fps").tag(60)
+        }.pickerStyle(.segmented)
+      }
+      SettingRow(tr("默认格式", "Default format")) {
+        Picker(tr("默认格式", "Default format"), selection: $format) {
+          Text("MP4").tag(RecordFormat.mp4.rawValue)
+          Text("GIF").tag(RecordFormat.gif.rawValue)
+        }.pickerStyle(.segmented)
+      }
+      SettingRow(tr("GIF 画质", "GIF quality")) {
+        Picker(tr("GIF 画质", "GIF quality"), selection: $gifPreset) {
+          ForEach(GIFPreset.allCases) { preset in
+            Text(preset.title).tag(preset.rawValue)
+          }
+        }.pickerStyle(.menu).frame(maxWidth: 168)
+      }
+      SettingRow(tr("录制完成后", "After recording")) {
+        Picker(tr("录制完成后", "After recording"), selection: $afterCapture) {
+          Text(tr("悬浮预览卡", "Quick Access")).tag("quick")
+          Text(tr("打开剪辑器", "Video Editor")).tag("editor")
         }.pickerStyle(.segmented)
       }
     }
@@ -222,8 +263,8 @@ enum RecordingLayout {
   }
 
   static func toolbar(target: CGRect, visible: CGRect, flipped: Bool = false) -> CGRect {
-    let width = min(740, visible.width - 16)
-    let height: CGFloat = width < 730 ? 178 : 128
+    let width = min(820, visible.width - 16)
+    let height: CGFloat = width < 800 ? 178 : 128
     let x = max(visible.minX + 8, min(target.midX - width / 2, visible.maxX - width - 8))
     var y = visible.minY + 12
     if target.minY - visible.minY >= height + 12 {
@@ -315,8 +356,19 @@ struct StartRecordingButton: NSViewRepresentable {
 
 struct RecordingSetup: View {
   @ObservedObject var model: MovieController
+  @ObservedObject private var micMeter: AudioInputMonitor
   let name: String
   let compact: Bool
+  @State private var showCustomSize = false
+  @State private var customW = "1920"
+  @State private var customH = "1080"
+
+  init(model: MovieController, name: String, compact: Bool) {
+    self.model = model
+    self._micMeter = ObservedObject(wrappedValue: model.micMonitor)
+    self.name = name
+    self.compact = compact
+  }
 
   private var hint: String {
     if !model.message.isEmpty { return model.message }
@@ -354,14 +406,108 @@ struct RecordingSetup: View {
                 Label(a.title, systemImage: a.symbol)
               }
             }
+            if model.canAdjust {
+              Divider()
+              ForEach(RecordingAspectPreset.allCases) { preset in
+                Button {
+                  model.applyAspectPreset(preset)
+                } label: {
+                  if model.aspectPreset == preset {
+                    Label(preset.title, systemImage: "checkmark")
+                  } else {
+                    Text(preset.title)
+                  }
+                }
+              }
+              Divider()
+              Button(tr("自定义尺寸…", "Custom Size…")) {
+                if let t = model.target {
+                  customW = "\(t.width)"
+                  customH = "\(t.height)"
+                }
+                showCustomSize = true
+              }
+            }
           } label: {
-            Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 100)
+            Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 96)
           }.menuStyle(.borderlessButton).fixedSize()
             .disabled(!model.options.masks.isEmpty || model.loadingMask)
-            .help(model.options.masks.isEmpty ? tr("重新选择录制范围", "Reselect recording area") : tr("撤销打码后可重新选择范围", "Undo masks to change the area"))
+            .help(model.options.masks.isEmpty ? tr("重新选择范围或画幅比例", "Reselect area or aspect ratio") : tr("撤销打码后可重新选择范围", "Undo masks to change the area"))
+            .popover(isPresented: $showCustomSize) {
+              VStack(alignment: .leading, spacing: 10) {
+                Text(tr("录制尺寸（像素）", "Recording Size (px)")).font(.headline)
+                HStack(spacing: 8) {
+                  TextField(tr("宽", "Width"), text: $customW).frame(width: 68).textFieldStyle(.roundedBorder)
+                  Text("×").foregroundStyle(.secondary)
+                  TextField(tr("高", "Height"), text: $customH).frame(width: 68).textFieldStyle(.roundedBorder)
+                }
+                HStack {
+                  Spacer()
+                  Button(tr("取消", "Cancel")) { showCustomSize = false }
+                  Button(tr("应用", "Apply")) {
+                    if let w = Int(customW.trimmingCharacters(in: .whitespaces)),
+                      let h = Int(customH.trimmingCharacters(in: .whitespaces)),
+                      w >= 64, h >= 64
+                    {
+                      model.applyCustomDimensions(pixelWidth: w, pixelHeight: h)
+                      showCustomSize = false
+                    } else {
+                      NSSound.beep()
+                    }
+                  }.keyboardShortcut(.defaultAction)
+                }
+              }.padding(14).frame(width: 210)
+            }
           Divider().frame(height: 19)
-          toggle($model.options.mic, icon: "mic", name: tr("麦克风", "Microphone"))
+          HStack(spacing: 3) {
+            toggle($model.options.mic, icon: "mic", name: tr("麦克风", "Microphone"))
+            if model.options.mic {
+              AudioLevelBars(level: micMeter.level)
+                .padding(.trailing, 2)
+              if model.availableMics.count > 1 {
+                Menu {
+                  Button {
+                    model.options.micDeviceID = nil
+                  } label: {
+                    if model.options.micDeviceID == nil {
+                      Label(tr("系统默认麦克风", "System Default"), systemImage: "checkmark")
+                    } else {
+                      Text(tr("系统默认麦克风", "System Default"))
+                    }
+                  }
+                  Divider()
+                  ForEach(model.availableMics) { dev in
+                    Button {
+                      model.options.micDeviceID = dev.id
+                    } label: {
+                      if model.options.micDeviceID == dev.id {
+                        Label(dev.name, systemImage: "checkmark")
+                      } else {
+                        Text(dev.name)
+                      }
+                    }
+                  }
+                } label: {
+                  Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }.menuStyle(.borderlessButton).fixedSize()
+                  .help(tr("选择麦克风输入设备", "Choose microphone input"))
+              }
+            }
+          }
           toggle($model.options.system, icon: "speaker.wave.2", name: tr("系统声音", "System audio"))
+          Button {
+            model.options.format = model.options.format == .mp4 ? .gif : .mp4
+          } label: {
+            Text(model.options.format.label)
+              .font(.system(size: 11, weight: .bold, design: .rounded))
+              .foregroundStyle(model.options.format == .gif ? Color.white : Color.primary)
+              .padding(.horizontal, 7)
+              .frame(height: 24)
+              .background(
+                Capsule().fill(model.options.format == .gif ? iris : Color.primary.opacity(0.09)))
+          }
+          .buttonStyle(PressFeedback())
+          .help(tr("切换输出格式（MP4 视频 / GIF 动图）", "Toggle format (MP4 / GIF)"))
           Menu {
             Picker(tr("倒计时", "Countdown"), selection: $model.options.countdown) { delayChoices }
               .pickerStyle(.inline)
@@ -370,6 +516,14 @@ struct RecordingSetup: View {
               Text("30 fps").tag(30)
               Text("60 fps").tag(60)
             }.pickerStyle(.inline)
+            if model.options.format == .gif {
+              Divider()
+              Picker(tr("GIF 画质", "GIF quality"), selection: $model.options.gifPreset) {
+                ForEach(GIFPreset.allCases) { preset in
+                  Text(preset.title).tag(preset)
+                }
+              }.pickerStyle(.inline)
+            }
             Toggle(tr("显示指针", "Show pointer"), isOn: $model.options.cursor)
           } label: {
             HStack(spacing: 4) {
@@ -428,7 +582,7 @@ struct FilmControls: View {
   }
   var body: some View {
     let waiting = model.paused || model.trackingHold
-    HStack(spacing: 12) {
+    HStack(spacing: 8) {
       if model.phase == .countdown || model.phase == .starting {
         Text(model.remaining > 0 ? "\(model.remaining)" : "•").font(
           .title3.bold().monospacedDigit()
@@ -443,7 +597,7 @@ struct FilmControls: View {
         }
       } else if model.phase == .finishing {
         ProgressView().controlSize(.small)
-        Text(tr("正在整理录屏…", "Finishing recording…")).font(.headline)
+        Text(model.options.format == .gif ? tr("正在生成 GIF…", "Exporting GIF…") : tr("正在整理录屏…", "Finishing recording…")).font(.headline)
         Spacer()
       } else {
         Circle().fill(waiting ? Color.orange : .red).frame(width: 9, height: 9)
@@ -453,18 +607,33 @@ struct FilmControls: View {
           Text(stateLabel).font(.caption).lineLimit(1)
             .foregroundStyle(waiting ? Color.orange : Color.secondary)
             .help(model.trackingHold ? tr("画面停在上一帧，已开启的声音仍会录制。请让目标重新出现在录制范围内。", "Video is frozen. Enabled audio continues. Bring the target back into the capture area.") : stateLabel)
-        }.frame(minWidth: 70, alignment: .leading)
+        }.frame(minWidth: 74, alignment: .leading)
         Spacer(minLength: 2)
-        ForEach(model.options.sounds) { kind in
-          Image(systemName: kind.symbol).foregroundStyle(
-            model.received.contains(kind) ? Color.primary : Color.orange
-          )
-          .help(kind.title + (model.received.contains(kind) ? tr("已接收", "Receiving") : tr("等待音频", "Waiting for audio")))
-        }
-        if !model.options.masks.isEmpty {
-          Image(systemName: "lock.shield.fill").foregroundStyle(irisInk)
+        HStack(spacing: 6) {
+          ForEach(model.options.sounds) { kind in
+            HStack(spacing: 2.5) {
+              Image(systemName: kind.symbol).foregroundStyle(
+                (kind == .microphone && model.micSilentWarning) || !model.received.contains(kind)
+                  ? Color.orange : Color.primary
+              )
+              if model.received.contains(kind) {
+                AudioLevelBars(level: model.audioLevels[kind] ?? 0)
+              }
+            }
+            .help(
+              kind == .microphone && model.micSilentWarning
+                ? tr("麦克风持续无声音，请检查是否静音", "No microphone input detected. Check if muted.")
+                : kind.title + (model.received.contains(kind) ? tr("已接收", "Receiving") : tr("等待音频", "Waiting for audio")))
+          }
+          if !model.options.masks.isEmpty {
+            Image(systemName: "lock.shield.fill").foregroundStyle(irisInk)
+          }
         }
         Divider().frame(height: 19)
+        KeyButton(
+          icon: "arrow.counterclockwise",
+          title: tr("重新录制", "Restart Recording")
+        ) { model.restart() }
         KeyButton(
           icon: model.paused ? "play.fill" : "pause.fill",
           title: model.paused ? tr("继续录制", "Resume Recording") : tr("暂停录制", "Pause Recording")
@@ -473,11 +642,11 @@ struct FilmControls: View {
           model.stopOrShow()
         } label: {
           Label(tr("停止", "Stop"), systemImage: "stop.fill").font(.callout.weight(.semibold))
-            .foregroundStyle(.white).padding(.horizontal, 14).frame(height: 31)
+            .foregroundStyle(.white).padding(.horizontal, 13).frame(height: 31)
             .background(Color(red: 0.86, green: 0.16, blue: 0.22), in: Capsule())
             .contentShape(Capsule())
         }.buttonStyle(PressFeedback()).accessibilityLabel(tr("停止", "Stop"))
       }
-    }.padding(.horizontal, 16).frame(width: 380, height: 52).shotGlass(26, solid: solid).padding(8)
+    }.padding(.horizontal, 14).frame(width: 444, height: 52).shotGlass(26, solid: solid).padding(8)
   }
 }
