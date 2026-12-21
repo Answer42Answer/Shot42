@@ -4,11 +4,11 @@
 
 ## 安装与首次打开
 
-[下载 Shot42 0.4.19（DMG）](https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.19/Shot42-0.4.19-macOS-arm64.dmg) · [版本说明与 SHA-256](https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.19)
+[下载 Shot42 0.4.20（DMG）](https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.20/Shot42-0.4.20-macOS-arm64.dmg) · [版本说明与 SHA-256](https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.20)
 
 适用于 Apple 芯片 Mac，需 macOS 14 或更高版本。退出正在运行的旧版，双击 DMG，将 Shot42 拖到「应用程序」。推出磁盘映像，再从「应用程序」启动。
 
-正式版 0.4.19（构建 49）已使用 Developer ID 签名并通过 Apple 公证，Gatekeeper 分发校验已通过。若从 0.4.18 及更早的临时签名内测版首次升级到 0.4.19，需按系统提示重新授权一次屏幕录制；此后所有更新均自动继承权限。
+正式版 0.4.20（构建 50）已使用 Developer ID 签名并通过 Apple 公证，Gatekeeper 分发校验已通过。若从 0.4.18 及更早的临时签名内测版首次升级到正式公证版，需按系统提示重新授权一次屏幕录制；此后所有更新均自动继承权限。
 
 你也可以用 Homebrew 安装。
 
@@ -20,7 +20,7 @@ brew update && brew upgrade --cask --greedy answer42answer/shot42/shot42
 
 在菜单栏的 Shot42 图标、应用菜单或「设置 → 关于」选择「检查更新」。看到新版本后，确认下载，准备好再重启安装。关于页可开启每日自动检查，默认关闭。不会自动安装。0.4.2 及更早版本需要先手动安装一次新版。
 
-如果 0.4.3 检查更新超时，请先用上方 DMG 安装 0.4.19。手动检查时，主地址 5 秒没有响应会切换到备用地址，再等待最多约 5 秒。遇到访问限制、证书异常或无效清单时会停止检查。可以点击「重新检查」，也可以把提示中的域名和错误码交给网络管理员。检查超时不会中止安装包下载。
+如果 0.4.3 检查更新超时，请先用上方 DMG 安装 0.4.20。手动检查时，主地址 5 秒没有响应会切换到备用地址，再等待最多约 5 秒。遇到访问限制、证书异常或无效清单时会停止检查。可以点击「重新检查」，也可以把提示中的域名和错误码交给网络管理员。检查超时不会中止安装包下载。
 
 如果从 Safe Shot 升级，原有设置和自定义快捷键会保留。两个版本共用配置，请避免同时运行。
 
