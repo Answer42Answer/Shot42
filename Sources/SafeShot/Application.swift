@@ -489,7 +489,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           }
           return
         }
-        let snap = (a == .area || a == .recordArea) && UserDefaults.standard.bool(forKey: "snapWindows")
+        let snap =
+          (a == .area || a == .recordArea || a == .scroll)
+          && UserDefaults.standard.bool(forKey: "snapWindows")
         let windows = snap ? orderedWindows(in: content) : []
         let displays = try NSScreen.screens.map {
           try DisplayShot($0, content: content)
@@ -651,7 +653,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
   func takeWindow(
     _ window: CaptureWindow, on screen: NSScreen,
-    display: DisplayShot? = nil, background: CGImage? = nil
+    display: DisplayShot? = nil, background: CGImage? = nil, startScrolling: Bool = false
   ) async throws {
     let filter = SCContentFilter(desktopIndependentWindow: window.source)
     let config = SCStreamConfiguration()
@@ -659,16 +661,23 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     config.width = Int((window.frame.width * density).rounded())
     config.height = Int((window.frame.height * density).rounded())
     config.ignoreShadowsSingleWindow = true
-    config.showsCursor = UserDefaults.standard.bool(forKey: "pointer")
+    config.showsCursor = !startScrolling && UserDefaults.standard.bool(forKey: "pointer")
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
     let space = ScreenSpace(
       frame: screen.frame, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
     // Keep the window-only filter. A display crop could expose other windows in front of it.
-    let source = ScrollSource(screen: screen, area: space.local(window.frame)) {
+    let spec = ScrollStreamSpec(
+      filter: filter, sourceRect: nil, streamWidth: config.width, streamHeight: config.height,
+      trimRegion: nil, ignoreShadowsSingleWindow: true)
+    let source = ScrollSource(screen: screen, area: space.local(window.frame), streamSpec: spec) {
       config.showsCursor = false
       return try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: config)
+    }
+    if startScrolling {
+      startScroll(source, firstFrame: image, canReturn: false)
+      return
     }
     let bounds = CGRect(origin: .zero, size: screen.frame.size)
     if CaptureDelivery().floating, let display, bounds.contains(source.area),
@@ -734,17 +743,19 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     session.onWillEnd = { [weak keys] in keys?.scrollKeys.stop() }
   }
 
-  private func startScroll(_ source: ScrollSource, firstFrame: CGImage? = nil) {
+  func startScroll(_ source: ScrollSource, firstFrame: CGImage? = nil, canReturn: Bool = true) {
     guard source.isCurrent else {
       feedback(tr("显示器已改变", "Display changed"))
       return
     }
-    let backTitle = firstFrame == nil ? nil : (editor == nil ? tr("返回选区", "Back to selection") : tr("返回大图", "Back to editor"))
+    let backTitle =
+      (!canReturn || firstFrame == nil)
+      ? nil : (editor == nil ? tr("返回选区", "Back to selection") : tr("返回大图", "Back to editor"))
     let session = ScrollSession(source: source, backTitle: backTitle)
     // Retain the original editor while stitching so cancel restores the same placement and zoom.
-    if let editor {
+    if canReturn, let editor {
       editor.orderOut(nil)
-    } else if firstFrame != nil, let selection = panels.first {
+    } else if canReturn, firstFrame != nil, let selection = panels.first {
       selection.orderOut(nil)
     } else {
       closeCapture(restoreFocus: false)
@@ -767,10 +778,19 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
     bindScrollKeys(session)
+    session.panel.acceptsKeys = session.status.panelKeysOnly
     presentShot(session.shade, .reveal)
     presentShot(session.previewPanel, .passive)
-    presentShot(session.panel, .scrollControls)
-    if !session.status.panelKeysOnly && NSApp.isActive { returnToApp?.activate(options: []) }
+    presentShot(session.panel, session.status.panelKeysOnly ? .scrollControls : .passive)
+    if !session.status.panelKeysOnly {
+      let targetApp = returnToApp
+      if NSApp.isActive { targetApp?.activate(options: []) }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.scrolling === session, !session.status.panelKeysOnly, NSApp.isActive
+        else { return }
+        targetApp?.activate(options: [])
+      }
+    }
     session.start(firstFrame: firstFrame)
   }
 
@@ -803,11 +823,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           return
         }
         if c.fixed, c.controls.scroll, let source {
-          self.startScroll(source, firstFrame: c.source)
+          self.startScroll(source, firstFrame: c.source, canReturn: true)
         } else if let target = c.selectedWindow ?? region?(c.crop) {
           do {
-            let first = c.wantLong ? nil : try c.selectionImage()
-            self.startScroll(target, firstFrame: first)
+            let first = try c.selectionImage()
+            self.startScroll(target, firstFrame: first, canReturn: !c.wantLong)
           } catch { self.report(error) }
         }
         return

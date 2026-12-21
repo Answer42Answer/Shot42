@@ -769,6 +769,12 @@ final class CanvasView: NSView {
           } else {
             message = tr("\(target.name)   ·   单击录制窗口    拖动框选区域    Tab 切换    Esc 取消", "\(target.name)   ·   Click to record window    Drag for area    Tab to switch    Esc to cancel")
           }
+        } else if wantLong {
+          if target.id == kCGNullWindowID {
+            message = tr("全屏   ·   单击滚动长截图    拖动框选区域    Tab 切换    Esc 取消", "Full Screen   ·   Click for scrolling capture    Drag for area    Tab to switch    Esc to cancel")
+          } else {
+            message = tr("\(target.name)   ·   单击滚动长截图    拖动框选区域    Tab 切换    Esc 取消", "\(target.name)   ·   Click for scrolling capture    Drag for area    Tab to switch    Esc to cancel")
+          }
         } else if target.id == kCGNullWindowID {
           message = tr("全屏   ·   单击截取全屏    拖动框选区域    Tab 切换    Esc 取消", "Full Screen   ·   Click for full screen    Drag for area    Tab to switch    Esc to cancel")
         } else {
@@ -777,7 +783,7 @@ final class CanvasView: NSView {
       } else if recordRegion != nil {
         message = tr("拖动选择录屏区域    松开后可调整    Esc 取消", "Drag to select a recording area    Release to adjust    Esc to cancel")
       } else if wantLong {
-        message = tr("框选可滚动内容  ·  避开固定导航栏  ·  Esc 退出", "Select scrollable content  ·  Avoid fixed headers  ·  Esc to exit")
+        message = tr("拖动框选滚动区域    Esc 取消", "Drag to select scrolling area    Esc to cancel")
       } else {
         message =
           windowTargets.isEmpty

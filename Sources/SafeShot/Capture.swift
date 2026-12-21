@@ -3,6 +3,7 @@ import CoreVideo
 import Pixels
 import ScreenCaptureKit
 import SwiftUI
+import VideoToolbox
 
 // The first frame is cropped in physical pixels from a full-display image.
 // Request whole points from the display, then trim to the identical pixel origin
@@ -92,22 +93,46 @@ struct CaptureDisplay: Equatable {
   }
 }
 
+struct ScrollStreamSpec {
+  let filter: SCContentFilter
+  let sourceRect: CGRect?
+  let streamWidth: Int
+  let streamHeight: Int
+  let trimRegion: ScrollRegion?
+  let ignoreShadowsSingleWindow: Bool
+}
+
 // Keep the original capture coordinates separate from the draggable editing panel.
 @MainActor struct ScrollSource {
   let screen: NSScreen
   let area: CGRect
   private let display: CaptureDisplay
+  let streamSpec: ScrollStreamSpec?
   let take: () async throws -> CGImage
 
-  init(screen: NSScreen, area: CGRect, take: @escaping () async throws -> CGImage) {
+  init(
+    screen: NSScreen, area: CGRect, streamSpec: ScrollStreamSpec? = nil,
+    take: @escaping () async throws -> CGImage
+  ) {
     self.screen = screen
     self.area = area
     self.display = CaptureDisplay(screen)
+    self.streamSpec = streamSpec
     self.take = take
   }
 
   init(display: DisplayShot, area: CGRect) {
-    self.init(screen: display.screen, area: area) { try await display.take(region: area) }
+    let requested = ScrollRegion(area, scale: display.scale)
+    let spec = ScrollStreamSpec(
+      filter: display.filter,
+      sourceRect: requested.points,
+      streamWidth: Int((requested.points.width * display.scale).rounded()),
+      streamHeight: Int((requested.points.height * display.scale).rounded()),
+      trimRegion: requested,
+      ignoreShadowsSingleWindow: false)
+    self.init(screen: display.screen, area: area, streamSpec: spec) {
+      try await display.take(region: area)
+    }
   }
 
   var isCurrent: Bool { display.isCurrent }
@@ -119,6 +144,136 @@ struct CaptureDisplay: Equatable {
 
   static func supports(_ pixels: CGSize) -> Bool {
     pixels.width >= 64 && pixels.height >= 100
+  }
+}
+
+/// Live 60fps ScreenCaptureKit frame stream for scrolling capture with bounded
+/// buffering so fast trackpad swipes always preserve overlapping intermediate frames.
+final class ScrollFrameStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+  private let spec: ScrollStreamSpec
+  private let queue = DispatchQueue(label: "studio.safeshot.scroll.stream", qos: .userInteractive)
+  private let lock = NSLock()
+  private var stream: SCStream?
+  private var buffer: [CGImage] = []
+  private var waiter: CheckedContinuation<[CGImage]?, Never>?
+  private var stopped = false
+  private let maxBuffered = 6
+
+  init(spec: ScrollStreamSpec) {
+    self.spec = spec
+    super.init()
+  }
+
+  func start() async throws {
+    let config = SCStreamConfiguration()
+    config.width = spec.streamWidth
+    config.height = spec.streamHeight
+    config.pixelFormat = kCVPixelFormatType_32BGRA
+    config.showsCursor = false
+    config.ignoreShadowsSingleWindow = spec.ignoreShadowsSingleWindow
+    config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+    config.queueDepth = maxBuffered
+    if let rect = spec.sourceRect { config.sourceRect = rect }
+    let scStream = SCStream(filter: spec.filter, configuration: config, delegate: self)
+    try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+    lock.withLock { stream = scStream }
+    do {
+      try await scStream.startCapture()
+    } catch {
+      stop()
+      throw error
+    }
+  }
+
+  func stop() {
+    lock.lock()
+    if stopped {
+      lock.unlock()
+      return
+    }
+    stopped = true
+    let scStream = stream
+    stream = nil
+    buffer.removeAll()
+    let pending = waiter
+    waiter = nil
+    lock.unlock()
+    pending?.resume(returning: nil)
+    if let scStream {
+      Task { try? await scStream.stopCapture() }
+    }
+  }
+
+  func nextBatch() async -> [CGImage]? {
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        lock.lock()
+        if !buffer.isEmpty {
+          let batch = buffer
+          buffer.removeAll(keepingCapacity: true)
+          lock.unlock()
+          continuation.resume(returning: batch)
+          return
+        }
+        if stopped {
+          lock.unlock()
+          continuation.resume(returning: nil)
+          return
+        }
+        waiter = continuation
+        lock.unlock()
+      }
+    } onCancel: {
+      self.stop()
+    }
+  }
+
+  func stream(_ stream: SCStream, didStopWithError error: Error) {
+    stop()
+  }
+
+  func stream(
+    _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
+  ) {
+    guard type == .screen, sample.isValid, sample.dataReadiness == .ready else { return }
+    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+      as? [[SCStreamFrameInfo: Any]],
+      let raw = attachments.first?[.status] as? Int,
+      let status = SCFrameStatus(rawValue: raw),
+      status != .complete
+    {
+      if status == .stopped || status == .suspended { stop() }
+      return
+    }
+    guard let pixelBuffer = sample.imageBuffer else { return }
+    var created: CGImage?
+    guard VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &created) == noErr,
+      let rawImage = created,
+      rawImage.width == spec.streamWidth, rawImage.height == spec.streamHeight
+    else { return }
+    let frame: CGImage
+    if let region = spec.trimRegion {
+      guard let trimmed = try? region.trim(rawImage) else { return }
+      frame = trimmed
+    } else {
+      frame = rawImage
+    }
+    lock.lock()
+    guard !stopped else {
+      lock.unlock()
+      return
+    }
+    if buffer.count >= maxBuffered { buffer.removeFirst() }
+    buffer.append(frame)
+    if let pending = waiter {
+      let batch = buffer
+      buffer.removeAll(keepingCapacity: true)
+      waiter = nil
+      lock.unlock()
+      pending.resume(returning: batch)
+    } else {
+      lock.unlock()
+    }
   }
 }
 
@@ -188,6 +343,13 @@ final class ShotPanel: NSPanel {
   }
 }
 
+enum StitchStep: Equatable {
+  case stationary
+  case advanced(Int)
+  case rewound
+  case lost
+}
+
 final class Stitcher {
   private var last: Raster
   private var parts: [Data] = []
@@ -198,25 +360,40 @@ final class Stitcher {
     last = try Raster(img)
     height = img.height
   }
-  func add(_ next: CGImage) throws -> Int {
+  func step(_ next: CGImage) throws -> StitchStep {
     guard next.width == width, next.height == last.h else { throw ShotError.lost }
     let current = try Raster(next)
+    let from = previousCut ?? 0
     var seam: Int32 = 0
-    let shift = Int(ss_scroll_match(last.bytes, current.bytes, Int32(width), Int32(last.h), &seam))
+    let shift = Int(
+      ss_scroll_track(last.bytes, current.bytes, Int32(width), Int32(last.h), Int32(from), &seam))
     if shift > 0 {
       guard height + shift <= Raster.limit / width, height + shift <= 32000 else {
         throw ShotError.large
       }
-      // The verified seam is inside the moving overlap, away from pinned bars.
+      // The verified seam is inside the moving overlap, away from pinned bars and floating buttons.
       let cut = Int(seam)
-      let from = previousCut ?? 0
-      guard cut > from, cut >= shift, cut <= last.h else { return -1 }
-      parts.append(Data(bytes: last.bytes + from * width * 4, count: (cut - from) * width * 4))
+      guard cut >= from, cut >= shift, cut <= last.h else { return .lost }
+      if cut > from {
+        parts.append(Data(bytes: last.bytes + from * width * 4, count: (cut - from) * width * 4))
+      }
       previousCut = cut - shift
       last = current
       height += shift
+      return .advanced(shift)
     }
-    return shift
+    if shift == 0 { return .stationary }
+    // Check if the user scrolled slightly upward or hit macOS rubber-band bounce.
+    let reverse = Int(ss_scroll_track(current.bytes, last.bytes, Int32(width), Int32(last.h), 0, nil))
+    if reverse >= 0 { return .rewound }
+    return .lost
+  }
+  func add(_ next: CGImage) throws -> Int {
+    switch try step(next) {
+    case .advanced(let shift): return shift
+    case .stationary: return 0
+    case .rewound, .lost: return -1
+    }
   }
   private var previousCut: Int?
   // Nearest-neighbour overview using the retained strips. Never build the
@@ -269,22 +446,115 @@ actor ScrollWorker {
     let count: Int
     let height: Int
     let thumbnail: CGImage?
+    let rewound: Bool
+
+    init(delta: Int, count: Int, height: Int, thumbnail: CGImage?, rewound: Bool = false) {
+      self.delta = delta
+      self.count = count
+      self.height = height
+      self.thumbnail = thumbnail
+      self.rewound = rewound
+    }
   }
   private var stitch: Stitcher?
+  private var lastThumbTime: TimeInterval = 0
+  private var thumbDirty = false
+
   func accept(_ image: CGImage) throws -> Update {
-    let delta: Int
     let first = stitch == nil
+    let result: StitchStep
     if let stitch {
-      delta = try stitch.add(image)
+      result = try stitch.step(image)
     } else {
       stitch = try Stitcher(image)
-      delta = 0
+      result = .stationary
     }
     guard let stitch else { throw ShotError.render }
+    let delta: Int
+    let rewound: Bool
+    switch result {
+    case .advanced(let d):
+      delta = d
+      rewound = false
+    case .stationary:
+      delta = 0
+      rewound = false
+    case .rewound:
+      delta = 0
+      rewound = true
+    case .lost:
+      delta = -1
+      rewound = false
+    }
+    let thumb = (delta > 0 || first) ? try stitch.thumbnail() : nil
+    if thumb != nil { thumbDirty = false }
     return Update(
-      delta: delta, count: stitch.count, height: stitch.height,
-      thumbnail: delta > 0 || first ? try stitch.thumbnail() : nil)
+      delta: delta, count: stitch.count, height: stitch.height, thumbnail: thumb, rewound: rewound)
   }
+
+  /// Consume a burst of live frames: try the newest frame first for low latency,
+  /// and if it jumped past one viewport, bridge through intermediate frames in order.
+  func acceptBatch(_ images: [CGImage], at now: TimeInterval) throws -> Update? {
+    guard let newest = images.last else { return nil }
+    var seeded = false
+    var remaining = images
+    if stitch == nil {
+      stitch = try Stitcher(images[0])
+      seeded = true
+      remaining = Array(images.dropFirst())
+    }
+    guard let stitch else { throw ShotError.render }
+    var totalDelta = 0
+    var rewound = false
+    var lost = false
+    if !remaining.isEmpty {
+      let latestResult = try stitch.step(newest)
+      switch latestResult {
+      case .advanced(let d):
+        totalDelta += d
+      case .stationary:
+        break
+      case .rewound:
+        rewound = true
+      case .lost:
+        if remaining.count > 1 {
+          var lastStep: StitchStep = .lost
+          for frame in remaining {
+            lastStep = try stitch.step(frame)
+            if case .advanced(let d) = lastStep { totalDelta += d }
+          }
+          if totalDelta == 0 {
+            rewound = lastStep == .rewound
+            lost = lastStep == .lost
+          }
+        } else {
+          lost = true
+        }
+      }
+    }
+    if totalDelta > 0 || seeded { thumbDirty = true }
+    let emitThumb = seeded || (thumbDirty && now - lastThumbTime >= 0.07)
+    let thumb: CGImage?
+    if emitThumb {
+      thumb = try stitch.thumbnail()
+      lastThumbTime = now
+      thumbDirty = false
+    } else {
+      thumb = nil
+    }
+    let delta = totalDelta > 0 ? totalDelta : (lost ? -1 : 0)
+    return Update(
+      delta: delta, count: stitch.count, height: stitch.height, thumbnail: thumb, rewound: rewound)
+  }
+
+  func flushThumbnail(at now: TimeInterval) throws -> Update? {
+    guard thumbDirty, let stitch else { return nil }
+    thumbDirty = false
+    lastThumbTime = now
+    return Update(
+      delta: 0, count: stitch.count, height: stitch.height, thumbnail: try stitch.thumbnail())
+  }
+
   func finish() throws -> CGImage? { try stitch?.finish() }
 }
 
@@ -300,25 +570,33 @@ final class ProgressModel: ObservableObject {
   private var missedSince: TimeInterval?
 
   func receive(_ update: ScrollWorker.Update, at now: TimeInterval) {
-    if let thumbnail = update.thumbnail {
-      self.thumbnail = thumbnail
+    if update.count > 0 {
       sectionCount = update.count
       pixelHeight = update.height
       summary = tr("\(update.count) 段   ·   \(update.height) px", "\(update.count) sections   ·   \(update.height) px")
       ready = true
     }
+    if let thumbnail = update.thumbnail {
+      self.thumbnail = thumbnail
+    }
+    if update.rewound {
+      missedSince = nil
+      problem = false
+      label = tr("滚动页面", "Scroll page")
+      return
+    }
     if update.delta < 0 {
       // Ignore a transient scroll animation or overlay. Keep the last accepted frame.
       let since = missedSince ?? now
       missedSince = since
-      if now - since >= 0.45 && !problem {
+      if now - since >= 0.55 && !problem {
         problem = true
-        label = tr("向上滚回上一段，再慢慢向下滚动", "Scroll back to the last section, then down slowly")
+        label = tr("慢一点滚", "Scroll slower")
       }
-    } else if missedSince != nil || update.thumbnail != nil {
+    } else if missedSince != nil || update.thumbnail != nil || update.delta > 0 {
       missedSince = nil
       problem = false
-      label = tr("在选区内向下滚动", "Scroll down inside the selection")
+      label = tr("滚动页面", "Scroll page")
     }
   }
 }
@@ -365,29 +643,16 @@ struct ScrollPreviewView: View {
       if let image = status.thumbnail {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let innerShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        ZStack(alignment: .bottomTrailing) {
-          Image(decorative: image, scale: 2)
-            .resizable()
-            .scaledToFit()
-            .clipShape(innerShape)
-            .overlay(innerShape.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75))
-
-          if status.pixelHeight > 0 {
-            Text("\(status.pixelHeight) px")
-              .font(.system(size: 10, weight: .semibold, design: .rounded))
-              .monospacedDigit()
-              .foregroundStyle(.white)
-              .padding(.horizontal, 6)
-              .padding(.vertical, 2.5)
-              .background(Capsule().fill(Color.black.opacity(0.68)))
-              .padding(6)
-          }
-        }
-        .padding(ScrollPreviewLayout.matteBorder)
-        .background(Color.white, in: shape)
-        .overlay(shape.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.75))
-        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
-        .padding(ScrollPreviewLayout.shadowPad)
+        Image(decorative: image, scale: 2)
+          .resizable()
+          .scaledToFit()
+          .clipShape(innerShape)
+          .overlay(innerShape.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75))
+          .padding(ScrollPreviewLayout.matteBorder)
+          .background(Color.white, in: shape)
+          .overlay(shape.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.75))
+          .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+          .padding(ScrollPreviewLayout.shadowPad)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -401,81 +666,79 @@ struct ScrollBarView: View {
   var backTitle: String? = nil
   @Environment(\.accessibilityReduceTransparency) var solid
   var body: some View {
-    let showNotice = status.problem || status.panelKeysOnly
-    VStack(spacing: 6) {
-      HStack(spacing: 10) {
-        Button(action: cancel) {
-          HStack(spacing: 5) {
-            Image(systemName: "xmark")
-              .font(.system(size: 11, weight: .semibold))
-            Text(backTitle ?? tr("取消", "Cancel"))
-              .font(.system(size: 12.5, weight: .medium))
-          }
-          .padding(.horizontal, 12)
-          .frame(height: 30)
-          .background(Capsule().fill(Color.primary.opacity(0.10)))
+    HStack(spacing: 8) {
+      Button(action: cancel) {
+        HStack(spacing: 4) {
+          Image(systemName: "xmark")
+            .font(.system(size: 10.5, weight: .semibold))
+          Text(backTitle ?? tr("取消", "Cancel"))
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(Capsule().fill(Color.primary.opacity(0.10)))
+      }
+      .buttonStyle(.plain)
 
-        Spacer(minLength: 4)
+      Spacer(minLength: 4)
 
-        if !status.ready {
-          HStack(spacing: 6) {
-            ProgressView().controlSize(.small)
-            Text(tr("准备中…", "Preparing…"))
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(.secondary)
-          }
-        } else if status.sectionCount <= 1 {
-          HStack(spacing: 5) {
-            Image(systemName: "arrow.down")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundStyle(irisInk)
-            Text(tr("向下滚动", "Scroll down"))
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(.secondary)
-          }
-        } else {
-          Text(tr("\(status.sectionCount) 段 · \(status.pixelHeight) px", "\(status.sectionCount) × \(status.pixelHeight) px"))
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
-            .monospacedDigit()
+      if !status.ready {
+        ProgressView().controlSize(.small)
+      } else if status.problem {
+        HStack(spacing: 4) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Color.orange)
+          Text(tr("慢一点滚", "Scroll slower"))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.orange)
+            .lineLimit(1)
+        }
+      } else if status.sectionCount <= 1 {
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.down")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(irisInk)
+          Text(tr("滚动页面", "Scroll"))
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-
-        Spacer(minLength: 4)
-
-        Button(action: finish) {
-          HStack(spacing: 5) {
-            Image(systemName: "checkmark")
-              .font(.system(size: 11, weight: .bold))
-            Text(status.problem ? tr("保留已拼接", "Keep partial") : tr("完成", "Done"))
-              .font(.system(size: 12.5, weight: .semibold))
-          }
-          .foregroundStyle(.white)
-          .padding(.horizontal, 14)
-          .frame(height: 30)
-          .background(Capsule().fill(status.ready ? iris : Color.gray.opacity(0.45)))
+      } else {
+        HStack(spacing: 5) {
+          Circle()
+            .fill(iris)
+            .frame(width: 6, height: 6)
+          Text(tr("拼接中", "Stitching"))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .disabled(!status.ready)
-        .help(tr("按回车或小键盘 Enter 完成长截图", "Press Return or Enter to finish"))
       }
 
-      if showNotice {
-        Text(
-          status.panelKeysOnly && !status.problem
-            ? tr("快捷键冲突，点工具条后再按键", "Shortcut conflict. Click the toolbar first.")
-            : status.label
-        )
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(status.problem ? Color.orange : .secondary)
-        .lineLimit(1)
+      Spacer(minLength: 4)
+
+      Button(action: finish) {
+        HStack(spacing: 4) {
+          Image(systemName: "checkmark")
+            .font(.system(size: 10.5, weight: .bold))
+          Text(tr("完成", "Done"))
+            .font(.system(size: 12, weight: .semibold))
+            .lineLimit(1)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(Capsule().fill(status.ready ? iris : Color.gray.opacity(0.45)))
       }
+      .buttonStyle(.plain)
+      .disabled(!status.ready)
+      .help(tr("按回车或小键盘 Enter 完成长截图", "Press Return or Enter to finish"))
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 9)
-    .frame(width: 344, height: showNotice ? 74 : 50)
-    .shotGlass(25, solid: solid)
+    .padding(.horizontal, 8)
+    .frame(width: backTitle == nil ? 244 : 268, height: 42)
+    .shotGlass(21, solid: solid)
     .padding(8)
   }
 }
@@ -526,6 +789,8 @@ final class CaptureShade: NSView {
   let shade: ShotPanel
   let status = ProgressModel()
   var task: Task<Void, Never>?
+  private var liveStream: ScrollFrameStream?
+  private var flushTask: Task<Void, Never>?
   let worker = ScrollWorker()
   private(set) var ended = false
   private(set) var exitRequested = false
@@ -536,17 +801,22 @@ final class CaptureShade: NSView {
     self.source = source
     let screen = source.screen.visibleFrame
     let box = source.frame.intersection(screen)
-    let barWidth: CGFloat = 360
-    let barHeight: CGFloat = 92
-    let y =
-      box.isNull
-      ? screen.midY - barHeight / 2
-      : box.minY > screen.minY + 96
-        ? box.minY - 82
-        : min(screen.maxY - barHeight, box.maxY + 6)
+    let barWidth: CGFloat = backTitle == nil ? 260 : 284
+    let barHeight: CGFloat = 58
+    let y: CGFloat
+    if box.isNull {
+      y = screen.minY + 18
+    } else if box.minY > screen.minY + barHeight + 8 {
+      y = box.minY - barHeight - 4
+    } else if box.maxY + barHeight + 8 <= screen.maxY {
+      y = box.maxY + 4
+    } else {
+      // Full-height window or full screen: sit cleanly at bottom-center, never over browser tabs.
+      y = screen.minY + 18
+    }
     panel = ShotPanel(
       CGRect(
-        x: max(screen.minX, min(screen.maxX - barWidth, source.frame.midX - barWidth / 2)),
+        x: max(screen.minX + 6, min(screen.maxX - barWidth - 6, source.frame.midX - barWidth / 2)),
         y: y, width: barWidth, height: barHeight))
     let previewFrame = ScrollPreviewLayout.panelFrame(
       opening: source.frame, visible: screen, imageSize: nil)
@@ -581,50 +851,96 @@ final class CaptureShade: NSView {
     }
   }
 
+  private func applyUpdate(_ update: ScrollWorker.Update, at now: TimeInterval) -> Bool {
+    status.receive(update, at: now)
+    if let thumb = update.thumbnail {
+      let nextFrame = ScrollPreviewLayout.panelFrame(
+        opening: source.frame, visible: source.screen.visibleFrame,
+        imageSize: CGSize(width: thumb.width, height: thumb.height))
+      if previewPanel.frame != nextFrame {
+        previewPanel.setFrame(nextFrame, display: true, animate: false)
+      }
+    }
+    if finishWhenReady && status.ready {
+      end(true)
+      return true
+    }
+    return false
+  }
+
+  private func scheduleThumbnailFlush() {
+    flushTask?.cancel()
+    flushTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(90))
+      guard let self, !Task.isCancelled, !self.ended else { return }
+      let now = ProcessInfo.processInfo.systemUptime
+      if let update = try? await self.worker.flushThumbnail(at: now), !Task.isCancelled {
+        _ = self.applyUpdate(update, at: now)
+      }
+    }
+  }
+
   func start(firstFrame: CGImage? = nil) {
     task = Task { [weak self] in
-      var seed = firstFrame
-      while !Task.isCancelled {
-        guard let self else { return }
-        do {
-          let started = ProcessInfo.processInfo.systemUptime
-          // Seed the stitcher with the exact image the user chose, even if
-          // the page has already scrolled before the first live sample.
-          let image: CGImage
-          if let first = seed {
-            image = first
-            seed = nil
-          } else {
-            image = try await self.source.take()
+      guard let self else { return }
+      do {
+        if let first = firstFrame {
+          let update = try await self.worker.accept(first)
+          guard !Task.isCancelled else { return }
+          if self.applyUpdate(update, at: ProcessInfo.processInfo.systemUptime) { return }
+        }
+        if let spec = self.source.streamSpec {
+          let stream = ScrollFrameStream(spec: spec)
+          do {
+            try await stream.start()
+            guard !Task.isCancelled else {
+              stream.stop()
+              return
+            }
+            self.liveStream = stream
+            defer {
+              stream.stop()
+              if self.liveStream === stream { self.liveStream = nil }
+            }
+            while !Task.isCancelled {
+              guard let batch = await stream.nextBatch(), !batch.isEmpty else { break }
+              if Task.isCancelled { return }
+              let now = ProcessInfo.processInfo.systemUptime
+              if let update = try await self.worker.acceptBatch(batch, at: now) {
+                guard !Task.isCancelled else { return }
+                if self.applyUpdate(update, at: now) { return }
+                if update.delta > 0 && update.thumbnail == nil {
+                  self.scheduleThumbnailFlush()
+                }
+              }
+            }
+            if Task.isCancelled || self.ended { return }
+          } catch {
+            // Fall back to one-shot polling if SCStream is unavailable.
           }
+        }
+        if firstFrame != nil {
+          try await Task.sleep(for: .milliseconds(65))
+        }
+        while !Task.isCancelled {
+          let started = ProcessInfo.processInfo.systemUptime
+          let image = try await self.source.take()
           if Task.isCancelled { return }
           let update = try await self.worker.accept(image)
           guard !Task.isCancelled else { return }
           let now = ProcessInfo.processInfo.systemUptime
-          self.status.receive(update, at: now)
-          if let thumb = update.thumbnail {
-            let nextFrame = ScrollPreviewLayout.panelFrame(
-              opening: self.source.frame, visible: self.source.screen.visibleFrame,
-              imageSize: CGSize(width: thumb.width, height: thumb.height))
-            if self.previewPanel.frame != nextFrame {
-              self.previewPanel.setFrame(nextFrame, display: true, animate: false)
-            }
-          }
-          if self.finishWhenReady && self.status.ready {
-            self.end(true)
-            return
-          }
-          // Budget capture and matching together instead of adding a full sleep
-          // after each frame. Keep enough overlap during trackpad momentum.
-          let interval = update.delta == 0 && update.thumbnail == nil ? 0.10 : 0.065
+          if self.applyUpdate(update, at: now) { return }
+          let interval = update.delta == 0 && update.thumbnail == nil ? 0.08 : 0.045
           let remaining = interval - (now - started)
           if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
-        } catch {
-          if Task.isCancelled { return }
-          self.status.problem = true
-          self.status.label = self.status.ready ? tr("采集停止，可保留已拼接的部分", "Capture stopped. You can keep the stitched portion.") : tr("采集失败，请取消重试", "Capture failed. Cancel and try again.")
-          return
         }
+      } catch {
+        if Task.isCancelled { return }
+        self.status.problem = true
+        self.status.label =
+          self.status.ready
+          ? tr("采集停止，可保留已拼接的部分", "Capture stopped. You can keep the stitched portion.")
+          : tr("采集失败，请取消重试", "Capture failed. Cancel and try again.")
       }
     }
   }
@@ -633,6 +949,10 @@ final class CaptureShade: NSView {
     ended = true
     onWillEnd?()
     onWillEnd = nil
+    flushTask?.cancel()
+    flushTask = nil
+    liveStream?.stop()
+    liveStream = nil
     task?.cancel()
     panel.orderOut(nil)
     previewPanel.orderOut(nil)

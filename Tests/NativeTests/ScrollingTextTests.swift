@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WebKit
 import XCTest
 
@@ -224,5 +225,160 @@ import XCTest
       let index = 4 * (w * y + 174)
       XCTAssertEqual(memcmp(output.bytes + index, expected.bytes + index, (w - 200) * 4), 0)
     }
+  }
+
+  func testRetinaWebpageStickyChromeFloatingButtonLargeJumpsAndBounce() async throws {
+    _ = NSApplication.shared
+    let rw = 640
+    let rh = 720
+    let docH = 3600
+    let page = try Raster(rw, docH)
+    let ctx = page.context
+    ctx.setFillColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: rw, height: docH))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+    // Smooth cards, gradients, and large Retina headings that previously triggered d +/- 1 self-rejection.
+    for i in 0..<28 {
+      let cardY = docH - (i + 1) * 124
+      let hue = CGFloat((i * 47) % 360) / 360.0
+      ctx.setFillColor(NSColor(hue: hue, saturation: 0.28, brightness: 0.96, alpha: 1).cgColor)
+      ctx.fill(CGRect(x: 42, y: cardY + 12, width: rw - 84, height: 100))
+      ctx.setFillColor(NSColor(hue: hue, saturation: 0.55, brightness: 0.65, alpha: 1).cgColor)
+      ctx.fill(CGRect(x: 56, y: cardY + 26, width: 120 + (i * 29) % 140, height: 16))
+      let heading = "Article #\(i + 101) — \(["SwiftUI", "WebKit", "Metal", "CoreGraphics", "Capture"][i % 5])"
+      (heading as NSString).draw(
+        at: CGPoint(x: 56, y: cardY + 56),
+        withAttributes: [
+          .font: NSFont.systemFont(ofSize: 28, weight: .bold),
+          .foregroundColor: NSColor(white: 0.12, alpha: 1),
+        ])
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    ctx.flush()
+    let docImg = try page.image()
+
+    let topChrome = 252  // 35% of rh (browser tabs + address bar + sticky navbar)
+    let botChrome = 64   // ~9% sticky footer
+    func webFrame(_ offset: Int, spinnerTick: Int) throws -> CGImage {
+      let r = try Raster(rw, rh)
+      let c = r.context
+      let crop = try XCTUnwrap(docImg.cropping(to: CGRect(x: 0, y: offset, width: rw, height: rh)))
+      c.draw(crop, in: CGRect(x: 0, y: 0, width: rw, height: rh))
+      // Textured sticky top header (in CG coordinates, top is y = rh - topChrome ..< rh).
+      c.setFillColor(red: 0.16, green: 0.18, blue: 0.24, alpha: 1)
+      c.fill(CGRect(x: 0, y: rh - topChrome, width: rw, height: topChrome))
+      c.setFillColor(red: 0.92, green: 0.94, blue: 0.98, alpha: 1)
+      for k in 0..<6 {
+        c.fill(CGRect(x: 36 + k * 96, y: rh - topChrome + 28, width: 64, height: 18))
+        c.fill(CGRect(x: 36 + k * 96, y: rh - 76, width: 72, height: 14))
+      }
+      // Animated tab loading spinner near the very top.
+      c.setFillColor(
+        red: spinnerTick % 2 == 0 ? 0.25 : 0.95,
+        green: spinnerTick % 2 == 0 ? 0.65 : 0.35,
+        blue: 0.95, alpha: 1)
+      c.fill(CGRect(x: 24 + (spinnerTick % 3) * 18, y: rh - 26, width: 32, height: 12))
+      // Textured sticky bottom bar.
+      c.setFillColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1)
+      c.fill(CGRect(x: 0, y: 0, width: rw, height: botChrome))
+      c.setFillColor(red: 0.28, green: 0.32, blue: 0.40, alpha: 1)
+      for k in 0..<4 {
+        c.fill(CGRect(x: 60 + k * 140, y: 22, width: 68, height: 16))
+      }
+      // Floating bottom-right chat widget inside scrollable viewport.
+      c.setFillColor(red: 0.32, green: 0.28, blue: 0.88, alpha: 1)
+      c.fillEllipse(in: CGRect(x: rw - 92, y: botChrome + 24, width: 56, height: 56))
+      c.setFillColor(gray: 1, alpha: 1)
+      c.fill(CGRect(x: rw - 76, y: botChrome + 46, width: 24, height: 12))
+      return try r.image()
+    }
+
+    let model = ProgressModel()
+    let worker = ScrollWorker()
+    let f0 = try webFrame(0, spinnerTick: 0)
+    model.receive(try await worker.accept(f0), at: 0.0)
+    XCTAssertTrue(model.ready)
+
+    // Casual webpage scroll: big jump (260px on 404px scrollable viewport = 64%),
+    // medium jump, tiny inertia steps (3px, 5px), and macOS bottom rubber-band bounce (-32px).
+    var t: TimeInterval = 0.1
+    for (idx, offset) in [260, 510, 513, 518, 790].enumerated() {
+      let update = try await worker.accept(try webFrame(offset, spinnerTick: idx + 1))
+      model.receive(update, at: t)
+      XCTAssertGreaterThan(update.delta, 0, "step \(idx) at offset \(offset)")
+      XCTAssertFalse(model.problem)
+      t += 0.1
+    }
+
+    // Rubber-band upward bounce at bottom of webpage should report rewound and NEVER warn.
+    for bounceIdx in 0..<8 {
+      let bounced = try await worker.accept(try webFrame(758, spinnerTick: bounceIdx + 10))
+      XCTAssertTrue(bounced.rewound)
+      XCTAssertEqual(bounced.delta, 0)
+      model.receive(bounced, at: t)
+      XCTAssertFalse(model.problem)
+      t += 0.12
+    }
+
+    // Resume scrolling further down after bounce.
+    let resumed = try await worker.accept(try webFrame(920, spinnerTick: 20))
+    XCTAssertEqual(resumed.delta, 130)
+    XCTAssertFalse(resumed.rewound)
+    let finished = try await worker.finish()
+    let output = try XCTUnwrap(finished)
+    XCTAssertEqual(output.height, rh + 920)
+  }
+
+  func testScrollWorkerBatchBridgesFastSwipeAcrossViewport() async throws {
+    _ = NSApplication.shared
+    let page = try document()
+    let worker = ScrollWorker()
+    _ = try await worker.accept(try sample(page, 0))
+    // Total burst shift is 900px (> h = 640px), so the newest frame alone has zero overlap with 0.
+    // acceptBatch must bridge through the intermediate frames without losing tracking.
+    let burst = try [220, 450, 680, 900].map { try sample(page, $0) }
+    let batchUpdate = try await worker.acceptBatch(burst, at: 0.2)
+    let update = try XCTUnwrap(batchUpdate)
+    XCTAssertEqual(update.delta, 900)
+    XCTAssertFalse(update.rewound)
+    let finished = try await worker.finish()
+    let output = try XCTUnwrap(finished)
+    XCTAssertEqual(output.height, h + 900)
+  }
+
+  func testDirectScrollModeSeedsFirstFrameWithoutBackButton() async throws {
+    _ = NSApplication.shared
+    let screen = try XCTUnwrap(NSScreen.main)
+    let app = SafeShotApp()
+    defer {
+      app.scrolling?.end(false)
+      app.closeCapture()
+    }
+    app.presentShot = { panel, _ in XCTAssertFalse(panel.isVisible) }
+    let r = try Raster(800, 600)
+    r.context.setFillColor(gray: 0.9, alpha: 1)
+    r.context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
+    let img = try r.image()
+    let canvas = CanvasView(img, scale: 2)
+    canvas.wantLong = true
+    let panel = ShotPanel(CGRect(origin: screen.visibleFrame.origin, size: canvas.bounds.size))
+    panel.contentView = canvas
+    app.panels = [panel]
+    var polls = 0
+    app.connect(canvas) { area in
+      ScrollSource(screen: screen, area: area) {
+        polls += 1
+        return try Raster.render(img, crop: area, scale: 2, marks: [])
+      }
+    }
+    canvas.crop = CGRect(x: 40, y: 40, width: 220, height: 180)
+    canvas.output?(.scroll)
+    let session = try XCTUnwrap(app.scrolling)
+    let bar = try XCTUnwrap(session.panel.contentView as? NSHostingView<ScrollBarView>)
+    XCTAssertNil(bar.rootView.backTitle)
+    for _ in 0..<50 where !session.status.ready { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertTrue(session.status.ready)
+    XCTAssertEqual(polls, 0)
   }
 }

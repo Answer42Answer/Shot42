@@ -44,6 +44,92 @@ int main(void){
     assert(ss_shift(a,a+4*W*5,W,H)==-1);
     memset(a,0,sizeof a); memset(b,255,sizeof b);
     assert(ss_shift(a,b,W,H)==-1);
+
+    // Upgraded ss_scroll_track tests: smooth Retina gradients/headings (NMS),
+    // large sticky header + animated tab spinner + bottom bar + FAB, and min_cut.
+    {
+        enum { SW = 200, SH = 400, SDOC_H = 1200 };
+        static unsigned char sdoc[SW * SDOC_H * 4];
+        static unsigned char sa[SW * SH * 4];
+        static unsigned char sb[SW * SH * 4];
+        // 1. Smooth anti-aliased Retina-like gradient & varied colored cards (d +/- 1 close to d).
+        for (int y = 0; y < SDOC_H; y++) {
+            int band = y / 56;
+            for (int x = 0; x < SW; x++) {
+                unsigned char *p = sdoc + (size_t)(y * SW + x) * 4;
+                int baseR = (int)(120 + 90 * ((band * 37) % 11) / 10);
+                int baseG = (int)(100 + 110 * ((band * 53 + x / 40) % 9) / 8);
+                int baseB = (int)(110 + 100 * ((band * 19) % 7) / 6);
+                int ramp = (y % 56) * 2;
+                p[0] = (unsigned char)((baseR + ramp) & 255);
+                p[1] = (unsigned char)((baseG + ramp / 2) & 255);
+                p[2] = (unsigned char)((baseB + (56 - (y % 56))) & 255);
+                p[3] = 255;
+            }
+        }
+        int cut = -1;
+        assert(ss_scroll_track(sdoc, sdoc + (size_t)84 * SW * 4, SW, SH, 0, &cut) == 84);
+        assert(cut >= 84 && cut < SH);
+
+        // 2. Large sticky top header (40%) + dynamic tab spinner (top 4%) + sticky bottom bar (12%) + FAB.
+        int topHeader = (SH * 40) / 100; // 160
+        int botBar = (SH * 12) / 100;    // 48
+        int delta = 72;
+        memcpy(sa, sdoc, sizeof sa);
+        memcpy(sb, sdoc + (size_t)delta * SW * 4, sizeof sb);
+        for (int y = 0; y < topHeader; y++) {
+            for (int x = 0; x < SW; x++) {
+                unsigned char v = (unsigned char)((x * 13 + y * 29) & 255);
+                unsigned char *q1 = sa + (size_t)(y * SW + x) * 4;
+                unsigned char *q2 = sb + (size_t)(y * SW + x) * 4;
+                q1[0] = q2[0] = v;
+                q1[1] = q2[1] = (unsigned char)(v ^ 0x5A);
+                q1[2] = q2[2] = (unsigned char)(255 - v);
+                q1[3] = q2[3] = 255;
+            }
+        }
+        // Dynamic tab spinner in top 4%.
+        for (int y = 3; y < 14; y++) {
+            for (int x = 14; x < 54; x++) {
+                unsigned char *q1 = sa + (size_t)(y * SW + x) * 4;
+                unsigned char *q2 = sb + (size_t)(y * SW + x) * 4;
+                q1[0] = 20; q1[1] = 20; q1[2] = 20;
+                q2[0] = 235; q2[1] = 40; q2[2] = 40;
+            }
+        }
+        // Sticky bottom bar (12%).
+        for (int y = SH - botBar; y < SH; y++) {
+            for (int x = 0; x < SW; x++) {
+                unsigned char v = (unsigned char)((x * 7 + y * 19) & 255);
+                unsigned char *q1 = sa + (size_t)(y * SW + x) * 4;
+                unsigned char *q2 = sb + (size_t)(y * SW + x) * 4;
+                q1[0] = q2[0] = v;
+                q1[1] = q2[1] = v;
+                q1[2] = q2[2] = (unsigned char)(v ^ 0x33);
+                q1[3] = q2[3] = 255;
+            }
+        }
+        // Floating button (FAB) inside scrollable region.
+        int fabX0 = 144, fabX1 = 182, fabY0 = 296, fabY1 = 334;
+        for (int y = fabY0; y < fabY1; y++) {
+            for (int x = fabX0; x < fabX1; x++) {
+                unsigned char *q1 = sa + (size_t)(y * SW + x) * 4;
+                unsigned char *q2 = sb + (size_t)(y * SW + x) * 4;
+                unsigned char v = (unsigned char)((x + y) & 1 ? 245 : 30);
+                q1[0] = q2[0] = 230; q1[1] = q2[1] = v; q1[2] = q2[2] = 45;
+            }
+        }
+        cut = -1;
+        assert(ss_scroll_track(sa, sb, SW, SH, 0, &cut) == delta);
+        assert(cut - delta >= topHeader);
+        assert(cut <= SH - botBar);
+        assert(cut <= fabY0 || cut - delta >= fabY1);
+
+        // 3. min_cut progressive seam constraint.
+        cut = -1;
+        assert(ss_scroll_track(sdoc, sdoc + (size_t)30 * SW * 4, SW, SH, 320, &cut) == 30);
+        assert(cut >= 320 && cut < SH);
+    }
     // Two identical patches in a padded BGRA frame must not select one arbitrarily.
     SSProbe probes[16];
     uint8_t pixels[32*8*4];

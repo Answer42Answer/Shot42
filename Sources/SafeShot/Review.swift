@@ -269,7 +269,7 @@
         status.label = "在选区内向下滚动"
         status.summary = "3 段   ·   2,360 px"
         status.thumbnail = try Stitcher(first.image).thumbnail()
-        let bar = ShotPanel(CGRect(x: 0, y: 0, width: 476, height: 86))
+        let bar = ShotPanel(CGRect(x: 0, y: 0, width: 268, height: 60))
         bar.center()
         bar.contentView = NSHostingView(
           rootView: ScrollBarView(status: status, finish: {}, cancel: {}))

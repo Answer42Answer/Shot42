@@ -10,6 +10,9 @@ int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
 // 0 = no significant motion, -1 = inconclusive, positive = vertical displacement.
 // On a positive result seam is the first row to replace in the previous frame.
 int ss_scroll_match(const uint8_t *a,const uint8_t *b,int w,int h,int *seam);
+// Like ss_scroll_match, additionally constraining *seam >= min_cut (when min_cut > 0)
+// so progressive stitching never rejects a frame whose overlap lies below a prior cut.
+int ss_scroll_track(const uint8_t *a,const uint8_t *b,int w,int h,int min_cut,int *seam);
 int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h);
 int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
                     int mode,int step,uint32_t seed,int light,int palette);

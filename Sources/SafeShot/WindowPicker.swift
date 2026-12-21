@@ -192,6 +192,9 @@ extension SafeShotApp {
           self.movies.select(
             screen: screen, area: CGRect(origin: .zero, size: screen.frame.size),
             window: nil, action: .recordScreen)
+        } else if canvas.wantLong, let display {
+          let source = ScrollSource(display: display, area: canvas.bounds)
+          self.startScroll(source, firstFrame: canvas.source, canReturn: false)
         } else {
           canvas.commitScreen?()
           if canvas.completeOnRelease {
@@ -207,13 +210,13 @@ extension SafeShotApp {
       guard let target = windows.first(where: { $0.windowID == id }) else { return }
       self.selectWindow(
         target, screen: screen, recording: recording, display: display,
-        background: canvas.source)
+        background: canvas.source, startScrolling: canvas.wantLong)
     }
   }
 
   func selectWindow(
     _ target: CaptureWindow, screen: NSScreen, recording: Bool = false,
-    display: DisplayShot? = nil, background: CGImage? = nil
+    display: DisplayShot? = nil, background: CGImage? = nil, startScrolling: Bool = false
   ) {
     closeCapture(restoreFocus: false)
     if recording {
@@ -224,7 +227,9 @@ extension SafeShotApp {
     Task { [self] in
       defer { busy = false }
       do {
-        try await takeWindow(target, on: screen, display: display, background: background)
+        try await takeWindow(
+          target, on: screen, display: display, background: background,
+          startScrolling: startScrolling)
       } catch {
         closeCapture()
         report(error)
