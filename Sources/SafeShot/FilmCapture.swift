@@ -14,6 +14,9 @@ struct RecordOptions {
   var system = false
   var cursor = true
   var studioCursor = false
+  var camera = false
+  var cameraDeviceID: String? = nil
+  var captureKeys = false
   var countdown = 3
   var fps = 30
   var format: RecordFormat = .mp4
@@ -107,6 +110,7 @@ struct FilmTake {
   let fps: Int
   let shields: Int
   var events: RecordingEvents? = nil
+  var cameraURL: URL? = nil
 
   /// Import an external `.mp4` or `.mov` file into an isolated `MovieWorkspace`
   /// so it can be edited in `StudioView` without modifying the original file.

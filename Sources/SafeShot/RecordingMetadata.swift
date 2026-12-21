@@ -70,17 +70,24 @@ struct RecordingEvents: Codable, Equatable {
 @MainActor final class LiveEventRecorder {
   private let captureRectProvider: () -> CGRect
   private let timestampProvider: () -> Double?
+  private let captureKeys: Bool
   private var monitors: [Any] = []
   private var timer: Timer?
   private var samples: [CursorSample] = []
   private var clicks: [ClickEvent] = []
+  private var keystrokes: [KeystrokeEvent] = []
   private var openClickIndices: [ClickButton: Int] = [:]
   private var lastSampledPoint: CGPoint?
   private var lastSampledTime: Double = -1
 
-  init(captureRect: @escaping () -> CGRect, timestamp: @escaping () -> Double?) {
+  init(
+    captureRect: @escaping () -> CGRect,
+    timestamp: @escaping () -> Double?,
+    captureKeys: Bool = false
+  ) {
     self.captureRectProvider = captureRect
     self.timestampProvider = timestamp
+    self.captureKeys = captureKeys
   }
 
   deinit {
@@ -98,14 +105,18 @@ struct RecordingEvents: Codable, Equatable {
     stopMonitors()
     samples.removeAll(keepingCapacity: true)
     clicks.removeAll(keepingCapacity: true)
+    keystrokes.removeAll(keepingCapacity: true)
     openClickIndices.removeAll()
     lastSampledPoint = nil
     lastSampledTime = -1
 
-    let mask: NSEvent.EventTypeMask = [
+    var mask: NSEvent.EventTypeMask = [
       .mouseMoved, .leftMouseDragged, .rightMouseDragged,
       .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
     ]
+    if captureKeys && KeystrokeFormatter.hasAccessibilityPermission {
+      mask.insert(.keyDown)
+    }
     if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
       Task { @MainActor in self?.handle(event) }
     }) {
@@ -126,7 +137,7 @@ struct RecordingEvents: Codable, Equatable {
 
   func finish() -> RecordingEvents {
     stopMonitors()
-    return RecordingEvents(version: 1, samples: samples, clicks: clicks, keystrokes: [])
+    return RecordingEvents(version: 1, samples: samples, clicks: clicks, keystrokes: keystrokes)
   }
 
   private func stopMonitors() {
@@ -185,6 +196,16 @@ struct RecordingEvents: Codable, Equatable {
       let button: ClickButton = event.type == .leftMouseUp ? .left : .right
       if let idx = openClickIndices.removeValue(forKey: button), clicks.indices.contains(idx) {
         clicks[idx].releaseT = max(clicks[idx].t + 0.04, t)
+      }
+    case .keyDown:
+      guard captureKeys, !event.isARepeat, let label = KeystrokeFormatter.format(event) else { return }
+      if let lastIdx = keystrokes.indices.last,
+        keystrokes[lastIdx].label == label,
+        t - keystrokes[lastIdx].t < 0.75
+      {
+        keystrokes[lastIdx].endT = max(keystrokes[lastIdx].endT, t + 1.1)
+      } else {
+        keystrokes.append(KeystrokeEvent(t: t, endT: t + 1.25, label: label))
       }
     default:
       break

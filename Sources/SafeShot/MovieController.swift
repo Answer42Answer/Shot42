@@ -69,6 +69,19 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
       {
         syncMicMonitor()
       }
+      if phase == .setup,
+        oldValue.camera != options.camera || oldValue.cameraDeviceID != options.cameraDeviceID
+      {
+        syncCameraBubble()
+      }
+      if phase == .setup && options.captureKeys && !oldValue.captureKeys
+        && !KeystrokeFormatter.hasAccessibilityPermission
+      {
+        message = tr(
+          "按键录制需在「系统设置 → 隐私与安全性 → 辅助功能」授权 Shot42（也可在剪辑时手动添加）。",
+          "Live keystrokes require Accessibility access in System Settings (or add callouts manually in the editor)."
+        )
+      }
     }
   }
   @Published var tool = ShieldTool.watch
@@ -80,7 +93,9 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   @Published var audioLevels: [SoundSource: Double] = [:]
   @Published var micSilentWarning = false
   @Published var availableMics: [AudioInputDevice] = []
+  @Published var availableCameras: [VideoInputDevice] = []
   let micMonitor = AudioInputMonitor()
+  let cameraBubble = CameraPreviewBubbleController()
   private var lastMicVoiceAt: Double = 0
   @Published var elapsed = 0.0
   @Published var message = ""
@@ -115,6 +130,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   private var selectionFrame = CGRect.zero
   private var session: FilmCapture?
   private var eventRecorder: LiveEventRecorder?
+  private var cameraRecorder: CameraTrackRecorder?
   private var launch: Task<Void, Never>?
   private var timer: Timer?
   private var since = 0.0
@@ -245,17 +261,22 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
     aspectPreset = .free
     region?.lockedAspectRatio = nil
     availableMics = AudioInputDevice.available()
+    availableCameras = VideoInputDevice.available()
     let d = defaults
     let delay = d.object(forKey: "filmDelay") as? Int ?? 3
     let savedFormat = RecordFormat(rawValue: d.string(forKey: "filmFormat") ?? "") ?? .mp4
     let savedGIFPreset = GIFPreset(rawValue: d.string(forKey: "filmGIFPreset") ?? "") ?? .standard
     let savedMicID = d.string(forKey: "filmMicID")
+    let savedCamID = d.string(forKey: "filmCameraID")
     options =
       nextOptions
       ?? RecordOptions(
         mic: d.bool(forKey: "filmMic"), system: d.bool(forKey: "filmSound"),
         cursor: !d.bool(forKey: "filmNoCursor"),
         studioCursor: !d.bool(forKey: "filmNoCursor"),
+        camera: d.bool(forKey: "filmCamera"),
+        cameraDeviceID: savedCamID,
+        captureKeys: d.bool(forKey: "filmKeys"),
         countdown: [0, 3, 5, 10].contains(delay) ? delay : 3,
         fps: d.integer(forKey: "filmRate") == 60 ? 60 : 30,
         format: savedFormat,
@@ -266,6 +287,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
     message = ""
     showSetup(name: value.name, screen: value.screen, selected: selected)
     syncMicMonitor()
+    syncCameraBubble()
   }
 
   func syncMicMonitor() {
@@ -273,6 +295,30 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
       micMonitor.start(deviceID: options.micDeviceID)
     } else {
       micMonitor.stop()
+    }
+  }
+
+  func syncCameraBubble() {
+    if phase == .setup && options.camera, let screen = target?.screen {
+      let status = AVCaptureDevice.authorizationStatus(for: .video)
+      if status == .authorized {
+        cameraBubble.show(deviceID: options.cameraDeviceID, on: screen)
+      } else if status == .notDetermined {
+        Task { @MainActor [weak self] in
+          let granted = await AVCaptureDevice.requestAccess(for: .video)
+          guard let self, self.phase == .setup, self.options.camera else { return }
+          if granted, let s = self.target?.screen {
+            self.cameraBubble.show(deviceID: self.options.cameraDeviceID, on: s)
+          } else {
+            self.message = tr("摄像头未授权，请在系统设置中允许访问。", "Camera access denied. Allow it in System Settings.")
+          }
+        }
+      } else {
+        cameraBubble.hide()
+        message = tr("摄像头未授权，请在「系统设置 → 隐私与安全性 → 摄像头」中允许 Shot42。", "Camera access denied. Enable Shot42 in System Settings > Privacy > Camera.")
+      }
+    } else if phase != .recording && phase != .paused && phase != .countdown {
+      cameraBubble.hide()
     }
   }
 
@@ -567,8 +613,13 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   }
   private func reset() {
     micMonitor.stop()
+    cameraBubble.hide()
     _ = eventRecorder?.finish()
     eventRecorder = nil
+    if let cam = cameraRecorder {
+      cameraRecorder = nil
+      Task { _ = await cam.finish(discard: true) }
+    }
     endCountdownKeys()
     maskRequest?.cancel()
     maskRequest = nil
@@ -643,10 +694,26 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
           return
         }
       }
+      if options.camera {
+        let access = AVCaptureDevice.authorizationStatus(for: .video)
+        var ok = access == .authorized
+        if access == .notDetermined { ok = await AVCaptureDevice.requestAccess(for: .video) }
+        guard !Task.isCancelled else { return }
+        if !ok || VideoInputDevice.resolve(uniqueID: options.cameraDeviceID) == nil {
+          phase = .setup
+          regionPanel?.ignoresMouseEvents = false
+          message = tr("摄像头不可用。请在系统设置中允许访问，或关闭摄像头后重试。", "Camera unavailable. Allow access in System Settings or turn the camera off.")
+          bringForward()
+          return
+        }
+      }
       let d = defaults
       d.set(options.system, forKey: "filmSound")
       d.set(options.mic, forKey: "filmMic")
       d.set(!options.cursor, forKey: "filmNoCursor")
+      d.set(options.camera, forKey: "filmCamera")
+      d.set(options.captureKeys, forKey: "filmKeys")
+      if let camID = options.cameraDeviceID { d.set(camID, forKey: "filmCameraID") } else { d.removeObject(forKey: "filmCameraID") }
       d.set(options.fps, forKey: "filmRate")
       d.set(options.countdown, forKey: "filmDelay")
       d.set(options.format.rawValue, forKey: "filmFormat")
@@ -687,7 +754,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
           return
         }
         session = sink
-        if opts.cursor {
+        if opts.cursor || opts.captureKeys {
           let recorder = LiveEventRecorder(
             captureRect: { [weak self] in
               guard let self else { return .zero }
@@ -695,9 +762,24 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
             },
             timestamp: { [weak sink] in
               sink?.currentRecordingTime()
-            })
+            },
+            captureKeys: opts.captureKeys)
           recorder.start()
           eventRecorder = recorder
+        }
+        if opts.camera {
+          cameraBubble.hide()
+          let camURL = sink.workspace.folder.appendingPathComponent("camera.mov")
+          let camRec = CameraTrackRecorder(outputURL: camURL) { [weak sink] in
+            sink?.currentRecordingTime()
+          }
+          do {
+            let sharedSession = try camRec.start(deviceID: opts.cameraDeviceID)
+            cameraRecorder = camRec
+            cameraBubble.show(sharedSession: sharedSession, on: target.screen)
+          } catch {
+            self.message = tr("摄像头启动失败，本次将仅录制屏幕。", "Camera failed to start; recording screen only.")
+          }
         }
         sink.onInterruption = { [weak self, weak sink] info in
           Task { @MainActor in
@@ -771,6 +853,11 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
         guard !Task.isCancelled else { return }
         _ = eventRecorder?.finish()
         eventRecorder = nil
+        cameraBubble.hide()
+        if let cam = cameraRecorder {
+          cameraRecorder = nil
+          _ = await cam.finish(discard: true)
+        }
         if let session { _ = try? await session.finish(discard: true) }
         self.session = nil
         hideControls()
@@ -844,7 +931,13 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
     timer?.invalidate()
     timer = nil
     session = nil
+    _ = eventRecorder?.finish()
+    eventRecorder = nil
+    cameraBubble.hide()
+    let staleCam = cameraRecorder
+    cameraRecorder = nil
     Task { [weak self] in
+      _ = await staleCam?.finish(discard: true)
       _ = try? await sink.finish(discard: true)
       guard let self else { return }
       self.hideControls()
@@ -959,6 +1052,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
       phase = .setup
       updatePlane()
       syncMicMonitor()
+      syncCameraBubble()
       updateStatus()
       bringForward()
     } else if (phase == .starting || canPause) && window != nil && session != nil {
@@ -978,8 +1072,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   }
   private func finish(_ sink: FilmCapture, discard: Bool) async {
     phase = .finishing
-    _ = eventRecorder?.finish()
-    eventRecorder = nil
+    cameraBubble.hide()
     shade.stop()
     followedWindow = nil
     timer?.invalidate()
@@ -992,6 +1085,9 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
     do {
       let capturedEvents = eventRecorder?.finish()
       eventRecorder = nil
+      let camRecorder = cameraRecorder
+      cameraRecorder = nil
+      let recordedCamURL = await camRecorder?.finish(discard: discard)
       guard var take = try await sink.finish(discard: discard) else {
         reset()
         return
@@ -1000,6 +1096,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
         try? capturedEvents.save(to: take.workspace.folder.appendingPathComponent("events.json"))
         take.events = capturedEvents
       }
+      take.cameraURL = recordedCamURL
       self.session = nil
       window?.delegate = nil
       window?.contentView = nil

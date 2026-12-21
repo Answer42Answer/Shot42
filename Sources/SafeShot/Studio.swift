@@ -6,6 +6,7 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
   case background
   case cursor
   case zoom
+  case overlays
   case clip
   case audio
 
@@ -16,6 +17,7 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     case .background: return tr("背景", "Background")
     case .cursor: return tr("光标", "Cursor")
     case .zoom: return tr("特写", "Zoom")
+    case .overlays: return tr("叠加", "Overlays")
     case .clip: return tr("变速", "Speed")
     case .audio: return tr("音频", "Audio")
     }
@@ -26,6 +28,7 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     case .background: return "photo.artframe"
     case .cursor: return "cursorarrow.motionlines"
     case .zoom: return "plus.magnifyingglass"
+    case .overlays: return "square.stack.3d.up"
     case .clip: return "gauge.with.dots.needle.67percent"
     case .audio: return "waveform.and.mic"
     }
@@ -67,6 +70,7 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
   @Published var tool = ShieldTool.watch
   @Published var timelineZoom: Double = 1.0
   @Published var selectedZoomID: UUID?
+  @Published var textInputFocused = false
   @Published var job = ""
   @Published private(set) var showModal = false
   @Published var progress = 0.0
@@ -93,6 +97,8 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
   var hasCursorEvents: Bool { !(take.events?.samples.isEmpty ?? true) }
   var hasClickEvents: Bool { !(take.events?.clicks.isEmpty ?? true) }
+  var hasCamera: Bool { take.cameraURL != nil }
+  var allKeystrokes: [KeystrokeEvent] { edits.resolvedKeystrokes(from: take.events) }
   var selectedZoom: ZoomSegment? { edits.zooms.first { $0.id == selectedZoomID } }
   var notice: String {
     if !warning.isEmpty { return warning }
@@ -327,6 +333,43 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     selectedZoomID = nil
     change(next)
   }
+  func setMotionBlur(_ value: Double) {
+    let clamped = min(1.0, max(0.0, value))
+    guard abs(clamped - edits.motionBlur) > 0.005 else { return }
+    var next = snapshot
+    next.edits.motionBlur = clamped
+    change(next)
+  }
+  func updateCameraStyle(_ mutate: (inout CameraOverlaySettings) -> Void) {
+    var next = snapshot
+    mutate(&next.edits.cameraStyle)
+    guard next.edits.cameraStyle != edits.cameraStyle else { return }
+    change(next)
+  }
+  func updateKeystrokes(_ mutate: (inout KeystrokeSettings) -> Void) {
+    var next = snapshot
+    mutate(&next.edits.keystrokes)
+    guard next.edits.keystrokes != edits.keystrokes else { return }
+    change(next)
+  }
+  func addCustomKeystroke(label: String, duration segDur: Double = 1.4) {
+    let cleaned = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleaned.isEmpty, duration >= 0.2 else { return }
+    let s = max(0, min(duration - 0.2, time))
+    let e = min(duration, s + max(0.3, segDur))
+    var next = snapshot
+    next.edits.customKeystrokes.append(KeystrokeEvent(t: s, endT: e, label: cleaned))
+    next.edits.customKeystrokes.sort { $0.t < $1.t }
+    next.edits.keystrokes.enabled = true
+    change(next)
+    showToast(tr("已添加按键提示 \(cleaned)", "Added keystroke \(cleaned)"))
+  }
+  func removeCustomKeystroke(id: UUID) {
+    var next = snapshot
+    next.edits.customKeystrokes.removeAll { $0.id == id }
+    guard next.edits.customKeystrokes != edits.customKeystrokes else { return }
+    change(next)
+  }
   func setVolume(_ volume: Float, for kind: SoundSource) {
     var next = snapshot
     next.edits.volumes[kind] = max(0, min(2.0, volume))
@@ -382,6 +425,9 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     preview.frameStyle = VideoFrameStyle()
     preview.zooms = []
     preview.cursor.enabled = false
+    preview.cameraStyle.enabled = false
+    preview.keystrokes.enabled = false
+    preview.motionBlur = 0
     return try await FilmMix.make(take, preview)
   }
 
@@ -428,6 +474,10 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     let needsStripRefresh =
       proposed.edits.spans != edits.spans || proposed.edits.frameStyle != edits.frameStyle
       || proposed.edits.cursor != edits.cursor || proposed.edits.zooms != edits.zooms
+      || proposed.edits.cameraStyle != edits.cameraStyle
+      || proposed.edits.keystrokes != edits.keystrokes
+      || proposed.edits.customKeystrokes != edits.customKeystrokes
+      || abs(proposed.edits.motionBlur - edits.motionBlur) > 0.005
       || proposed.edits.masks.count != edits.masks.count
       || proposed.edits.tracks.count != edits.tracks.count || follow != nil
     let needsWaveformRefresh =
@@ -1011,6 +1061,11 @@ private struct StudioInspectorPanel: View {
   @State private var draftCursorSmooth = 0.55
   @State private var draftClickRadius = 32.0
   @State private var draftZoomScale = 1.8
+  @State private var draftMotionBlur = 0.35
+  @State private var draftCameraScale = 0.22
+  @State private var draftKeyScale = 1.0
+  @State private var newKeyLabel = "⌘K"
+  @FocusState private var keyFieldFocused: Bool
   @State private var isSyncing = false
 
   private let speedPresets: [Double] = [0.5, 1.0, 1.25, 1.5, 2.0, 4.0]
@@ -1037,6 +1092,9 @@ private struct StudioInspectorPanel: View {
     if let z = model.selectedZoom {
       draftZoomScale = z.scale
     }
+    draftMotionBlur = model.edits.motionBlur
+    draftCameraScale = model.edits.cameraStyle.scale
+    draftKeyScale = model.edits.keystrokes.scale
     for track in model.take.audio {
       draftVolumes[track.kind] = Double(model.edits.volume(for: track.kind))
     }
@@ -1052,6 +1110,8 @@ private struct StudioInspectorPanel: View {
           cursorSection
         case .zoom:
           zoomSection
+        case .overlays:
+          overlaysSection
         case .clip:
           clipSpeedSection
         case .audio:
@@ -1067,6 +1127,9 @@ private struct StudioInspectorPanel: View {
     .onChange(of: model.edits.volumes) { _, _ in syncFromModel() }
     .onChange(of: model.edits.cursor) { _, _ in syncFromModel() }
     .onChange(of: model.edits.zooms) { _, _ in syncFromModel() }
+    .onChange(of: model.edits.cameraStyle) { _, _ in syncFromModel() }
+    .onChange(of: model.edits.keystrokes) { _, _ in syncFromModel() }
+    .onChange(of: model.edits.motionBlur) { _, _ in syncFromModel() }
     .onChange(of: model.selectedZoomID) { _, _ in syncFromModel() }
   }
 
@@ -1470,6 +1533,194 @@ private struct StudioInspectorPanel: View {
     }
   }
 
+  private var overlaysSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(tr("动态模糊", "Motion Blur")).font(.subheadline.weight(.semibold))
+      sliderRow(
+        title: tr("镜头运动模糊", "Zoom Pan Blur"),
+        valueText: "\(Int((draftMotionBlur * 100).rounded()))%",
+        value: $draftMotionBlur, range: 0.0...1.0
+      ) {
+        model.setMotionBlur(draftMotionBlur)
+      }
+      Text(tr("仅在特写快速移动时生效，静止画面保持绝对锐利。", "Applies only during fast zoom pans; static text stays razor-sharp."))
+        .font(.caption2).foregroundStyle(.secondary)
+
+      Divider()
+      Text(tr("摄像头画中画", "Webcam PiP")).font(.subheadline.weight(.semibold))
+      if !model.hasCamera {
+        Text(tr("录制前点击工具栏摄像头图标开启出镜，即可在成片中自由调整位置与形状。", "Enable the camera button before recording to customize presenter PiP here."))
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        Toggle(
+          tr("显示摄像头", "Show Webcam"),
+          isOn: Binding(
+            get: { model.edits.cameraStyle.enabled },
+            set: { val in model.updateCameraStyle { $0.enabled = val } }
+          )
+        )
+        .font(.caption).toggleStyle(.switch).controlSize(.small)
+
+        if model.edits.cameraStyle.enabled {
+          Picker(
+            "",
+            selection: Binding(
+              get: { model.edits.cameraStyle.shape },
+              set: { val in model.updateCameraStyle { $0.shape = val } }
+            )
+          ) {
+            ForEach(CameraShape.allCases) { shape in
+              Text(shape.title).tag(shape)
+            }
+          }
+          .labelsHidden().pickerStyle(.segmented).controlSize(.small)
+
+          Picker(
+            "",
+            selection: Binding(
+              get: { model.edits.cameraStyle.corner },
+              set: { val in model.updateCameraStyle { $0.corner = val } }
+            )
+          ) {
+            ForEach(CameraCorner.allCases) { corner in
+              Text(corner.title).tag(corner)
+            }
+          }
+          .labelsHidden().pickerStyle(.segmented).controlSize(.small)
+
+          sliderRow(
+            title: tr("画面大小", "Size"),
+            valueText: "\(Int((draftCameraScale * 100).rounded()))%",
+            value: $draftCameraScale, range: 0.12...0.38
+          ) {
+            model.updateCameraStyle { $0.scale = draftCameraScale }
+          }
+
+          Toggle(
+            tr("水平镜像", "Mirror"),
+            isOn: Binding(
+              get: { model.edits.cameraStyle.mirror },
+              set: { val in model.updateCameraStyle { $0.mirror = val } }
+            )
+          )
+          .font(.caption).toggleStyle(.switch).controlSize(.small)
+
+          Toggle(
+            tr("特写时自动缩小", "Shrink during Zoom"),
+            isOn: Binding(
+              get: { model.edits.cameraStyle.shrinkDuringZoom },
+              set: { val in model.updateCameraStyle { $0.shrinkDuringZoom = val } }
+            )
+          )
+          .font(.caption).toggleStyle(.switch).controlSize(.small)
+        }
+      }
+
+      Divider()
+      Text(tr("按键提示 (HUD)", "Keystroke HUD")).font(.subheadline.weight(.semibold))
+      Toggle(
+        tr("显示按键提示", "Show Keystrokes"),
+        isOn: Binding(
+          get: { model.edits.keystrokes.enabled },
+          set: { val in model.updateKeystrokes { $0.enabled = val } }
+        )
+      )
+      .font(.caption).toggleStyle(.switch).controlSize(.small)
+
+      if model.edits.keystrokes.enabled {
+        Picker(
+          "",
+          selection: Binding(
+            get: { model.edits.keystrokes.theme },
+            set: { val in model.updateKeystrokes { $0.theme = val } }
+          )
+        ) {
+          ForEach(KeystrokeTheme.allCases) { theme in
+            Text(theme.title).tag(theme)
+          }
+        }
+        .labelsHidden().pickerStyle(.segmented).controlSize(.small)
+
+        Picker(
+          "",
+          selection: Binding(
+            get: { model.edits.keystrokes.position },
+            set: { val in model.updateKeystrokes { $0.position = val } }
+          )
+        ) {
+          ForEach(KeystrokePosition.allCases) { pos in
+            Text(pos.title).tag(pos)
+          }
+        }
+        .labelsHidden().pickerStyle(.segmented).controlSize(.small)
+
+        sliderRow(
+          title: tr("胶囊大小", "Badge Scale"),
+          valueText: String(format: "%.2fx", draftKeyScale),
+          value: $draftKeyScale, range: 0.75...1.45
+        ) {
+          model.updateKeystrokes { $0.scale = draftKeyScale }
+        }
+
+        HStack(spacing: 5) {
+          TextField("⌘K", text: $newKeyLabel)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption)
+            .focused($keyFieldFocused)
+            .onSubmit {
+              model.addCustomKeystroke(label: newKeyLabel)
+              keyFieldFocused = false
+            }
+          Button(tr("添加", "Add")) {
+            model.addCustomKeystroke(label: newKeyLabel)
+            keyFieldFocused = false
+          }
+          .font(.caption)
+          .disabled(newKeyLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .onChange(of: keyFieldFocused) { _, focused in
+          model.textInputFocused = focused
+        }
+        .onDisappear { model.textInputFocused = false }
+
+        let recordedCount = model.take.events?.keystrokes.count ?? 0
+        if recordedCount > 0 {
+          Text(tr("已自动录制 \(recordedCount) 个快捷键提示", "\(recordedCount) recorded shortcuts active"))
+            .font(.caption2).foregroundStyle(.secondary)
+        }
+
+        if !model.edits.customKeystrokes.isEmpty {
+          VStack(spacing: 4) {
+            ForEach(model.edits.customKeystrokes) { ev in
+              HStack(spacing: 6) {
+                Button {
+                  model.seek(ev.t + min(0.25, max(0, (ev.endT - ev.t) * 0.5)))
+                } label: {
+                  HStack(spacing: 6) {
+                    Text(ev.label).font(.caption.bold())
+                    Text(timeLabel(ev.t, decimal: true))
+                      .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                  }
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Button {
+                  model.removeCustomKeystroke(id: ev.id)
+                } label: {
+                  Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+              }
+              .padding(.horizontal, 8).padding(.vertical, 4)
+              .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+            }
+          }
+        }
+      }
+    }
+  }
+
   private var clipSpeedSection: some View {
     let segIdx = model.selectedSegmentIndex
     let currentSpeed = model.edits.spans.indices.contains(segIdx) ? model.edits.spans[segIdx].speed : 1.0
@@ -1781,10 +2032,14 @@ struct StudioView: View {
         } label: {
           VStack(spacing: 3) {
             Image(systemName: tab.icon).font(.system(size: 14, weight: .medium))
-            Text(tab.title).font(.system(size: 9.5, weight: .medium))
+            Text(tab.title)
+              .font(.system(size: 9.5, weight: .medium))
+              .lineLimit(1)
+              .minimumScaleFactor(0.72)
+              .padding(.horizontal, 2)
           }
           .foregroundStyle(active ? irisInk : .secondary)
-          .frame(width: 36, height: 42)
+          .frame(width: 44, height: 42)
           .background(active ? irisInk.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
@@ -1793,7 +2048,7 @@ struct StudioView: View {
       Spacer()
     }
     .padding(.vertical, 10)
-    .frame(width: 44)
+    .frame(width: 50)
     .panelSurface()
   }
 
@@ -1872,9 +2127,11 @@ struct StudioView: View {
       }.monospacedDigit()
       HStack(spacing: 6) {
         KeyButton(icon: "backward.frame", title: tr("向前一帧  ←", "Previous frame  ←")) {
+          guard !model.textInputFocused else { return }
           model.seek(model.time - 1 / Double(model.take.fps))
         }.keyboardShortcut(.leftArrow, modifiers: [])
         Button {
+          guard !model.textInputFocused else { return }
           model.play()
         } label: {
           Image(systemName: model.playing ? "pause.fill" : "play.fill")
@@ -1885,6 +2142,7 @@ struct StudioView: View {
           .accessibilityLabel(model.playing ? tr("暂停播放", "Pause") : tr("播放", "Play"))
           .help(tr("播放或暂停  空格", "Play or pause  Space"))
         KeyButton(icon: "forward.frame", title: tr("向后一帧  →", "Next frame  →")) {
+          guard !model.textInputFocused else { return }
           model.seek(model.time + 1 / Double(model.take.fps))
         }.keyboardShortcut(.rightArrow, modifiers: [])
       }.padding(.horizontal, 7).padding(.vertical, 4).shotGlass(20)
@@ -1914,9 +2172,13 @@ struct StudioView: View {
       Text(timeLabel(model.lower, decimal: true) + " – " + timeLabel(model.upper, decimal: true))
         .monospacedDigit().font(.callout.weight(.medium))
       Divider().frame(height: 16)
-      Button(tr("起点", "In")) { model.lower = min(model.time, max(0, model.upper - 0.04)) }
+      Button(tr("起点", "In")) {
+        guard !model.textInputFocused else { return }
+        model.lower = min(model.time, max(0, model.upper - 0.04))
+      }
         .keyboardShortcut("i", modifiers: []).help(tr("设为起点  I", "Set start  I"))
       Button(tr("终点", "Out")) {
+        guard !model.textInputFocused else { return }
         model.upper = max(model.time, min(model.duration, model.lower + 0.04))
       }.keyboardShortcut("o", modifiers: []).help(tr("设为终点  O", "Set end  O"))
       Button(tr("全选", "All")) {

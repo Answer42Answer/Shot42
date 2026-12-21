@@ -194,6 +194,10 @@ struct FilmEdits {
   var monoAudio = false
   var cursor = CursorSettings()
   var zooms: [ZoomSegment] = []
+  var motionBlur: Double = 0.35
+  var cameraStyle = CameraOverlaySettings()
+  var keystrokes = KeystrokeSettings()
+  var customKeystrokes: [KeystrokeEvent] = []
 
   var duration: Double { spans.reduce(0) { $0 + $1.length } }
 
@@ -230,8 +234,10 @@ struct FilmEdits {
       throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage."))
     }
     let sourceZooms = zooms.map { ($0, sourceTime($0.start), sourceTime($0.end)) }
+    let sourceKeys = customKeystrokes.map { ($0, sourceTime($0.t), sourceTime($0.endT)) }
     spans = next
     remapZooms(from: sourceZooms)
+    remapCustomKeystrokes(from: sourceKeys)
   }
 
   func segmentIndex(at outputTime: Double) -> Int? {
@@ -285,8 +291,10 @@ struct FilmEdits {
       throw FilmError(tr("变速后总时长不能少于 0.1 秒。", "Total duration must stay at least 0.1 seconds."))
     }
     let sourceZooms = zooms.map { ($0, sourceTime($0.start), sourceTime($0.end)) }
+    let sourceKeys = customKeystrokes.map { ($0, sourceTime($0.t), sourceTime($0.endT)) }
     spans = candidate
     remapZooms(from: sourceZooms)
+    remapCustomKeystrokes(from: sourceKeys)
   }
 
   mutating func deleteSegment(_ index: Int) throws {
@@ -299,8 +307,59 @@ struct FilmEdits {
       throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage."))
     }
     let sourceZooms = zooms.map { ($0, sourceTime($0.start), sourceTime($0.end)) }
+    let sourceKeys = customKeystrokes.map { ($0, sourceTime($0.t), sourceTime($0.endT)) }
     spans = candidate
     remapZooms(from: sourceZooms)
+    remapCustomKeystrokes(from: sourceKeys)
+  }
+
+  private mutating func remapCustomKeystrokes(from sourceKeys: [(KeystrokeEvent, Double, Double)]) {
+    var remapped = [KeystrokeEvent]()
+    for (ev, srcStart, srcEnd) in sourceKeys {
+      var cursor = 0.0
+      var outStart: Double?
+      var outEnd: Double?
+      for span in spans {
+        let sp = max(0.25, span.speed)
+        let lo = max(srcStart, span.start)
+        let hi = min(srcEnd, span.end)
+        if hi > lo {
+          let s = cursor + (lo - span.start) / sp
+          let e = cursor + (hi - span.start) / sp
+          outStart = outStart.map { min($0, s) } ?? s
+          outEnd = outEnd.map { max($0, e) } ?? e
+        }
+        cursor += span.length
+      }
+      if let s = outStart, let e = outEnd, e - s >= 0.15 {
+        var copy = ev
+        copy.t = s
+        copy.endT = e
+        remapped.append(copy)
+      }
+    }
+    customKeystrokes = remapped.sorted { $0.t < $1.t }
+  }
+
+  func resolvedKeystrokes(from events: RecordingEvents?) -> [KeystrokeEvent] {
+    var out = customKeystrokes
+    if let recorded = events?.keystrokes, !recorded.isEmpty {
+      var cursor = 0.0
+      for span in spans {
+        let sp = max(0.25, span.speed)
+        for ev in recorded {
+          let lo = max(ev.t, span.start)
+          let hi = min(ev.endT, span.end)
+          if hi > lo {
+            let s = cursor + (lo - span.start) / sp
+            let e = cursor + (hi - span.start) / sp
+            out.append(KeystrokeEvent(id: ev.id, t: s, endT: e, label: ev.label))
+          }
+        }
+        cursor += span.length
+      }
+    }
+    return out.sorted { $0.t < $1.t }
   }
 
   private mutating func remapZooms(from sourceZooms: [(ZoomSegment, Double, Double)]) {
@@ -687,17 +746,28 @@ struct FilmMix {
     let frameCompositor =
       edits.frameStyle.isActive
       ? FrameStyleCompositor(style: edits.frameStyle, sourceSize: sourceSize) : nil
+    let cameraProvider: CameraFrameProvider? = {
+      guard let camURL = take.cameraURL, edits.cameraStyle.enabled else { return nil }
+      return CameraFrameProvider(cameraURL: camURL, settings: edits.cameraStyle, fps: take.fps)
+    }()
+    let resolvedKeys = edits.resolvedKeystrokes(from: take.events)
+    let keystrokeCompositor: KeystrokeCompositor? =
+      (edits.keystrokes.enabled && !resolvedKeys.isEmpty)
+      ? KeystrokeCompositor(events: resolvedKeys, settings: edits.keystrokes) : nil
     let finalSize = frameCompositor?.canvasSize ?? sourceSize
     if !edits.masks.isEmpty || !edits.tracks.isEmpty || cursorCompositor != nil
-      || zoomEvaluator != nil || frameCompositor != nil
+      || zoomEvaluator != nil || frameCompositor != nil || cameraProvider != nil
+      || keystrokeCompositor != nil
     {
       let fps = max(1, take.fps)
+      let blurStrength = edits.motionBlur
       let mutable = AVMutableVideoComposition(
         asset: out,
         applyingCIFiltersWithHandler: { request in
           do {
             let time = request.compositionTime.seconds
             guard time.isFinite else { throw ShotError.render }
+            let srcT = edits.sourceTime(time)
             var image = request.sourceImage
             if !edits.masks.isEmpty || !edits.tracks.isEmpty {
               // A cut at a fractional frame can straddle two source intervals.
@@ -705,14 +775,28 @@ struct FilmMix {
               image = try FilmMask.cover(image, boxes: boxes)
             }
             if let cursorCompositor {
-              let srcT = edits.sourceTime(time)
               image = cursorCompositor.composite(image, at: srcT)
             }
+            var zoomState = SmartZoomState.identity
             if let zoomEvaluator {
-              image = zoomEvaluator.apply(to: image, at: time).0
+              let applied = zoomEvaluator.apply(to: image, at: time)
+              image = applied.0
+              zoomState = applied.1
+              if blurStrength > 0.01 {
+                image = MotionBlurCompositor.apply(
+                  to: image, velocityX: zoomState.velocityX, velocityY: zoomState.velocityY,
+                  strength: blurStrength)
+              }
             }
             if let frameCompositor {
               image = frameCompositor.composite(image)
+            }
+            if let cameraProvider {
+              image = cameraProvider.composite(
+                over: image, at: srcT, zoomScale: zoomState.scale)
+            }
+            if let keystrokeCompositor {
+              image = keystrokeCompositor.composite(over: image, at: time)
             }
             request.finish(with: image, context: nil)
           } catch { request.finish(with: error) }

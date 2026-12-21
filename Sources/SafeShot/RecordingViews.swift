@@ -495,6 +495,14 @@ struct RecordingSetup: View {
             }
           }
           toggle($model.options.system, icon: "speaker.wave.2", name: tr("系统声音", "System audio"))
+          KeyButton(
+            icon: model.options.camera ? "video.fill" : "video.slash",
+            title: tr("摄像头出镜", "Webcam bubble")
+              + (model.options.camera ? tr("已开，点击关闭", " on, click to turn off") : tr("已关，点击打开", " off, click to turn on")),
+            selected: model.options.camera
+          ) {
+            model.options.camera.toggle()
+          }
           Button {
             model.options.format = model.options.format == .mp4 ? .gif : .mp4
           } label: {
@@ -525,12 +533,33 @@ struct RecordingSetup: View {
               }.pickerStyle(.inline)
             }
             Toggle(tr("显示指针", "Show pointer"), isOn: $model.options.cursor)
+            Toggle(tr("按键提示 (⌘)", "Show keystrokes"), isOn: $model.options.captureKeys)
+            if model.options.captureKeys && !KeystrokeFormatter.hasAccessibilityPermission {
+              Button(tr("前往授权辅助功能…", "Grant Accessibility Access…")) {
+                KeystrokeFormatter.openAccessibilitySettings()
+              }
+            }
+            if model.availableCameras.count > 1 {
+              Divider()
+              Picker(
+                tr("摄像头设备", "Camera"),
+                selection: Binding(
+                  get: { model.options.cameraDeviceID ?? "" },
+                  set: { model.options.cameraDeviceID = $0.isEmpty ? nil : $0 }
+                )
+              ) {
+                Text(tr("默认摄像头", "Default Camera")).tag("")
+                ForEach(model.availableCameras) { cam in
+                  Text(cam.name).tag(cam.id)
+                }
+              }.pickerStyle(.inline)
+            }
           } label: {
             HStack(spacing: 4) {
               Image(systemName: "timer")
               Text(model.options.countdown == 0 ? tr("关", "Off") : "\(model.options.countdown)s")
             }
-          }.menuStyle(.borderlessButton).fixedSize().help(tr("倒计时、帧率和指针", "Countdown, frame rate and pointer"))
+          }.menuStyle(.borderlessButton).fixedSize().help(tr("倒计时、帧率、指针、按键与摄像头", "Countdown, frame rate, pointer, keystrokes and camera"))
         }
         Divider().frame(width: compact ? 0 : 1, height: compact ? 0 : 19)
         HStack(spacing: 6) {
