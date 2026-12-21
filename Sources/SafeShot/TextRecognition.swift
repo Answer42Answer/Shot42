@@ -116,15 +116,54 @@ struct OCRResult: Equatable {
 }
 
 enum TextRecognizer {
+  private static var didWarmUp = false
+  private static let maxInputDimension = 2200
+
+  @MainActor static func warmUp() {
+    guard !didWarmUp else { return }
+    didWarmUp = true
+    Task.detached(priority: .utility) {
+      guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+        let ctx = CGContext(
+          data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+          space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let img = ctx.makeImage()
+      else { return }
+      let req = makeRequest()
+      try? VNImageRequestHandler(cgImage: img, options: [:]).perform([req])
+    }
+  }
+
+  private static func makeRequest() -> VNRecognizeTextRequest {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    request.automaticallyDetectsLanguage = false
+    request.recognitionLanguages = ["zh-Hans", "en-US"]
+    return request
+  }
+
+  private static func downscaledIfNeeded(_ image: CGImage) -> CGImage {
+    let maxSide = max(image.width, image.height)
+    guard maxSide > maxInputDimension else { return image }
+    let ratio = Double(maxInputDimension) / Double(maxSide)
+    let w = max(1, Int((Double(image.width) * ratio).rounded()))
+    let h = max(1, Int((Double(image.height) * ratio).rounded()))
+    guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+      let ctx = CGContext(
+        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return image }
+    ctx.interpolationQuality = .medium
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage() ?? image
+  }
+
   static func recognize(in image: CGImage, pointSize: CGSize) async throws -> OCRResult {
     try await Task.detached(priority: .userInitiated) {
-      let request = VNRecognizeTextRequest()
-      request.recognitionLevel = .accurate
-      request.usesLanguageCorrection = true
-      request.automaticallyDetectsLanguage = true
-      request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-
-      let handler = VNImageRequestHandler(cgImage: image, options: [:])
+      let input = downscaledIfNeeded(image)
+      let request = makeRequest()
+      let handler = VNImageRequestHandler(cgImage: input, options: [:])
       try handler.perform([request])
 
       let observations = request.results ?? []

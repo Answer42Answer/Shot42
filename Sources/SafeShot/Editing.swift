@@ -50,7 +50,7 @@ struct SelectionLayout {
 struct EditorLayout {
   static let toolWidth: CGFloat = 584
   static let expandedHeight: CGFloat = 116
-  static let shadowInset: CGFloat = 24
+  static let shadowInset: CGFloat = 38
   let panel: CGRect
   let viewport: CGRect
   let annotationBar: CGRect
@@ -118,7 +118,9 @@ struct EditorLayout {
     scroller.contentView.drawsBackground = false
     scroller.documentView = canvas
     let shadow = EditorShadow(frame: container.bounds)
+    let matte = EditorMatte(frame: container.bounds)
     container.addSubview(shadow)
+    container.addSubview(matte)
     container.addSubview(scroller)
     canvas.attachToolbar(to: container, layout: self)
     canvas.presentSelection()
@@ -133,8 +135,75 @@ struct EditorLayout {
     scroller.reflectScrolledClipView(clip)
     container.layoutSubtreeIfNeeded()
     shadow.follow(clip)
+    matte.follow(clip)
     w.makeFirstResponder(canvas)
     return w
+  }
+}
+
+// Crisp white photo-frame matte around the editor viewport, kept separate from exported pixels.
+final class EditorMatte: NSView {
+  static let borderWidth: CGFloat = 8.5
+  private(set) var imageRect = CGRect.zero
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  func follow(_ clip: NSClipView) {
+    clip.postsBoundsChangedNotifications = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(boundsChanged), name: NSView.boundsDidChangeNotification,
+      object: clip)
+    update(from: clip)
+  }
+
+  @objc private func boundsChanged(_ note: Notification) {
+    if let clip = note.object as? NSClipView { update(from: clip) }
+  }
+
+  private func update(from clip: NSClipView) {
+    guard let document = clip.documentView else { return }
+    let visible = convert(document.bounds, from: document).intersection(
+      convert(clip.bounds, from: clip))
+    guard imageRect != visible else { return }
+    imageRect = visible
+    needsDisplay = true
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard !imageRect.isEmpty, let c = NSGraphicsContext.current?.cgContext else { return }
+    c.saveGState()
+    defer { c.restoreGState() }
+    c.addRect(bounds)
+    c.addRect(imageRect)
+    c.clip(using: .evenOdd)
+
+    let frameRect = imageRect.insetBy(dx: -Self.borderWidth, dy: -Self.borderWidth)
+    let outerPath = CGPath(roundedRect: frameRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
+
+    c.saveGState()
+    c.addRect(bounds)
+    c.addPath(outerPath)
+    c.clip(using: .evenOdd)
+    c.setFillColor(NSColor.white.cgColor)
+    c.setShadow(
+      offset: CGSize(width: 0, height: -4), blur: 14, color: CGColor(gray: 0, alpha: 0.22))
+    c.addPath(outerPath)
+    c.fillPath()
+    c.setShadow(
+      offset: CGSize(width: 0, height: -1), blur: 3, color: CGColor(gray: 0, alpha: 0.14))
+    c.addPath(outerPath)
+    c.fillPath()
+    c.restoreGState()
+
+    c.setFillColor(NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.98).cgColor)
+    c.addPath(outerPath)
+    c.fillPath()
+
+    c.setLineWidth(0.75)
+    c.setStrokeColor(CGColor(gray: 0, alpha: 0.11))
+    c.addPath(outerPath)
+    c.strokePath()
+    c.setStrokeColor(CGColor(gray: 0, alpha: 0.08))
+    c.stroke(imageRect.insetBy(dx: -0.375, dy: -0.375))
   }
 }
 

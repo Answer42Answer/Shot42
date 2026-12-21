@@ -87,7 +87,6 @@ struct KeyButton<Icon: View>: View {
   var selected = false
   var primary = false
   var compact = false
-  var badge: String? = nil
   let call: () -> Void
   @State private var hover = false
   @Environment(\.isEnabled) var enabled
@@ -107,15 +106,6 @@ struct KeyButton<Icon: View>: View {
         .overlay {
           if selected { Circle().strokeBorder(irisInk.opacity(0.44), lineWidth: 1) }
         }
-        .overlay(alignment: .bottomTrailing) {
-          if let badge, !compact {
-            Text(badge)
-              .font(.system(size: 7.5, weight: .semibold, design: .rounded))
-              .foregroundStyle(selected ? irisInk.opacity(0.85) : Color.secondary.opacity(0.68))
-              .offset(x: -2.5, y: -1.5)
-              .allowsHitTesting(false)
-          }
-        }
         .frame(height: compact ? 27 : 31)
         .contentShape(Rectangle())
     }.buttonStyle(PressFeedback()).help(title).accessibilityLabel(Text(title)).onHover {
@@ -129,11 +119,11 @@ struct KeyButton<Icon: View>: View {
 extension KeyButton where Icon == Image {
   init(
     icon: String, title: String, selected: Bool = false, primary: Bool = false,
-    compact: Bool = false, badge: String? = nil, call: @escaping () -> Void
+    compact: Bool = false, call: @escaping () -> Void
   ) {
     self.init(
       icon: { Image(systemName: icon) }, title: title, selected: selected,
-      primary: primary, compact: compact, badge: badge, call: call)
+      primary: primary, compact: compact, call: call)
   }
 }
 
@@ -197,7 +187,7 @@ struct Toolbar: View {
         KeyButton(
           icon: { Image(systemName: t.symbol) },
           title: title + "  " + t.numberKey + " / " + t.key.uppercased(),
-          selected: c.active == t, compact: c.compact, badge: t.numberKey
+          selected: c.active == t, compact: c.compact
         ) { c.select?(t) }
       }
       KeyButton(
@@ -259,6 +249,31 @@ struct Toolbar: View {
         .accessibilityElement(children: .contain).accessibilityLabel(tr("标注和截图操作", "Annotations and capture actions"))
       if c.showsAttributes {
         HStack(spacing: c.compact ? 3 : 5) {
+          HStack(spacing: 5) {
+            Text(c.active.numberKey)
+              .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+              .foregroundStyle(irisInk)
+              .frame(minWidth: 18, minHeight: 18)
+              .padding(.horizontal, 2)
+              .background(
+                irisInk.opacity(0.14),
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                  .strokeBorder(irisInk.opacity(0.32), lineWidth: 0.75)
+              )
+            if !c.compact {
+              Text(c.active.title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
+          }
+          .help(c.active.title + "  " + c.active.numberKey + " / " + c.active.key.uppercased())
+          if !c.compact {
+            ToolbarDivider(compact: false)
+          }
           if c.active == .mask {
             Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help(tr("输出时覆盖选区内的原始像素", "Replace original pixels in the selected area on export"))
             ForEach(Mode.allCases, id: \.rawValue) { m in
@@ -367,7 +382,7 @@ struct Toolbar: View {
                   c.change?()
                 } label: {
                   Circle().frame(width: CGFloat(w) + 2, height: CGFloat(w) + 2).frame(
-                    width: c.compact ? 18 : 20, height: c.compact ? 18 : 20
+                    width: c.compact ? 17 : 20, height: c.compact ? 17 : 20
                   )
                   .background(c.weight == w ? iris.opacity(0.22) : .clear, in: Circle())
                 }.buttonStyle(.plain).help(tr("粗细 \(w)", "Width \(w)"))
@@ -393,7 +408,7 @@ struct Toolbar: View {
               }
             }
           }
-        }.padding(.horizontal, c.compact ? 9 : 13).frame(height: 39).shotGlass(20, solid: solid)
+        }.padding(.horizontal, c.compact ? 7 : 13).frame(height: 39).shotGlass(20, solid: solid)
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }

@@ -234,4 +234,44 @@ final class DesktopEnhancementsTests: XCTestCase {
     XCTAssertEqual(synthetic.formattedText(joinLines: false), "第一行文字\n接续内容\n新段落")
     XCTAssertEqual(synthetic.formattedText(joinLines: true), "第一行文字接续内容\n\n新段落")
   }
+
+  // MARK: - 6. White Matte Frame in Editor Stage
+
+  @MainActor func testEditorMatteDrawsWhiteFrameAroundViewportWithoutAlteringExport() async throws {
+    _ = NSApplication.shared
+    let raster = try Raster(420, 220)
+    raster.context.setFillColor(red: 0.12, green: 0.18, blue: 0.28, alpha: 1)
+    raster.context.fill(CGRect(x: 0, y: 0, width: 420, height: 220))
+    let canvas = CanvasView(try raster.image(), scale: 2, fixed: true)
+    let original = try canvas.result().png
+
+    let layout = EditorLayout(
+      image: canvas.bounds.size, available: CGRect(x: 0, y: 0, width: 1050, height: 730))
+    let panel = layout.makePanel(for: canvas)
+    let matte = try XCTUnwrap(
+      panel.contentView?.subviews.compactMap { $0 as? EditorMatte }.first)
+    XCTAssertNil(matte.hitTest(layout.viewport.origin))
+    XCTAssertEqual(matte.imageRect.size.width, layout.viewport.size.width, accuracy: 1)
+
+    let bitmap = try XCTUnwrap(matte.bitmapImageRepForCachingDisplay(in: matte.bounds))
+    matte.cacheDisplay(in: matte.bounds, to: bitmap)
+    let pixels = try Raster(XCTUnwrap(bitmap.cgImage))
+    func sample(_ x: CGFloat, _ y: CGFloat) -> (UInt8, UInt8, UInt8, UInt8) {
+      let col = Int(x * CGFloat(pixels.w) / matte.bounds.width)
+      let row = Int((matte.bounds.height - y) * CGFloat(pixels.h) / matte.bounds.height)
+      return pixel(pixels, col, row)
+    }
+
+    // 4 pt outside the left/top edge of imageRect should be crisp white matte frame.
+    let leftBorder = sample(matte.imageRect.minX - 4, matte.imageRect.midY)
+    XCTAssertGreaterThanOrEqual(leftBorder.0, 240)
+    XCTAssertGreaterThanOrEqual(leftBorder.1, 240)
+    XCTAssertGreaterThanOrEqual(leftBorder.2, 240)
+    XCTAssertGreaterThanOrEqual(leftBorder.3, 240)
+
+    // Interior of imageRect stays completely transparent on EditorMatte and export is untouched.
+    XCTAssertEqual(sample(matte.imageRect.midX, matte.imageRect.midY).3, 0)
+    XCTAssertEqual(try canvas.result().png, original)
+    XCTAssertFalse(panel.isVisible)
+  }
 }

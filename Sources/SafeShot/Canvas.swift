@@ -41,7 +41,10 @@ final class CanvasView: NSView {
   private var cache: [UInt32: (patch: MaskPatch, image: CGImage)] = [:]
   private var prepared: [MaskPatch]?
   private var ocrCacheKey: String?
+  private var ocrRunningKey: String?
   private var ocrTask: Task<Void, Never>?
+  private var ocrPrewarmWork: DispatchWorkItem?
+  var freshCapture = false
   #if DEBUG
     var textClipboard: NSPasteboard?
   #endif
@@ -183,11 +186,15 @@ final class CanvasView: NSView {
     next[i].mask = replacement
     edits.replace(next)
     invalidateOCR()
+    scheduleOCRPrewarm()
     refresh()
     needsDisplay = true
   }
   func invalidateOCR() {
     ocrCacheKey = nil
+    ocrRunningKey = nil
+    ocrPrewarmWork?.cancel()
+    ocrPrewarmWork = nil
     ocrTask?.cancel()
     ocrTask = nil
     controls.ocrResult = nil
@@ -204,6 +211,16 @@ final class CanvasView: NSView {
   func ocrInputImage() throws -> CGImage {
     guard !crop.isEmpty else { throw ShotError.render }
     let maskMarks = marks.filter { $0.tool == .mask }
+    if maskMarks.isEmpty {
+      if fixed { return source }
+      if selectedWindow != nil, let windowShot { return windowShot.image }
+      let region = crop.applying(.init(scaleX: scale, y: scale)).integral.intersection(
+        CGRect(x: 0, y: 0, width: source.width, height: source.height))
+      guard !region.isEmpty, let clipped = source.cropping(to: region) else {
+        throw ShotError.render
+      }
+      return clipped
+    }
     if selectedWindow != nil, let windowShot {
       return try Raster.render(
         windowShot.image, crop: CGRect(origin: .zero, size: crop.size),
@@ -216,16 +233,34 @@ final class CanvasView: NSView {
     finishText()
     controls.ocrPresented.toggle()
     if controls.ocrPresented {
-      startOCRIfNeeded()
+      ensureOCRRunning()
     } else {
       controls.ocrHoveredID = nil
     }
     needsDisplay = true
   }
-  private func startOCRIfNeeded() {
+  func scheduleOCRPrewarm() {
+    ocrPrewarmWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      Task { @MainActor in
+        guard let self, self.window?.isVisible == true, !self.crop.isEmpty, !self.isEditing else {
+          return
+        }
+        self.ensureOCRRunning()
+      }
+    }
+    ocrPrewarmWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+  }
+  private func ensureOCRRunning() {
     let key = currentOCRKey()
-    if ocrCacheKey == key, controls.ocrResult != nil { return }
+    if ocrCacheKey == key, controls.ocrResult != nil {
+      controls.ocrLoading = false
+      return
+    }
+    if ocrRunningKey == key, ocrTask != nil { return }
     ocrTask?.cancel()
+    ocrRunningKey = key
     controls.ocrLoading = true
     controls.ocrSelectedIDs.removeAll()
     controls.ocrHoveredID = nil
@@ -234,6 +269,7 @@ final class CanvasView: NSView {
     do {
       image = try ocrInputImage()
     } catch {
+      ocrRunningKey = nil
       controls.ocrLoading = false
       controls.ocrResult = OCRResult(blocks: [])
       return
@@ -243,14 +279,16 @@ final class CanvasView: NSView {
         let result = try await TextRecognizer.recognize(in: image, pointSize: pointSize)
         guard let self, !Task.isCancelled else { return }
         self.ocrCacheKey = key
+        self.ocrRunningKey = nil
         self.controls.ocrResult = result
         self.controls.ocrLoading = false
-        self.needsDisplay = true
+        if self.controls.ocrPresented { self.needsDisplay = true }
       } catch {
         guard let self, !Task.isCancelled else { return }
+        self.ocrRunningKey = nil
         self.controls.ocrResult = OCRResult(blocks: [])
         self.controls.ocrLoading = false
-        self.needsDisplay = true
+        if self.controls.ocrPresented { self.needsDisplay = true }
       }
     }
   }
@@ -288,6 +326,7 @@ final class CanvasView: NSView {
       controls.tool = tool
     }
     positionBar()
+    scheduleOCRPrewarm()
     needsDisplay = true
   }
   func positionBar() {
@@ -320,6 +359,7 @@ final class CanvasView: NSView {
     controls.redo = edits.canRedo
     controls.masks = marks.filter { $0.tool == .mask }.count
     positionBar()
+    scheduleOCRPrewarm()
     needsDisplay = true
   }
   func history(_ redo: Bool) {
@@ -330,6 +370,7 @@ final class CanvasView: NSView {
     edits.travel(redo: redo)
     cache.removeAll()
     invalidateOCR()
+    scheduleOCRPrewarm()
     selectObject(nil)
     refresh()
   }
@@ -337,6 +378,7 @@ final class CanvasView: NSView {
     if m.tool == .mask {
       prepared = nil
       invalidateOCR()
+      scheduleOCRPrewarm()
     }
     touchingStyle = m.tool == .mask
     edits.replace(marks + [m])

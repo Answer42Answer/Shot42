@@ -113,6 +113,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       name: NSApplication.didChangeScreenParametersNotification, object: nil)
     keys.start()
     updates.start { [weak self] in self?.hasActiveWork ?? true }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+      TextRecognizer.warmUp()
+    }
     let request = CommandLine.arguments.contains("--request-access")
     let showGuide = CommandLine.arguments.contains("--permission-guide")
     if !UserDefaults.standard.bool(forKey: "introduced")
@@ -471,10 +474,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let shot = try DisplayShot(active, content: content)
           let image = try await shot.take()
           let area = CGRect(origin: .zero, size: active.frame.size)
+          let source = ScrollSource(display: shot, area: area)
           if CaptureDelivery().floating {
-            showSelection(image, display: shot)
+            showEditor(image, on: active, source: source, freshCapture: true)
           } else {
-            completeCapture(image, on: active, source: ScrollSource(display: shot, area: area))
+            completeCapture(image, on: active, source: source)
           }
           return
         }
@@ -590,28 +594,6 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     (view as? WindowPicker)?.track(point)
   }
 
-  // Keep the screen snapshot still while the user adjusts the rectangle. The
-  // isolated window pixels apply only while its original rectangle is selected.
-  private func showSelection(
-    _ desktop: CGImage, display: DisplayShot, window: (CGImage, ScrollSource)? = nil
-  ) {
-    let panel = ShotPanel(captureScreen: display.screen)
-    let canvas = CanvasView(desktop, scale: display.scale)
-    connect(canvas) { ScrollSource(display: display, area: $0) }
-    panel.contentView = canvas
-    panel.escape = { [weak self] in self?.closeCapture() }
-    panels = [panel]
-    if let (image, source) = window {
-      canvas.selectWindow(image, source: source)
-    } else {
-      canvas.crop = canvas.bounds
-      canvas.presentSelection()
-    }
-    panel.initialFirstResponder = canvas
-    presentShot(panel, .editor)
-    panel.makeFirstResponder(canvas)
-  }
-
   func takeWindow(
     _ window: CaptureWindow, on screen: NSScreen,
     display: DisplayShot? = nil, background: CGImage? = nil
@@ -633,17 +615,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       return try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: config)
     }
-    let bounds = CGRect(origin: .zero, size: screen.frame.size)
-    if CaptureDelivery().floating, let display, bounds.contains(source.area),
-      source.area.width * display.scale == CGFloat(image.width),
-      source.area.height * display.scale == CGFloat(image.height)
-    {
-      let desktop: CGImage
-      if let background { desktop = background } else { desktop = try await display.take() }
-      showSelection(desktop, display: display, window: (image, source))
-    } else if CaptureDelivery().floating {
-      // Spanning windows cannot be cropped on one display without clipping.
-      showEditor(image, on: screen, source: source)
+    if CaptureDelivery().floating {
+      showEditor(image, on: screen, source: source, freshCapture: true)
     } else {
       completeCapture(image, on: screen, source: source)
     }
@@ -793,7 +766,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let layers = c.previewLayers
         // Copy the final, rendered selection only. Save and pin are also confirmations.
         var copyFailed = false
-        if !c.fixed, action != .copy, CaptureDelivery().autoCopy {
+        if (!c.fixed || c.freshCapture), action != .copy, CaptureDelivery().autoCopy {
           do { try safe.copy(to: self.clipboard) } catch { copyFailed = true }
         }
         self.closeCapture()
@@ -824,7 +797,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
   private func showEditor(
     _ image: CGImage, on target: NSScreen?, layers: PreviewLayers? = nil,
-    fromPin id: UUID? = nil, source: ScrollSource? = nil
+    fromPin id: UUID? = nil, source: ScrollSource? = nil, freshCapture: Bool = false
   ) {
     guard image.height > 0, image.width <= Raster.limit / image.height else {
       report(ShotError.large)
@@ -836,11 +809,12 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let screen = display.visibleFrame
     let scale = layers?.scale ?? display.backingScaleFactor
     let canvas = CanvasView(layers?.image ?? image, scale: scale, fixed: true)
+    canvas.freshCapture = freshCapture
     canvas.controls.editingPin = id != nil
     canvas.controls.scroll = source != nil && canvas.canStartScroll
     let layout = EditorLayout(
       image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor,
-      anchor: source?.frame)
+      anchor: nil)
     if let layers {
       canvas.restore(layers.marks)
       canvas.controls.watermark = layers.watermark ?? Watermark()
