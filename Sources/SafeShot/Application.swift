@@ -609,8 +609,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if let (image, source) = window {
       canvas.selectWindow(image, source: source)
     } else {
-      canvas.crop = canvas.bounds
-      canvas.presentSelection()
+      canvas.selectFullScreen()
     }
     panel.initialFirstResponder = canvas
     presentShot(panel, .editor)

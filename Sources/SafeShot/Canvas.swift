@@ -116,7 +116,8 @@ final class CanvasView: NSView {
   // the live desktop show through without passing drags to the app underneath.
   var adjustingRecording: ((Bool) -> Void)?
   var recordingSize: CGSize?
-  var locked: Bool { fixed || !marks.isEmpty }
+  private(set) var lockedCrop = false
+  var locked: Bool { fixed || lockedCrop || !marks.isEmpty }
   var canStartScroll: Bool {
     !isEditing && textField == nil && marks.isEmpty
       && ScrollSource.supports(CGSize(width: crop.width * scale, height: crop.height * scale))
@@ -187,7 +188,16 @@ final class CanvasView: NSView {
 
   func selectWindow(_ image: CGImage, source: ScrollSource) {
     windowShot = (image, source)
+    lockedCrop = true
     crop = source.area
+    showTarget(nil)
+    presentSelection()
+  }
+
+  func selectFullScreen() {
+    windowShot = nil
+    lockedCrop = true
+    crop = bounds
     showTarget(nil)
     presentSelection()
   }
@@ -377,8 +387,10 @@ final class CanvasView: NSView {
       ).intersection(bounds)
     }
     controls.compact = available.width < EditorLayout.toolWidth
+    let anchorCrop =
+      lockedCrop ? SelectionOverlay.lockedMatteOuterRect(opening: crop, bounds: bounds) : crop
     let layout = SelectionLayout(
-      crop: crop, bounds: available,
+      crop: anchorCrop, bounds: available,
       expanded: controls.showsAttributes, flipped: flipBar)
     toolbar.frame = layout.tools
     toolbar.isHidden = false
@@ -692,14 +704,18 @@ final class CanvasView: NSView {
         c.restoreGState()
       }
       if !fixed {
-        SelectionOverlay.outline(in: c, opening: crop)
-        if !locked && controls.tool == .select {
-          for p in handles {
-            c.setFillColor(NSColor.white.cgColor)
-            let circle = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
-            c.fillEllipse(in: circle)
-            c.setStrokeColor(brandNS.cgColor)
-            c.strokeEllipse(in: circle)
+        if lockedCrop {
+          SelectionOverlay.lockedMatte(in: c, opening: crop, bounds: bounds)
+        } else {
+          SelectionOverlay.outline(in: c, opening: crop)
+          if !locked && controls.tool == .select {
+            for p in handles {
+              c.setFillColor(NSColor.white.cgColor)
+              let circle = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+              c.fillEllipse(in: circle)
+              c.setStrokeColor(brandNS.cgColor)
+              c.strokeEllipse(in: circle)
+            }
           }
         }
         let r =
@@ -708,7 +724,19 @@ final class CanvasView: NSView {
         let info =
           "\(Int(r.width)) × \(Int(r.height)) px"
           + (controls.masks > 0 ? tr("   ·   已遮挡 \(controls.masks) 处", "   ·   \(controls.masks) redacted") : "")
-        badge(info, at: CGPoint(x: crop.minX, y: crop.minY > 34 ? crop.minY - 32 : crop.minY + 7))
+        let badgeOrigin: CGPoint
+        if lockedCrop {
+          let frameBox = SelectionOverlay.lockedMatteOuterRect(opening: crop, bounds: bounds)
+          if crop == bounds {
+            badgeOrigin = CGPoint(x: bounds.minX + 14, y: bounds.minY + 14)
+          } else {
+            badgeOrigin = CGPoint(
+              x: frameBox.minX, y: frameBox.minY > 34 ? frameBox.minY - 32 : crop.minY + 10)
+          }
+        } else {
+          badgeOrigin = CGPoint(x: crop.minX, y: crop.minY > 34 ? crop.minY - 32 : crop.minY + 7)
+        }
+        badge(info, at: badgeOrigin)
       }
     } else if !fixed {
       let message: String

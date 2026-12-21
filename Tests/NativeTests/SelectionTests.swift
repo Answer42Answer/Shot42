@@ -151,23 +151,26 @@
       r.context.fill(CGRect(x: 0, y: 0, width: r.w, height: r.h))
       let isolated = try r.image()
       c.selectWindow(isolated, source: ScrollSource(screen: f.screen, area: area) { isolated })
-      XCTAssertEqual(try c.result().png, try Raster.png(isolated))
+      XCTAssertTrue(c.lockedCrop)
+      XCTAssertTrue(c.locked)
+      let expected = try Raster.png(isolated)
+      XCTAssertEqual(try c.result().png, expected)
       XCTAssertNotNil(c.selectedWindow)
+      // Locked window capture must not be dragged or moved off the selected window.
       try f.drag(133, 167, 183, 194)
-      XCTAssertNil(c.selectedWindow)
-      XCTAssertEqual(c.crop, CGRect(x: 135, y: 147, width: 210, height: 150))
-      let moved = try c.result()
-      XCTAssertNotEqual(moved.png, try Raster.png(isolated))
+      XCTAssertNotNil(c.selectedWindow)
+      XCTAssertEqual(c.crop, area)
+      XCTAssertEqual(try c.result().png, expected)
       f.app.begin(.scroll, fromShortcut: true)
       let session = try XCTUnwrap(f.app.scrolling)
       XCTAssertEqual(session.source.area, c.crop)
       for _ in 0..<100 where !session.status.ready { try await Task.sleep(for: .milliseconds(10)) }
       XCTAssertTrue(session.status.ready)
       let first = try await session.worker.finish()
-      XCTAssertEqual(try Raster.png(XCTUnwrap(first)), moved.png)
+      XCTAssertEqual(try Raster.png(XCTUnwrap(first)), expected)
       session.end(false)
       XCTAssertTrue(f.app.panels.first === f.panel)
-      XCTAssertEqual(try c.result().png, moved.png)
+      XCTAssertEqual(try c.result().png, expected)
       c.commit(
         Mark(
           tool: .mask, points: [CGPoint(x: 160, y: 192), CGPoint(x: 210, y: 215)], width: 3,

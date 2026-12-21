@@ -179,12 +179,12 @@ extension SafeShotApp {
             window: nil, action: .recordScreen)
         } else {
           canvas.commitScreen?()
-          canvas.showTarget(nil)
-          canvas.crop = canvas.bounds
           if canvas.completeOnRelease {
+            canvas.showTarget(nil)
+            canvas.crop = canvas.bounds
             canvas.output?(.capture)
           } else {
-            canvas.presentSelection()
+            canvas.selectFullScreen()
           }
         }
         return

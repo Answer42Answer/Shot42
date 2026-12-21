@@ -18,6 +18,63 @@ enum SelectionOverlay {
     context.setLineWidth(1)
     context.stroke(opening.insetBy(dx: -0.5, dy: -0.5))
   }
+
+  static let lockedMatteWidth: CGFloat = 7.5
+
+  static func lockedMatteOuterRect(opening: CGRect, bounds: CGRect) -> CGRect {
+    opening.insetBy(dx: -lockedMatteWidth, dy: -lockedMatteWidth).intersection(bounds)
+  }
+
+  // Prominent UI-only white photo-frame matte around locked window/fullscreen captures.
+  static func lockedMatte(in c: CGContext, opening: CGRect, bounds: CGRect) {
+    guard !opening.isEmpty else { return }
+    let w = lockedMatteWidth
+    let outerRect = lockedMatteOuterRect(opening: opening, bounds: bounds)
+    let innerLeft = max(opening.minX, outerRect.minX + w)
+    let innerRight = min(opening.maxX, outerRect.maxX - w)
+    let innerTop = max(opening.minY, outerRect.minY + w)
+    let innerBottom = min(opening.maxY, outerRect.maxY - w)
+    guard innerRight > innerLeft, innerBottom > innerTop else { return }
+    let innerRect = CGRect(
+      x: innerLeft, y: innerTop, width: innerRight - innerLeft, height: innerBottom - innerTop)
+    let isFullBounds = outerRect == bounds
+    let cornerRadius: CGFloat = isFullBounds ? 0 : 9
+    let outerPath = CGPath(
+      roundedRect: outerRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+
+    c.saveGState()
+    defer { c.restoreGState() }
+
+    if !isFullBounds {
+      c.saveGState()
+      c.addRect(bounds)
+      c.addPath(outerPath)
+      c.clip(using: .evenOdd)
+      c.setFillColor(NSColor.white.cgColor)
+      c.setShadow(
+        offset: CGSize(width: 0, height: -4), blur: 14, color: CGColor(gray: 0, alpha: 0.30))
+      c.addPath(outerPath)
+      c.fillPath()
+      c.restoreGState()
+    }
+
+    c.saveGState()
+    c.addPath(outerPath)
+    c.addRect(innerRect)
+    c.clip(using: .evenOdd)
+    c.setFillColor(NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.98).cgColor)
+    c.fill(outerRect)
+    c.restoreGState()
+
+    c.setLineWidth(0.75)
+    if !isFullBounds {
+      c.setStrokeColor(CGColor(gray: 0, alpha: 0.14))
+      c.addPath(outerPath)
+      c.strokePath()
+    }
+    c.setStrokeColor(CGColor(gray: 0, alpha: 0.12))
+    c.stroke(innerRect.insetBy(dx: -0.375, dy: -0.375))
+  }
 }
 
 struct SelectionLayout {

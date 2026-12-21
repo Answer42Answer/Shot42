@@ -434,48 +434,90 @@ final class DesktopEnhancementsTests: XCTestCase {
     panel.contentView = canvas
     defer { panel.orderOut(nil) }
 
-    // 1. Fullscreen in-place selection puts toolbar horizontally centered at the bottom.
-    canvas.crop = canvas.bounds
-    canvas.presentSelection()
+    // 1. Fullscreen in-place selection locks crop, shows UI-only white frame, and centers toolbar at bottom.
+    canvas.selectFullScreen()
+    XCTAssertTrue(canvas.lockedCrop)
+    XCTAssertTrue(canvas.locked)
     let toolbar = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSHostingView<Toolbar> }.first)
     XCTAssertFalse(toolbar.isHidden)
     XCTAssertEqual(toolbar.frame.midX, canvas.bounds.midX, accuracy: 1)
     XCTAssertGreaterThanOrEqual(toolbar.frame.maxY, canvas.bounds.maxY - 20)
 
-    // 2. Window in-place selection puts toolbar centered directly below the window.
+    // Render fullscreen overlay and confirm crisp white border inside screen edge without altering export.
+    let fullBitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+    canvas.cacheDisplay(in: canvas.bounds, to: fullBitmap)
+    let fullRendered = try Raster(XCTUnwrap(fullBitmap.cgImage))
+    let fsx = CGFloat(fullRendered.w) / canvas.bounds.width
+    let fsy = CGFloat(fullRendered.h) / canvas.bounds.height
+    let fullEdge = pixel(fullRendered, Int(3 * fsx), Int(250 * fsy))
+    XCTAssertGreaterThanOrEqual(fullEdge.0, 235)
+    XCTAssertGreaterThanOrEqual(fullEdge.1, 235)
+    XCTAssertGreaterThanOrEqual(fullEdge.2, 235)
+    let fullExported = try Raster(canvas.result().image)
+    let fullExportEdge = pixel(fullExported, 6, 500)
+    XCTAssertLessThan(fullExportEdge.0, 90)
+
+    // 2. Window in-place selection locks crop, shows UI-only white matte frame, and places toolbar below frame.
     let winRect = CGRect(x: 180, y: 90, width: 360, height: 220)
     let winRaster = try Raster(720, 440)
-    winRaster.context.setFillColor(red: 0.9, green: 0.92, blue: 0.95, alpha: 1)
+    winRaster.context.setFillColor(red: 0.14, green: 0.18, blue: 0.24, alpha: 1)
     winRaster.context.fill(CGRect(x: 0, y: 0, width: 720, height: 440))
     let winImage = try winRaster.image()
     canvas.selectWindow(winImage, source: ScrollSource(screen: screen, area: winRect) { winImage })
+    XCTAssertTrue(canvas.lockedCrop)
+    XCTAssertTrue(canvas.locked)
     XCTAssertEqual(canvas.crop, winRect)
     XCTAssertFalse(toolbar.isHidden)
     XCTAssertEqual(toolbar.frame.midX, winRect.midX, accuracy: 1)
-    XCTAssertEqual(toolbar.frame.minY, winRect.maxY + 8, accuracy: 1)
+    XCTAssertEqual(
+      toolbar.frame.minY, winRect.maxY + SelectionOverlay.lockedMatteWidth + 8, accuracy: 1)
 
-    // 3. Window + Full Screen hover snapping works for both capture and recording:
+    // Dragging inside a locked window capture must not move or resize crop.
+    func dragEvent(_ type: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
+      try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: type, location: canvas.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+          windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1))
+    }
+    canvas.mouseDown(with: try dragEvent(.leftMouseDown, CGPoint(x: 260, y: 180)))
+    canvas.mouseDragged(with: try dragEvent(.leftMouseDragged, CGPoint(x: 340, y: 240)))
+    canvas.mouseUp(with: try dragEvent(.leftMouseUp, CGPoint(x: 340, y: 240)))
+    XCTAssertEqual(canvas.crop, winRect)
+
+    // White matte frame renders outside winRect while exported image remains pure winImage.
+    let winBitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+    canvas.cacheDisplay(in: canvas.bounds, to: winBitmap)
+    let winRendered = try Raster(XCTUnwrap(winBitmap.cgImage))
+    let wsx = CGFloat(winRendered.w) / canvas.bounds.width
+    let wsy = CGFloat(winRendered.h) / canvas.bounds.height
+    let winMattePx = pixel(winRendered, Int((winRect.minX - 4) * wsx), Int(winRect.midY * wsy))
+    XCTAssertGreaterThanOrEqual(winMattePx.0, 235)
+    XCTAssertGreaterThanOrEqual(winMattePx.1, 235)
+    XCTAssertGreaterThanOrEqual(winMattePx.2, 235)
+    XCTAssertEqual(try canvas.result().png, try Raster.png(winImage))
+
+    // 3. Window + Full Screen hover snapping on a fresh canvas:
     // hovering window selects window, hovering desktop selects Full Screen, Tab cycles, drag switches to area.
-    canvas.crop = .zero
+    let snapCanvas = CanvasView(desktop, scale: 2, fixed: false)
+    panel.contentView = snapCanvas
     let app = SafeShotApp()
     defer { app.closeCapture() }
     app.panels = [panel]
     var pickedIDs: [CGWindowID] = []
-    canvas.windowTargets = [
+    snapCanvas.windowTargets = [
       .init(id: 55, rect: winRect, name: "Notes"),
-      .fullScreen(size: canvas.bounds.size),
+      .fullScreen(size: snapCanvas.bounds.size),
     ]
-    canvas.pickWindow = { id in
+    snapCanvas.pickWindow = { id in
       pickedIDs.append(id)
       if id == kCGNullWindowID {
-        canvas.showTarget(nil)
-        canvas.crop = canvas.bounds
-        canvas.presentSelection()
+        snapCanvas.selectFullScreen()
       }
     }
 
-    canvas.trackWindow(at: CGPoint(x: 240, y: 160))
-    XCTAssertEqual(canvas.hoverTarget?.id, 55)
+    snapCanvas.trackWindow(at: CGPoint(x: 240, y: 160))
+    XCTAssertEqual(snapCanvas.hoverTarget?.id, 55)
 
     // Tab cycles from overlapping window to Full Screen candidate.
     let tab = try XCTUnwrap(
@@ -483,36 +525,51 @@ final class DesktopEnhancementsTests: XCTestCase {
         with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: panel.windowNumber, context: nil, characters: "\t",
         charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
-    canvas.keyDown(with: tab)
-    XCTAssertEqual(canvas.hoverTarget?.id, kCGNullWindowID)
+    snapCanvas.keyDown(with: tab)
+    XCTAssertEqual(snapCanvas.hoverTarget?.id, kCGNullWindowID)
 
     // Hovering empty desktop outside all windows snaps straight to Full Screen.
-    canvas.trackWindow(at: CGPoint(x: 20, y: 20))
-    XCTAssertEqual(canvas.hoverTarget?.id, kCGNullWindowID)
+    snapCanvas.trackWindow(at: CGPoint(x: 20, y: 20))
+    XCTAssertEqual(snapCanvas.hoverTarget?.id, kCGNullWindowID)
 
     // Clicking on Full Screen locks crop = bounds in-place without opening floating editor.
     func mouse(_ type: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
       try XCTUnwrap(
         NSEvent.mouseEvent(
-          with: type, location: canvas.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+          with: type, location: snapCanvas.convert(p, to: nil), modifierFlags: [], timestamp: 0,
           windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
           pressure: 1))
     }
-    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 20, y: 20)))
-    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 21, y: 21)))
+    snapCanvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 20, y: 20)))
+    snapCanvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 21, y: 21)))
     XCTAssertEqual(pickedIDs, [kCGNullWindowID])
-    XCTAssertEqual(canvas.crop, canvas.bounds)
+    XCTAssertEqual(snapCanvas.crop, snapCanvas.bounds)
+    XCTAssertTrue(snapCanvas.lockedCrop)
     XCTAssertNil(app.editor)
 
-    // Dragging >= 4 pt cancels snap and creates a custom region selection.
-    canvas.crop = .zero
-    canvas.trackWindow(at: CGPoint(x: 240, y: 160))
-    XCTAssertEqual(canvas.hoverTarget?.id, 55)
-    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 240, y: 160)))
-    canvas.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: 340, y: 250)))
-    XCTAssertNil(canvas.hoverTarget)
-    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 340, y: 250)))
+    // Dragging >= 4 pt on a fresh aiming canvas cancels snap and creates an unlocked custom region selection.
+    let dragCanvas = CanvasView(desktop, scale: 2, fixed: false)
+    panel.contentView = dragCanvas
+    dragCanvas.windowTargets = [
+      .init(id: 55, rect: winRect, name: "Notes"),
+      .fullScreen(size: dragCanvas.bounds.size),
+    ]
+    dragCanvas.pickWindow = { id in pickedIDs.append(id) }
+    dragCanvas.trackWindow(at: CGPoint(x: 240, y: 160))
+    XCTAssertEqual(dragCanvas.hoverTarget?.id, 55)
+    func dragMouse(_ type: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
+      try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: type, location: dragCanvas.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+          windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1))
+    }
+    dragCanvas.mouseDown(with: try dragMouse(.leftMouseDown, CGPoint(x: 240, y: 160)))
+    dragCanvas.mouseDragged(with: try dragMouse(.leftMouseDragged, CGPoint(x: 340, y: 250)))
+    XCTAssertNil(dragCanvas.hoverTarget)
+    dragCanvas.mouseUp(with: try dragMouse(.leftMouseUp, CGPoint(x: 340, y: 250)))
     XCTAssertEqual(pickedIDs, [kCGNullWindowID])
-    XCTAssertEqual(canvas.crop, CGRect(x: 240, y: 160, width: 100, height: 90))
+    XCTAssertFalse(dragCanvas.lockedCrop)
+    XCTAssertEqual(dragCanvas.crop, CGRect(x: 240, y: 160, width: 100, height: 90))
   }
 }
