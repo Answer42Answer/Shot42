@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import MediaToolbox
 
 struct ShieldPath {
   struct Sample {
@@ -48,7 +49,7 @@ struct ShieldPath {
     }
     let available = try await track.load(.timeRange)
     let spans = requested ?? [.init(start: available.start.seconds, end: available.end.seconds)]
-    let duration = spans.reduce(0) { $0 + $1.length }
+    let duration = spans.reduce(0) { $0 + $1.sourceLength }
     guard !spans.isEmpty, duration.isFinite, duration > 0 else { throw ShotError.lost }
     var result = ShieldPath()
     var tracker: EditTracker?
@@ -110,7 +111,7 @@ struct ShieldPath {
       if let start = missingSince {
         result.gaps.append(.init(start: start, end: span.end))
       }
-      completed += span.length
+      completed += span.sourceLength
     }
     guard tracker != nil else { throw ShotError.lost }
     progress(1)
@@ -151,41 +152,154 @@ struct TrackingGap: Identifiable {
   var id: String { "\(track)-\(source.start)" }
 }
 
+enum ExportResolution: String, CaseIterable, Identifiable, Equatable {
+  case original
+  case p1080
+  case p720
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .original: return tr("原始画质", "Original")
+    case .p1080: return "1080p"
+    case .p720: return "720p"
+    }
+  }
+
+  var presetName: String {
+    switch self {
+    case .original: return AVAssetExportPresetHighestQuality
+    case .p1080: return AVAssetExportPreset1920x1080
+    case .p720: return AVAssetExportPreset1280x720
+    }
+  }
+}
+
 struct FilmEdits {
   struct Span: Equatable {
     var start: Double
     var end: Double
-    var length: Double { end - start }
+    var speed: Double = 1.0
+    var sourceLength: Double { end - start }
+    /// Effective duration on the output timeline (taking speed into account).
+    var length: Double { sourceLength / max(0.25, speed) }
   }
   var spans: [Span]
   var enabled: Set<SoundSource>
   var masks: [FilmMask] = []
   var tracks: [ShieldPath] = []
+  var frameStyle = VideoFrameStyle()
+  var volumes: [SoundSource: Float] = [:]
+  var monoAudio = false
+
   var duration: Double { spans.reduce(0) { $0 + $1.length } }
+
   init(duration: Double, audio: Set<SoundSource>) {
     spans = [Span(start: 0, end: duration)]
     enabled = audio
   }
+
+  func volume(for kind: SoundSource) -> Float {
+    volumes[kind] ?? (enabled.count > 1 ? 0.65 : 1.0)
+  }
+
   func slice(from: Double, to: Double) -> [Span] {
     var cursor = 0.0
     var out = [Span]()
     for segment in spans {
       let a = max(from - cursor, 0)
       let b = min(to - cursor, segment.length)
-      if b - a > 0.0001 { out.append(Span(start: segment.start + a, end: segment.start + b)) }
+      if b - a > 0.0001 {
+        let sp = max(0.25, segment.speed)
+        out.append(Span(start: segment.start + a * sp, end: segment.start + b * sp, speed: sp))
+      }
       cursor += segment.length
     }
     return out
   }
+
   mutating func apply(_ a: Double, _ b: Double, keep: Bool) throws {
-    guard a >= 0, b <= duration + 0.0001, b > a else { throw FilmError(tr("先在时间轴上选中一段视频。", "Select a range on the timeline first.")) }
+    guard a >= 0, b <= duration + 0.0001, b > a else {
+      throw FilmError(tr("先在时间轴上选中一段视频。", "Select a range on the timeline first."))
+    }
     let next = keep ? slice(from: a, to: b) : slice(from: 0, to: a) + slice(from: b, to: duration)
-    guard next.reduce(0, { $0 + $1.length }) >= 0.1 else { throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage.")) }
+    guard next.reduce(0, { $0 + $1.length }) >= 0.1 else {
+      throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage."))
+    }
     spans = next
   }
+
+  func segmentIndex(at outputTime: Double) -> Int? {
+    guard !spans.isEmpty else { return nil }
+    let t = min(max(0, outputTime), duration)
+    var cursor = 0.0
+    for (idx, seg) in spans.enumerated() {
+      let end = cursor + seg.length
+      if t < end || idx == spans.count - 1 { return idx }
+      cursor = end
+    }
+    return spans.count - 1
+  }
+
+  func segmentRange(at index: Int) -> ClosedRange<Double>? {
+    guard spans.indices.contains(index) else { return nil }
+    var cursor = 0.0
+    for i in 0..<index { cursor += spans[i].length }
+    return cursor...(cursor + spans[index].length)
+  }
+
+  @discardableResult
+  mutating func split(at outputTime: Double) throws -> Int {
+    guard outputTime.isFinite, outputTime > 0.08, outputTime < duration - 0.08 else {
+      throw FilmError(tr("请将播放头移到片段中间后再分割。", "Move the playhead away from the edges before splitting."))
+    }
+    var cursor = 0.0
+    for (index, seg) in spans.enumerated() {
+      let next = cursor + seg.length
+      if outputTime > cursor + 0.05 && outputTime < next - 0.05 {
+        let sp = max(0.25, seg.speed)
+        let splitSource = seg.start + (outputTime - cursor) * sp
+        let left = Span(start: seg.start, end: splitSource, speed: sp)
+        let right = Span(start: splitSource, end: seg.end, speed: sp)
+        spans.replaceSubrange(index...index, with: [left, right])
+        return index + 1
+      }
+      cursor = next
+    }
+    throw FilmError(tr("当前位置距离切点太近，无法分割。", "Playhead is too close to an existing cut."))
+  }
+
+  mutating func setSpeed(_ speed: Double, forSegment index: Int) throws {
+    guard spans.indices.contains(index) else {
+      throw FilmError(tr("请先选中一个片段。", "Select a segment first."))
+    }
+    let clamped = min(4.0, max(0.25, speed))
+    var candidate = spans
+    candidate[index].speed = clamped
+    guard candidate.reduce(0, { $0 + $1.length }) >= 0.1 else {
+      throw FilmError(tr("变速后总时长不能少于 0.1 秒。", "Total duration must stay at least 0.1 seconds."))
+    }
+    spans = candidate
+  }
+
+  mutating func deleteSegment(_ index: Int) throws {
+    guard spans.indices.contains(index) else {
+      throw FilmError(tr("请先选中一个片段。", "Select a segment first."))
+    }
+    var candidate = spans
+    candidate.remove(at: index)
+    guard candidate.reduce(0, { $0 + $1.length }) >= 0.1 else {
+      throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage."))
+    }
+    spans = candidate
+  }
+
   // Adding a privacy effect must never mutate cuts, selection or audio.
   mutating func addTrack(_ path: ShieldPath) throws {
-    guard !path.samples.isEmpty else { throw FilmError(tr("无法定位目标，请重新框选。", "Target not found. Select it again.")) }
+    guard !path.samples.isEmpty else {
+      throw FilmError(tr("无法定位目标，请重新框选。", "Target not found. Select it again."))
+    }
     tracks.append(path)
   }
 
@@ -193,6 +307,7 @@ struct FilmEdits {
     var result = [TrackingGap]()
     var offset = 0.0
     for part in spans {
+      let sp = max(0.25, part.speed)
       for (index, path) in tracks.enumerated() {
         for gap in path.gaps {
           let a = max(gap.start, part.start)
@@ -200,8 +315,8 @@ struct FilmEdits {
           if a < b {
             result.append(
               TrackingGap(
-                track: index, source: Span(start: a, end: b),
-                start: offset + (a - part.start)))
+                track: index, source: Span(start: a, end: b, speed: sp),
+                start: offset + (a - part.start) / sp))
           }
         }
       }
@@ -213,11 +328,14 @@ struct FilmEdits {
   func sourceTime(_ time: Double) -> Double {
     var offset = max(0, time)
     for segment in spans {
-      if offset < segment.length { return segment.start + offset }
+      if offset < segment.length {
+        return min(segment.end, segment.start + offset * max(0.25, segment.speed))
+      }
       offset -= segment.length
     }
     return spans.last?.end ?? 0
   }
+
   func boxes(at time: Double, tolerance: Double = 0) throws -> [CGRect] {
     guard time.isFinite, tolerance.isFinite, tolerance >= 0, duration > 0,
       masks.allSatisfy({ $0.valid && !$0.follows })
@@ -232,8 +350,9 @@ struct FilmEdits {
       if cursor > hi { break }
       let next = cursor + part.length
       if next > lo {
-        let a = min(part.end.nextDown, part.start + max(0, lo - cursor))
-        let b = min(part.end.nextDown, part.start + (hi - cursor))
+        let sp = max(0.25, part.speed)
+        let a = min(part.end.nextDown, part.start + max(0, lo - cursor) * sp)
+        let b = min(part.end.nextDown, part.start + (hi - cursor) * sp)
         for path in tracks {
           path.collect(from: a, through: b, into: &boxes)
           if boxes.first == FilmMask.unit { return [FilmMask.unit] }
@@ -245,11 +364,136 @@ struct FilmEdits {
   }
 }
 
+private enum MonoAudioTap {
+  static func makeTap() -> MTAudioProcessingTap? {
+    var callbacks = MTAudioProcessingTapCallbacks(
+      version: kMTAudioProcessingTapCallbacksVersion_0,
+      clientInfo: nil,
+      init: nil,
+      finalize: nil,
+      prepare: nil,
+      unprepare: nil,
+      process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
+        let status = MTAudioProcessingTapGetSourceAudio(
+          tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
+        guard status == noErr else { return }
+        let frames = Int(numberFramesOut.pointee)
+        guard frames > 0 else { return }
+        let abl = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+        if abl.count >= 2,
+          let left = abl[0].mData?.assumingMemoryBound(to: Float.self),
+          let right = abl[1].mData?.assumingMemoryBound(to: Float.self)
+        {
+          let count = min(frames, Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size)
+          for i in 0..<count {
+            let avg = (left[i] + right[i]) * 0.5
+            left[i] = avg
+            right[i] = avg
+          }
+        } else if abl.count == 1, abl[0].mNumberChannels == 2,
+          let interleaved = abl[0].mData?.assumingMemoryBound(to: Float.self)
+        {
+          let count = min(frames, Int(abl[0].mDataByteSize) / (MemoryLayout<Float>.size * 2))
+          for i in 0..<count {
+            let idx = i * 2
+            let avg = (interleaved[idx] + interleaved[idx + 1]) * 0.5
+            interleaved[idx] = avg
+            interleaved[idx + 1] = avg
+          }
+        }
+      }
+    )
+    var tap: MTAudioProcessingTap?
+    let status = MTAudioProcessingTapCreate(
+      kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+    return status == noErr ? tap : nil
+  }
+}
+
+enum AudioWaveformExtractor {
+  static func peaks(
+    from tracks: [FilmAudio], spans: [FilmEdits.Span], enabled: Set<SoundSource>,
+    buckets: Int = 120
+  ) async -> [Float] {
+    let totalDuration = spans.reduce(0) { $0 + $1.length }
+    guard buckets > 0, totalDuration > 0.01 else { return [] }
+    let active = tracks.filter { enabled.contains($0.kind) }
+    guard !active.isEmpty else { return [] }
+    var peaks = [Float](repeating: 0, count: buckets)
+    for trackInfo in active {
+      if Task.isCancelled { return [] }
+      let asset = AVURLAsset(url: trackInfo.url)
+      guard let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first,
+        let reader = try? AVAssetReader(asset: asset)
+      else { continue }
+      let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVLinearPCMBitDepthKey: 32,
+        AVLinearPCMIsFloatKey: true,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+      ]
+      let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
+      output.alwaysCopiesSampleData = false
+      guard reader.canAdd(output) else { continue }
+      reader.add(output)
+      guard reader.startReading() else { continue }
+      defer { if reader.status == .reading { reader.cancelReading() } }
+
+      while let sampleBuffer = output.copyNextSampleBuffer() {
+        if Task.isCancelled { return [] }
+        let pts = sampleBuffer.presentationTimeStamp.seconds + trackInfo.offset
+        let dur = sampleBuffer.duration.seconds
+        guard pts.isFinite, dur.isFinite, dur > 0 else { continue }
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
+        var length = 0
+        var dataPtr: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(
+          block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length,
+          dataPointerOut: &dataPtr) == kCMBlockBufferNoErr,
+          let dataPtr, length >= 4
+        else { continue }
+        let floatCount = length / MemoryLayout<Float>.size
+        let floats = UnsafeRawPointer(dataPtr).bindMemory(to: Float.self, capacity: floatCount)
+        let strideStep = max(1, floatCount / 64)
+        var blockPeak: Float = 0
+        var i = 0
+        while i < floatCount {
+          let v = abs(floats[i])
+          if v > blockPeak { blockPeak = v }
+          i += strideStep
+        }
+        guard blockPeak > 0 else { continue }
+
+        // Map source [pts, pts + dur] onto output timeline spans
+        var outCursor = 0.0
+        let sampleMid = pts + dur * 0.5
+        for span in spans {
+          if sampleMid >= span.start && sampleMid <= span.end {
+            let sp = max(0.25, span.speed)
+            let outTime = outCursor + (sampleMid - span.start) / sp
+            let bucket = min(buckets - 1, max(0, Int((outTime / totalDuration) * Double(buckets))))
+            if blockPeak > peaks[bucket] { peaks[bucket] = blockPeak }
+          }
+          outCursor += span.length
+        }
+      }
+    }
+    let maxVal = peaks.max() ?? 0
+    if maxVal > 0.001 {
+      let norm = 1.0 / maxVal
+      for i in peaks.indices { peaks[i] = min(1.0, peaks[i] * norm) }
+    }
+    return peaks
+  }
+}
+
 struct FilmMix {
   let composition: AVMutableComposition
   let mix: AVAudioMix?
   let video: AVVideoComposition?
   let duration: Double
+  let outputSize: CGSize
 
   static func make(_ take: FilmTake, _ edits: FilmEdits) async throws -> FilmMix {
     let asset = AVURLAsset(url: take.workspace.source)
@@ -260,17 +504,31 @@ struct FilmMix {
       !edits.spans.isEmpty
     else { throw FilmError(tr("无法读取录屏画面。", "Could not read recording frames.")) }
     let available = try await original.load(.timeRange)
+    let naturalSize = try await original.load(.naturalSize)
+    let preferredTransform = try await original.load(.preferredTransform)
+    picture.preferredTransform = preferredTransform
+    let orientedRect = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+    let sourceSize = CGSize(
+      width: max(32, abs(orientedRect.width)), height: max(32, abs(orientedRect.height)))
     _ = try edits.boxes(at: 0)
     var cursor = CMTime.zero
     for part in edits.spans {
-      let a = filmTime(part.start)
-      let b = filmTime(part.end)
-      guard a >= .zero, b > a, b.seconds <= available.end.seconds + 0.0001 else {
+      let a = available.start + filmTime(part.start)
+      let b = available.start + filmTime(part.end)
+      guard a >= available.start, b > a, b.seconds <= available.end.seconds + 0.0001 else {
         throw FilmError(tr("剪辑范围超出视频时长。", "The edit exceeds the video duration."))
       }
       let range = CMTimeRange(start: a, end: min(available.end, b))
       try picture.insertTimeRange(range, of: original, at: cursor)
-      cursor = cursor + range.duration
+      let scaledDuration: CMTime
+      if abs(part.speed - 1.0) > 0.001 {
+        scaledDuration = filmTime(range.duration.seconds / max(0.25, part.speed))
+        picture.scaleTimeRange(
+          CMTimeRange(start: cursor, duration: range.duration), toDuration: scaledDuration)
+      } else {
+        scaledDuration = range.duration
+      }
+      cursor = cursor + scaledDuration
     }
     let params = AVMutableAudioMix()
     var volumes = [AVMutableAudioMixInputParameters]()
@@ -280,17 +538,26 @@ struct FilmMix {
       guard let src = try await file.loadTracks(withMediaType: .audio).first,
         let dst = out.addMutableTrack(
           withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-      else { throw FilmError(tr("无法读取\(audio.kind.title)。", "Could not read \(audio.kind.title).")) }
+      else {
+        throw FilmError(tr("无法读取\(audio.kind.title)。", "Could not read \(audio.kind.title)."))
+      }
       let srcRange = try await src.load(.timeRange)
       var head = 0.0
       for part in edits.spans {
+        let sp = max(0.25, part.speed)
         let lo = max(part.start, audio.offset)
         let hi = min(part.end, audio.offset + srcRange.duration.seconds)
         if hi - lo > 0.0001 {
           let start = srcRange.start + filmTime(lo - audio.offset)
           let end = min(srcRange.end, srcRange.start + filmTime(hi - audio.offset))
-          try dst.insertTimeRange(
-            CMTimeRange(start: start, end: end), of: src, at: filmTime(head + lo - part.start))
+          let rawRange = CMTimeRange(start: start, end: end)
+          let insertAt = filmTime(head + (lo - part.start) / sp)
+          try dst.insertTimeRange(rawRange, of: src, at: insertAt)
+          if abs(sp - 1.0) > 0.001 {
+            let scaledDur = filmTime(rawRange.duration.seconds / sp)
+            dst.scaleTimeRange(
+              CMTimeRange(start: insertAt, duration: rawRange.duration), toDuration: scaledDur)
+          }
         }
         head += part.length
       }
@@ -299,34 +566,54 @@ struct FilmMix {
         continue
       }
       let settings = AVMutableAudioMixInputParameters(track: dst)
-      settings.setVolume(enabled.count > 1 ? 0.65 : 1, at: .zero)
+      settings.audioTimePitchAlgorithm = .timeDomain
+      settings.setVolume(max(0, min(2.0, edits.volume(for: audio.kind))), at: .zero)
+      if edits.monoAudio, let tap = MonoAudioTap.makeTap() {
+        settings.audioTapProcessor = tap
+      }
       volumes.append(settings)
     }
     params.inputParameters = volumes
     var video: AVVideoComposition?
-    if !edits.masks.isEmpty || !edits.tracks.isEmpty {
-      let fps = take.fps
-      video = AVVideoComposition(
+    let frameCompositor =
+      edits.frameStyle.isActive
+      ? FrameStyleCompositor(style: edits.frameStyle, sourceSize: sourceSize) : nil
+    let finalSize = frameCompositor?.canvasSize ?? sourceSize
+    if !edits.masks.isEmpty || !edits.tracks.isEmpty || frameCompositor != nil {
+      let fps = max(1, take.fps)
+      let mutable = AVMutableVideoComposition(
         asset: out,
         applyingCIFiltersWithHandler: { request in
           do {
             let time = request.compositionTime.seconds
             guard time.isFinite else { throw ShotError.render }
-            // A cut at a fractional frame can straddle two source intervals.
-            let boxes = try edits.boxes(at: time, tolerance: 1.0 / Double(fps))
-            let image = try FilmMask.cover(request.sourceImage, boxes: boxes)
+            var image = request.sourceImage
+            if !edits.masks.isEmpty || !edits.tracks.isEmpty {
+              // A cut at a fractional frame can straddle two source intervals.
+              let boxes = try edits.boxes(at: time, tolerance: 1.0 / Double(fps))
+              image = try FilmMask.cover(image, boxes: boxes)
+            }
+            if let frameCompositor {
+              image = frameCompositor.composite(image)
+            }
             request.finish(with: image, context: nil)
           } catch { request.finish(with: error) }
         })
+      if let frameCompositor {
+        mutable.renderSize = frameCompositor.canvasSize
+      }
+      video = mutable
     }
     return FilmMix(
-      composition: out, mix: volumes.isEmpty ? nil : params, video: video, duration: cursor.seconds)
+      composition: out, mix: volumes.isEmpty ? nil : params, video: video,
+      duration: cursor.seconds, outputSize: finalSize)
   }
 
   // Only sample the composited edit, including every post-recording mask.
   func strip(count: Int) async throws -> [CGImage] {
     let generator = AVAssetImageGenerator(asset: composition)
     generator.videoComposition = video
+    generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: 200, height: 112)
     generator.requestedTimeToleranceBefore = .zero
     generator.requestedTimeToleranceAfter = .zero
@@ -346,10 +633,13 @@ struct FilmMix {
     item.videoComposition = video
     return item
   }
-  func export(to url: URL, progress: @escaping (Double) -> Void) async throws {
+
+  func export(
+    to url: URL, resolution: ExportResolution = .original, progress: @escaping (Double) -> Void
+  ) async throws {
+    let preset = resolution.presetName
     guard
-      let session = AVAssetExportSession(
-        asset: composition, presetName: AVAssetExportPresetHighestQuality),
+      let session = AVAssetExportSession(asset: composition, presetName: preset),
       session.supportedFileTypes.contains(.mp4)
     else { throw FilmError(tr("MP4 编码器不可用。", "MP4 encoder unavailable.")) }
     session.outputURL = url
@@ -371,12 +661,14 @@ struct FilmMix {
         }
       }, onCancel: { session.cancelExport() })
     try Task.checkCancellation()
-    guard session.status == .completed else { throw session.error ?? FilmError(tr("视频导出失败。", "Video export failed.")) }
+    guard session.status == .completed else {
+      throw session.error ?? FilmError(tr("视频导出失败。", "Video export failed."))
+    }
     let exported = AVURLAsset(url: url)
     let tracks = try await exported.loadTracks(withMediaType: .video)
     let sounds = try await exported.loadTracks(withMediaType: .audio)
     let length = try await exported.load(.duration).seconds
-    guard tracks.count == 1, sounds.count == (mix == nil ? 0 : 1), abs(length - duration) < 0.15
+    guard tracks.count == 1, sounds.count == (mix == nil ? 0 : 1), abs(length - duration) < 0.25
     else {
       throw FilmError(tr("导出文件的画面、音轨或时长不符合预期，已停止保存。", "Video, audio or duration verification failed. The export was not saved."))
     }

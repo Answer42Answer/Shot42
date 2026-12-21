@@ -189,7 +189,8 @@ final class VideoGuard {
 // a second running instance from deleting another instance's active work.
 final class MovieWorkspace {
   let folder: URL
-  var source: URL { folder.appendingPathComponent("capture.mov") }
+  let sourceName: String
+  var source: URL { folder.appendingPathComponent(sourceName) }
   private var lock: Int32 = -1
   private static var root: URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -207,7 +208,8 @@ final class MovieWorkspace {
       }
     }
   }
-  init() throws {
+  init(sourceName: String = "capture.mov") throws {
+    self.sourceName = sourceName
     folder = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

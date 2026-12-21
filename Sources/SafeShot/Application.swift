@@ -158,7 +158,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       withTitle: tr("退出 Shot42", "Quit Shot42"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     main.addItem(withTitle: ShotBrand.name, action: nil, keyEquivalent: "").submenu = appMenu
     let file = NSMenu()
-    file.addItem(withTitle: tr("打开图片…", "Open Image…"), action: #selector(openImage), keyEquivalent: "o").target = self
+    file.addItem(withTitle: tr("打开图片或视频…", "Open Image or Video…"), action: #selector(openImage), keyEquivalent: "o").target = self
     file.addItem(
       withTitle: tr("关闭窗口", "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     main.addItem(withTitle: tr("文件", "File"), action: nil, keyEquivalent: "").submenu = file
@@ -266,9 +266,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     appearance.submenu = choices
     if movies.engaged { return }
-    let open = menu.addItem(withTitle: tr("打开图片…", "Open Image…"), action: #selector(openImage), keyEquivalent: "o")
+    let open = menu.addItem(withTitle: tr("打开图片或视频…", "Open Image or Video…"), action: #selector(openImage), keyEquivalent: "o")
     open.target = self
-    open.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+    open.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
     let prefs = menu.addItem(withTitle: tr("设置…", "Settings…"), action: #selector(showSettings), keyEquivalent: ",")
     prefs.target = self
     prefs.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
@@ -353,13 +353,21 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       return
     }
     let panel = NSOpenPanel()
-    panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic]
+    panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic, .mpeg4Movie, .quickTimeMovie]
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    loadImage(url)
+    loadMedia(url)
   }
   func application(_ sender: NSApplication, open urls: [URL]) {
-    if let url = urls.first { loadImage(url) }
+    if let url = urls.first { loadMedia(url) }
+  }
+  private func loadMedia(_ url: URL) {
+    let ext = url.pathExtension.lowercased()
+    if ext == "mp4" || ext == "mov" || ext == "m4v" {
+      movies.openExternalVideo(url: url, on: currentScreen)
+    } else {
+      loadImage(url)
+    }
   }
   func loadImage(_ url: URL) {
     guard !movies.engaged, editor == nil, panels.isEmpty, !busy, scrolling == nil else {

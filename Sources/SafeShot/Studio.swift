@@ -2,9 +2,34 @@ import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum StudioInspectorTab: String, CaseIterable, Identifiable {
+  case background
+  case clip
+  case audio
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .background: return tr("背景", "Background")
+    case .clip: return tr("变速", "Speed")
+    case .audio: return tr("音频", "Audio")
+    }
+  }
+
+  var icon: String {
+    switch self {
+    case .background: return "photo.artframe"
+    case .clip: return "gauge.with.dots.needle.67percent"
+    case .audio: return "waveform.and.mic"
+    }
+  }
+}
+
 @MainActor final class StudioModel: ObservableObject {
   let take: FilmTake
   let size: CGSize
+  let title: String
   let player = AVPlayer()
   private var mix: FilmMix
   private struct Snapshot {
@@ -22,17 +47,24 @@ import UniformTypeIdentifiers
   private var observer: Any?
   private var task: Task<Void, Never>?
   private var previewJob: Task<Void, Never>?
+  private var waveformJob: Task<Void, Never>?
+  private var toastJob: Task<Void, Never>?
   @Published private(set) var thumbnails = [CGImage]()
+  @Published private(set) var waveform = [Float]()
   @Published private(set) var edits: FilmEdits
+  @Published private(set) var outputSize: CGSize
   @Published private(set) var reviewGaps = [TrackingGap]()
   @Published var time = 0.0
   @Published var playing = false
   @Published var lower = 0.0
   @Published var upper = 0.0
   @Published var tool = ShieldTool.watch
+  @Published var timelineZoom: Double = 1.0
   @Published var job = ""
+  @Published private(set) var showModal = false
   @Published var progress = 0.0
   @Published var warning = ""
+  @Published var statusToast = ""
   @Published private var exportedRevision: UUID?
   var saved: Bool { exportedRevision == revision }
   @Published var scrubbing = false
@@ -43,29 +75,50 @@ import UniformTypeIdentifiers
   private var partialSelection: Bool { upper - lower > 0.01 && upper - lower < duration - 0.01 }
   var canKeep: Bool { partialSelection && upper - lower >= 0.1 }
   var canDelete: Bool { partialSelection && duration - (upper - lower) >= 0.1 }
+  var selectedSegmentIndex: Int { edits.segmentIndex(at: time) ?? 0 }
+  var canSplit: Bool {
+    guard duration > 0.16, time > 0.08, time < duration - 0.08 else { return false }
+    if let range = edits.segmentRange(at: selectedSegmentIndex) {
+      return time > range.lowerBound + 0.05 && time < range.upperBound - 0.05
+    }
+    return false
+  }
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
   var notice: String {
     if !warning.isEmpty { return warning }
-    if !reviewGaps.isEmpty { return tr("已保留完整时长，橙色横条标出的 \(reviewGaps.count) 段暂用全画面打码。", "Full duration kept. \(reviewGaps.count) ranges marked in orange are temporarily masked in full.") }
+    if !reviewGaps.isEmpty {
+      return tr(
+        "已保留完整时长，橙色横条标出的 \(reviewGaps.count) 段暂用全画面打码。",
+        "Full duration kept. \(reviewGaps.count) ranges marked in orange are temporarily masked in full."
+      )
+    }
     return take.warnings.joined(separator: " ")
   }
-  static func create(_ take: FilmTake) async throws -> StudioModel {
+  static func create(_ take: FilmTake, title: String? = nil) async throws -> StudioModel {
     let asset = AVURLAsset(url: take.workspace.source)
     guard let track = try await asset.loadTracks(withMediaType: .video).first else {
       throw ShotError.lost
     }
-    let size = try await track.load(.naturalSize)
+    let rawSize = try await track.load(.naturalSize)
+    let transform = try await track.load(.preferredTransform)
+    let oriented = CGRect(origin: .zero, size: rawSize).applying(transform)
+    let size = CGSize(width: max(32, abs(oriented.width)), height: max(32, abs(oriented.height)))
     let duration = try await track.load(.timeRange).duration.seconds
-    guard duration.isFinite, duration > 0 else { throw FilmError(tr("录制时间过短。", "Recording too short.")) }
+    guard duration.isFinite, duration > 0 else {
+      throw FilmError(tr("录制时间过短。", "Recording too short."))
+    }
     let edits = FilmEdits(duration: duration, audio: Set(take.audio.map(\.kind)))
     let mix = try await FilmMix.make(take, edits)
-    return StudioModel(take: take, size: size, mix: mix, edits: edits)
+    return StudioModel(
+      take: take, size: size, title: title ?? tr("录屏剪辑", "Video Editor"), mix: mix, edits: edits)
   }
-  private init(take: FilmTake, size: CGSize, mix: FilmMix, edits: FilmEdits) {
+  private init(take: FilmTake, size: CGSize, title: String, mix: FilmMix, edits: FilmEdits) {
     self.take = take
     self.size = size
+    self.title = title
     self.mix = mix
     self.edits = edits
+    self.outputSize = mix.outputSize
     upper = edits.duration
     player.actionAtItemEnd = .pause
     player.replaceCurrentItem(with: mix.playerItem())
@@ -81,6 +134,7 @@ import UniformTypeIdentifiers
       }
     }
     refreshStrip()
+    refreshWaveform()
   }
   private func clearStrip() {
     previewJob?.cancel()
@@ -93,8 +147,39 @@ import UniformTypeIdentifiers
       self?.thumbnails = images
     }
   }
+  private func refreshWaveform() {
+    waveformJob?.cancel()
+    let tracks = take.audio
+    let spans = edits.spans
+    let enabled = edits.enabled
+    guard !tracks.isEmpty, !enabled.isEmpty else {
+      waveform = []
+      return
+    }
+    waveformJob = Task { [weak self] in
+      let peaks = await Task.detached(priority: .utility) {
+        await AudioWaveformExtractor.peaks(
+          from: tracks, spans: spans, enabled: enabled, buckets: 140)
+      }.value
+      guard !Task.isCancelled else { return }
+      self?.waveform = peaks
+    }
+  }
+  private func showToast(_ text: String) {
+    toastJob?.cancel()
+    statusToast = text
+    toastJob = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2.4))
+      guard !Task.isCancelled else { return }
+      self?.statusToast = ""
+    }
+  }
   func close() {
     clearStrip()
+    waveformJob?.cancel()
+    waveformJob = nil
+    toastJob?.cancel()
+    toastJob = nil
     task?.cancel()
     player.pause()
     if let observer {
@@ -139,6 +224,58 @@ import UniformTypeIdentifiers
       change(next)
     } catch { warning = error.localizedDescription }
   }
+  func splitAtPlayhead() {
+    var next = snapshot
+    do {
+      _ = try next.edits.split(at: time)
+      change(next)
+      showToast(tr("已分割片段", "Clip split"))
+    } catch { warning = error.localizedDescription }
+  }
+  func setSegmentSpeed(_ speed: Double, for index: Int) {
+    var next = snapshot
+    let wasFullRange = abs(lower) < 0.01 && abs(upper - duration) < 0.01
+    do {
+      try next.edits.setSpeed(speed, forSegment: index)
+      if wasFullRange {
+        next.lower = 0
+        next.upper = next.edits.duration
+      } else {
+        next.lower = min(next.lower, max(0, next.edits.duration - 0.04))
+        next.upper = min(next.upper, next.edits.duration)
+      }
+      next.time = min(next.time, next.edits.duration)
+      change(next)
+    } catch { warning = error.localizedDescription }
+  }
+  func deleteSegment(_ index: Int) {
+    var next = snapshot
+    do {
+      let range = next.edits.segmentRange(at: index)
+      try next.edits.deleteSegment(index)
+      next.lower = 0
+      next.upper = next.edits.duration
+      next.time = min(next.edits.duration, max(0, (range?.lowerBound ?? 0) - 0.05))
+      change(next)
+    } catch { warning = error.localizedDescription }
+  }
+  func updateFrameStyle(_ mutate: (inout VideoFrameStyle) -> Void) {
+    var next = snapshot
+    mutate(&next.edits.frameStyle)
+    guard next.edits.frameStyle != edits.frameStyle else { return }
+    change(next)
+  }
+  func setVolume(_ volume: Float, for kind: SoundSource) {
+    var next = snapshot
+    next.edits.volumes[kind] = max(0, min(2.0, volume))
+    change(next)
+  }
+  func setMonoAudio(_ mono: Bool) {
+    guard mono != edits.monoAudio else { return }
+    var next = snapshot
+    next.edits.monoAudio = mono
+    change(next)
+  }
   func toggleSound(_ kind: SoundSource) {
     var next = snapshot
     if next.edits.enabled.contains(kind) {
@@ -180,6 +317,7 @@ import UniformTypeIdentifiers
     preview.enabled = []
     preview.spans = [gap.source]
     preview.tracks.remove(at: gap.track)
+    preview.frameStyle = VideoFrameStyle()
     return try await FilmMix.make(take, preview)
   }
 
@@ -189,10 +327,8 @@ import UniformTypeIdentifiers
     var next = snapshot
     next.time = gap.start
     if let mask, mask.follows {
-      // If the target only reappears partway through a gap, leave the
-      // unreviewed prefix covered. Never backfill it with an assumed position.
       var range = gap.source
-      range.start += offset
+      range.start += offset * max(0.25, gap.source.speed)
       guard offset.isFinite, offset >= 0, filmTime(range.start) < filmTime(range.end) else {
         warning = tr("请向前移动一帧，再框选目标。", "Step back one frame and select the target.")
         return
@@ -214,18 +350,34 @@ import UniformTypeIdentifiers
     _ proposed: Snapshot, transition: Transition = .edit, follow: CGRect? = nil,
     repair gap: TrackingGap? = nil
   ) {
-    guard !busy else { return }
+    let isBlocking = follow != nil
+    if showModal { return }
+    if busy {
+      // Supersede an in-flight fast preview rebuild (e.g. ColorPicker drag) cleanly
+      task?.cancel()
+      task = nil
+    }
     pause()
     warning = ""
     progress = 0
     let previous = snapshot
-    clearStrip()
-    job = follow == nil ? tr("更新预览", "Updating preview") : tr("正在本机追踪", "Tracking locally")
-    task = Task { [self] in
+    let needsStripRefresh =
+      proposed.edits.spans != edits.spans || proposed.edits.frameStyle != edits.frameStyle
+      || proposed.edits.masks.count != edits.masks.count
+      || proposed.edits.tracks.count != edits.tracks.count || follow != nil
+    let needsWaveformRefresh =
+      proposed.edits.spans != edits.spans || proposed.edits.enabled != edits.enabled
+    if needsStripRefresh && isBlocking { clearStrip() }
+    showModal = isBlocking
+    job = isBlocking ? tr("正在本机追踪", "Tracking locally") : tr("更新预览", "Updating preview")
+    let runID = UUID()
+    let currentTask = Task { [self] in
       defer {
-        job = ""
-        task = nil
-        refreshStrip()
+        if self.activeJobID == runID {
+          job = ""
+          showModal = false
+          task = nil
+        }
       }
       do {
         var next = proposed
@@ -244,7 +396,6 @@ import UniformTypeIdentifiers
         }
         let newMix = try await FilmMix.make(take, next.edits)
         try Task.checkCancellation()
-        // Only commit a history transition after the new preview is playable.
         switch transition {
         case .edit:
           next.revision = UUID()
@@ -260,6 +411,7 @@ import UniformTypeIdentifiers
         }
         revision = next.revision
         edits = next.edits
+        outputSize = newMix.outputSize
         reviewGaps = edits.reviewGaps
         mix = newMix
         player.replaceCurrentItem(with: newMix.playerItem())
@@ -267,55 +419,172 @@ import UniformTypeIdentifiers
         upper = next.upper
         tool = .watch
         seek(next.time)
-      } catch is CancellationError { warning = tr("操作已取消，保留之前的剪辑。", "Cancelled. Previous edit kept.") } catch {
+        if needsStripRefresh {
+          previewJob?.cancel()
+          refreshStrip()
+        }
+        if needsWaveformRefresh {
+          refreshWaveform()
+        }
+      } catch is CancellationError {
+        if isBlocking {
+          warning = tr("操作已取消，保留之前的剪辑。", "Cancelled. Previous edit kept.")
+        }
+      } catch {
         warning = error.localizedDescription
       }
     }
+    activeJobID = runID
+    task = currentTask
   }
+  private var activeJobID = UUID()
   func cancel() { task?.cancel() }
-  func export() {
+
+  private func defaultFilename(ext: String) -> String {
+    ShotBrand.name + " "
+      + Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+      .replacingOccurrences(of: ":", with: "-") + ".\(ext)"
+  }
+
+  func export(resolution: ExportResolution = .original) {
     guard !busy else { return }
     pause()
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.mpeg4Movie]
-    panel.nameFieldStringValue =
-      ShotBrand.name + " "
-      + Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
-      .replacingOccurrences(of: ":", with: "-") + ".mp4"
+    panel.nameFieldStringValue = defaultFilename(ext: "mp4")
     panel.directoryURL = ExportSettings.directory
     guard panel.runModal() == .OK, let url = panel.url else { return }
     let temp = take.workspace.folder.appendingPathComponent(UUID().uuidString + ".mp4")
     progress = 0
-    job = tr("正在导出 MP4", "Exporting MP4")
+    showModal = true
+    job = tr("正在导出 MP4", "Exporting MP4") + " (\(resolution.title))"
     warning = ""
+    let runID = UUID()
+    activeJobID = runID
     task = Task { [self] in
       defer {
-        job = ""
-        task = nil
+        if self.activeJobID == runID {
+          job = ""
+          showModal = false
+          task = nil
+        }
         try? FileManager.default.removeItem(at: temp)
       }
       do {
-        try await mix.export(to: temp) { [weak self] fraction in
+        try await mix.export(to: temp, resolution: resolution) { [weak self] fraction in
           Task { @MainActor in self?.progress = fraction }
         }
         try Task.checkCancellation()
-        try await Task.detached(priority: .utility) {
-          let fm = FileManager.default
-          let staged = url.deletingLastPathComponent().appendingPathComponent(
-            ".safeshot-" + UUID().uuidString + ".mp4")
-          defer { try? fm.removeItem(at: staged) }
-          try fm.copyItem(at: temp, to: staged)
-          if fm.fileExists(atPath: url.path) {
-            _ = try fm.replaceItemAt(url, withItemAt: staged)
-          } else {
-            try fm.moveItem(at: staged, to: url)
-          }
-        }.value
+        try await Self.atomicSave(from: temp, to: url)
         exportedRevision = revision
-      } catch is CancellationError { warning = tr("已取消导出。", "Export cancelled.") } catch {
+        showToast(tr("已导出 MP4", "Exported MP4"))
+      } catch is CancellationError {
+        warning = tr("已取消导出。", "Export cancelled.")
+      } catch {
         warning = error.localizedDescription
       }
     }
+  }
+
+  func exportGIF(preset: GIFPreset = .standard) {
+    guard !busy else { return }
+    pause()
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.gif]
+    panel.nameFieldStringValue = defaultFilename(ext: "gif")
+    panel.directoryURL = ExportSettings.directory
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    let temp = take.workspace.folder.appendingPathComponent(UUID().uuidString + ".gif")
+    progress = 0
+    showModal = true
+    job = tr("正在导出 GIF", "Exporting GIF") + " (\(preset.title))"
+    warning = ""
+    let runID = UUID()
+    activeJobID = runID
+    task = Task { [self] in
+      defer {
+        if self.activeJobID == runID {
+          job = ""
+          showModal = false
+          task = nil
+        }
+        try? FileManager.default.removeItem(at: temp)
+      }
+      do {
+        try await GIFExporter.export(mix: mix, preset: preset, to: temp) { [weak self] fraction in
+          Task { @MainActor in self?.progress = fraction }
+        }
+        try Task.checkCancellation()
+        try await Self.atomicSave(from: temp, to: url)
+        exportedRevision = revision
+        showToast(tr("已导出 GIF", "Exported GIF"))
+      } catch is CancellationError {
+        warning = tr("已取消导出。", "Export cancelled.")
+      } catch {
+        warning = error.localizedDescription
+      }
+    }
+  }
+
+  func copyToClipboard(asGIF: Bool, gifPreset: GIFPreset = .standard) {
+    guard !busy else { return }
+    pause()
+    let ext = asGIF ? "gif" : "mp4"
+    let temp = take.workspace.folder.appendingPathComponent(UUID().uuidString + ".\(ext)")
+    progress = 0
+    showModal = true
+    job = asGIF ? tr("正在生成 GIF", "Encoding GIF") : tr("正在生成 MP4", "Encoding MP4")
+    warning = ""
+    let runID = UUID()
+    activeJobID = runID
+    task = Task { [self] in
+      defer {
+        if self.activeJobID == runID {
+          job = ""
+          showModal = false
+          task = nil
+        }
+        try? FileManager.default.removeItem(at: temp)
+      }
+      do {
+        if asGIF {
+          try await GIFExporter.export(mix: mix, preset: gifPreset, to: temp) { [weak self] p in
+            Task { @MainActor in self?.progress = p }
+          }
+        } else {
+          try await mix.export(to: temp, resolution: .original) { [weak self] p in
+            Task { @MainActor in self?.progress = p }
+          }
+        }
+        try Task.checkCancellation()
+        let staged = try QuickVideoPayload.stageDeliveryCopy(from: temp, isGIF: asGIF)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([staged as NSURL])
+        exportedRevision = revision
+        showToast(asGIF ? tr("已复制 GIF 到剪贴板", "GIF copied to clipboard") : tr("已复制 MP4 到剪贴板", "MP4 copied to clipboard"))
+      } catch is CancellationError {
+        warning = tr("已取消。", "Cancelled.")
+      } catch {
+        warning = error.localizedDescription
+      }
+    }
+  }
+
+  private static func atomicSave(from temp: URL, to url: URL) async throws {
+    try await Task.detached(priority: .utility) {
+      let fm = FileManager.default
+      let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
+      let staged = url.deletingLastPathComponent().appendingPathComponent(
+        ".safeshot-" + UUID().uuidString + "." + ext)
+      defer { try? fm.removeItem(at: staged) }
+      try fm.copyItem(at: temp, to: staged)
+      if fm.fileExists(atPath: url.path) {
+        _ = try fm.replaceItemAt(url, withItemAt: staged)
+      } else {
+        try fm.moveItem(at: staged, to: url)
+      }
+    }.value
   }
 }
 
@@ -345,12 +614,74 @@ private struct PlayerPane: NSViewRepresentable {
 private struct Timeline: View {
   @ObservedObject var model: StudioModel
   @State private var dragging: Int?
+
+  private func rulerInterval(for width: CGFloat, duration: Double) -> Double {
+    guard duration > 0 else { return 1 }
+    let pxPerSec = Double(width) / duration
+    let candidates: [Double] = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120]
+    return candidates.first { $0 * pxPerSec >= 56 } ?? 120
+  }
+
   var body: some View {
-    GeometryReader { geo in
-      let width = max(1, geo.size.width)
-      let factor = width / model.duration
-      let a = model.lower * factor
-      let b = model.upper * factor
+    GeometryReader { outer in
+      let viewportWidth = max(1, outer.size.width)
+      let contentWidth = max(viewportWidth, viewportWidth * CGFloat(model.timelineZoom))
+      if model.timelineZoom > 1.01 {
+        ScrollViewReader { proxy in
+          ScrollView(.horizontal, showsIndicators: true) {
+            ZStack(alignment: .topLeading) {
+              timelineTrack(width: contentWidth)
+                .frame(width: contentWidth)
+              Color.clear
+                .frame(width: 2, height: 1)
+                .id("playheadAnchor")
+                .offset(x: min(contentWidth - 2, max(0, model.time / max(0.01, model.duration) * contentWidth)))
+                .allowsHitTesting(false)
+            }
+            .padding(.bottom, 12)
+          }
+          .onChange(of: model.timelineZoom) { _, _ in
+            proxy.scrollTo("playheadAnchor", anchor: .center)
+          }
+        }
+      } else {
+        timelineTrack(width: viewportWidth)
+      }
+    }.frame(height: model.timelineZoom > 1.01 ? 82 : 68).padding(.horizontal, 7).padding(.vertical, 4)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(tr("时间轴", "Timeline"))
+      .accessibilityValue(timeLabel(model.time, decimal: true))
+      .accessibilityAdjustableAction { direction in
+        model.seek(model.time + (direction == .increment ? 1 : -1) / Double(model.take.fps))
+      }
+  }
+
+  @ViewBuilder
+  private func timelineTrack(width: CGFloat) -> some View {
+    let duration = max(0.01, model.duration)
+    let factor = width / duration
+    let a = model.lower * factor
+    let b = model.upper * factor
+    let step = rulerInterval(for: width, duration: duration)
+
+    VStack(spacing: 2) {
+      // Time Ruler
+      Canvas { context, size in
+        var t = 0.0
+        while t <= duration + 0.001 {
+          let x = CGFloat(t * factor)
+          context.fill(
+            Path(CGRect(x: x, y: size.height - 5, width: 1, height: 5)),
+            with: .color(.secondary.opacity(0.45)))
+          let label = timeLabel(t, decimal: step < 1)
+          let text = Text(label).font(.system(size: 9, design: .monospaced)).foregroundColor(.secondary)
+          context.draw(text, at: CGPoint(x: min(size.width - 18, max(16, x + 2)), y: 5))
+          t += step
+        }
+      }
+      .frame(width: width, height: 15)
+      .allowsHitTesting(false)
+
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: 9).fill(.primary.opacity(0.055))
         if !model.thumbnails.isEmpty {
@@ -359,7 +690,7 @@ private struct Timeline: View {
             ForEach(0..<count, id: \.self) { index in
               Image(decorative: model.thumbnails[index], scale: 1)
                 .resizable().scaledToFill()
-                .frame(width: max(1, (width + 1) / CGFloat(count) - 1), height: 50)
+                .frame(width: max(1, (width + 1) / CGFloat(count) - 1), height: 48)
                 .clipped()
             }
           }
@@ -383,6 +714,33 @@ private struct Timeline: View {
               Path(CGRect(x: x, y: (size.height - h) / 2, width: 1, height: h)),
               with: .color(.secondary.opacity(0.43)))
           }
+          // Audio waveform overlay along bottom of strip with contrast scrim
+          if !model.waveform.isEmpty {
+            let scrimRect = CGRect(x: 0, y: size.height - 22, width: size.width, height: 22)
+            context.fill(
+              Path(scrimRect),
+              with: .linearGradient(
+                Gradient(colors: [.clear, .black.opacity(0.42)]),
+                startPoint: CGPoint(x: 0, y: scrimRect.minY),
+                endPoint: CGPoint(x: 0, y: scrimRect.maxY)))
+            let count = model.waveform.count
+            let barW = max(1.2, size.width / CGFloat(count))
+            for (idx, peak) in model.waveform.enumerated() where peak > 0.02 {
+              let h = max(2.5, CGFloat(peak) * 18)
+              let x = CGFloat(idx) * barW
+              context.fill(
+                Path(
+                  roundedRect: CGRect(x: x, y: size.height - h - 2, width: max(1, barW - 0.8), height: h),
+                  cornerRadius: 1),
+                with: .color(iris.opacity(0.92)))
+              context.fill(
+                Path(
+                  roundedRect: CGRect(x: x, y: size.height - h - 2, width: max(1, barW - 0.8), height: min(h, 4)),
+                  cornerRadius: 1),
+                with: .color(.white.opacity(0.72)))
+            }
+          }
+          // Tracking gaps
           for gap in model.reviewGaps {
             context.fill(
               Path(
@@ -390,78 +748,490 @@ private struct Timeline: View {
                   x: gap.start * factor, y: size.height - 7,
                   width: max(3, gap.source.length * factor), height: 5)), with: .color(.orange))
           }
+          // Segment cuts & active highlight (dual-stroke for light/dark legibility)
           var cursor = 0.0
-          for span in model.edits.spans.dropLast() {
+          for (idx, span) in model.edits.spans.enumerated() {
+            let segStart = cursor * factor
+            let segW = span.length * factor
+            if model.edits.spans.count > 1 && idx == model.selectedSegmentIndex {
+              let box = CGRect(x: segStart + 1.5, y: 1.5, width: max(2, segW - 3), height: size.height - 3)
+              context.stroke(
+                Path(roundedRect: box, cornerRadius: 5),
+                with: .color(.black.opacity(0.55)), lineWidth: 3)
+              context.stroke(
+                Path(roundedRect: box, cornerRadius: 5),
+                with: .color(.white.opacity(0.95)), lineWidth: 1.5)
+            }
             cursor += span.length
-            context.fill(
-              Path(CGRect(x: cursor * factor - 1, y: 0, width: 2, height: size.height)),
-              with: .color(.orange))
+            if idx < model.edits.spans.count - 1 {
+              context.fill(
+                Path(CGRect(x: cursor * factor - 1, y: 0, width: 2, height: size.height)),
+                with: .color(.orange))
+            }
           }
         }
-        ForEach([a, b], id: \.self) { x in
+        .allowsHitTesting(false)
+
+        // Speed pill badges on accelerated / slowed segments (only when segment is wide enough)
+        ForEach(Array(model.edits.spans.enumerated()), id: \.offset) { idx, span in
+          if abs(span.speed - 1.0) > 0.01, let range = model.edits.segmentRange(at: idx) {
+            let segW = (range.upperBound - range.lowerBound) * factor
+            if segW >= 34 {
+              let segX = range.lowerBound * factor + 6
+              let speedText = span.speed == floor(span.speed)
+                ? "\(Int(span.speed))x" : String(format: "%.2gx", span.speed)
+              Text(speedText)
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                .background(iris.opacity(0.92), in: Capsule())
+                .offset(x: segX, y: 4)
+                .allowsHitTesting(false)
+            }
+          }
+        }
+
+        ForEach(0..<2, id: \.self) { handleIdx in
+          let x = handleIdx == 0 ? a : b
           RoundedRectangle(cornerRadius: 4).fill(iris).frame(width: 13)
             .overlay(Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: 14))
             .offset(x: x - 6.5)
         }
-        Capsule().fill(.primary).frame(width: 2, height: 58)
+        Capsule().fill(.primary).frame(width: 2, height: 56)
           .overlay(Capsule().stroke(.background, lineWidth: 1))
           .overlay(alignment: .top) {
             Circle().fill(.primary).frame(width: 9, height: 9).offset(y: -3)
           }
           .offset(x: model.time * factor - 1, y: -4)
-          .frame(height: 50, alignment: .top).allowsHitTesting(false)
-      }.contentShape(Rectangle().inset(by: -6))
-        .gesture(
-          DragGesture(minimumDistance: 0).onChanged { event in
-            if dragging == nil {
-              let x = event.startLocation.x
-              dragging = min(abs(a - x), abs(b - x)) <= 10 ? (abs(a - x) < abs(b - x) ? 0 : 1) : 2
-              model.scrubbing = true
-            }
-            let time = min(model.duration, max(0, event.location.x / factor))
-            let gap = min(0.04, model.duration / 2)
-            if dragging == 0 {
-              model.lower = max(0, min(time, model.upper - gap))
-              model.seek(model.lower)
-            } else if dragging == 1 {
-              model.upper = min(model.duration, max(time, model.lower + gap))
-              model.seek(model.upper)
-            } else {
-              model.seek(time)
-            }
-          }.onEnded { _ in
-            dragging = nil
-            model.scrubbing = false
-          })
-    }.frame(height: 50).padding(.horizontal, 7).padding(.vertical, 6)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(tr("时间轴", "Timeline"))
-      .accessibilityValue(timeLabel(model.time, decimal: true))
-      .accessibilityAdjustableAction { direction in
-        model.seek(model.time + (direction == .increment ? 1 : -1) / Double(model.take.fps))
+          .frame(height: 48, alignment: .top).allowsHitTesting(false)
       }
+      .frame(width: width, height: 48)
+      .contentShape(Rectangle().inset(by: -6))
+      .gesture(
+        DragGesture(minimumDistance: 0).onChanged { event in
+          if dragging == nil {
+            let x = event.startLocation.x
+            dragging = min(abs(a - x), abs(b - x)) <= 10 ? (abs(a - x) < abs(b - x) ? 0 : 1) : 2
+            model.scrubbing = true
+          }
+          let time = min(model.duration, max(0, event.location.x / factor))
+          let gap = min(0.04, model.duration / 2)
+          if dragging == 0 {
+            model.lower = max(0, min(time, model.upper - gap))
+            model.seek(model.lower)
+          } else if dragging == 1 {
+            model.upper = min(model.duration, max(time, model.lower + gap))
+            model.seek(model.upper)
+          } else {
+            model.seek(time)
+          }
+        }.onEnded { _ in
+          dragging = nil
+          model.scrubbing = false
+        })
+    }
   }
 }
+
+private struct StudioInspectorPanel: View {
+  @ObservedObject var model: StudioModel
+  let tab: StudioInspectorTab
+  @State private var bgMode = 0
+  @State private var draftPadding = 0.08
+  @State private var draftCorner = 0.035
+  @State private var draftShadow = 0.42
+  @State private var customColor = Color.indigo
+  @State private var draftVolumes: [SoundSource: Double] = [:]
+  @State private var isSyncing = false
+
+  private let speedPresets: [Double] = [0.5, 1.0, 1.25, 1.5, 2.0, 4.0]
+
+  private func syncFromModel() {
+    isSyncing = true
+    defer { DispatchQueue.main.async { isSyncing = false } }
+    let style = model.edits.frameStyle
+    draftPadding = style.padding
+    draftCorner = style.cornerRadius
+    draftShadow = style.shadow
+    switch style.background {
+    case .none: bgMode = 0
+    case .gradient: bgMode = 1
+    case .solid(let c):
+      bgMode = 2
+      customColor = c.swiftUIColor
+    case .image: bgMode = 3
+    }
+    for track in model.take.audio {
+      draftVolumes[track.kind] = Double(model.edits.volume(for: track.kind))
+    }
+  }
+
+  var body: some View {
+    ScrollView(.vertical, showsIndicators: false) {
+      VStack(alignment: .leading, spacing: 14) {
+        switch tab {
+        case .background:
+          backgroundSection
+        case .clip:
+          clipSpeedSection
+        case .audio:
+          audioMixerSection
+        }
+      }
+      .padding(14)
+    }
+    .frame(width: 232)
+    .panelSurface()
+    .onAppear(perform: syncFromModel)
+    .onChange(of: model.edits.frameStyle) { _, _ in syncFromModel() }
+    .onChange(of: model.edits.volumes) { _, _ in syncFromModel() }
+  }
+
+  private var backgroundSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(tr("背景画布", "Background Canvas")).font(.subheadline.weight(.semibold))
+      Picker("", selection: $bgMode) {
+        Text(tr("无", "None")).tag(0)
+        Text(tr("渐变", "Gradient")).tag(1)
+        Text(tr("纯色", "Solid")).tag(2)
+        Text(tr("图片", "Image")).tag(3)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .onChange(of: bgMode) { _, mode in
+        guard !isSyncing else { return }
+        switch mode {
+        case 0:
+          model.updateFrameStyle { $0.background = .none }
+        case 1:
+          if case .gradient = model.edits.frameStyle.background { break }
+          model.updateFrameStyle { $0.background = .gradient(0) }
+        case 2:
+          if case .solid = model.edits.frameStyle.background { break }
+          model.updateFrameStyle { $0.background = .solid(RGBAColor.solidPresets[0]) }
+        case 3:
+          if case .image = model.edits.frameStyle.background { break }
+          pickBackgroundImage()
+        default: break
+        }
+      }
+
+      if bgMode == 1 {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+          ForEach(GradientPreset.all) { preset in
+            let selected = model.edits.frameStyle.background == .gradient(preset.id)
+            Button {
+              model.updateFrameStyle { $0.background = .gradient(preset.id) }
+            } label: {
+              RoundedRectangle(cornerRadius: 7)
+                .fill(
+                  LinearGradient(
+                    colors: [preset.topLeft.swiftUIColor, preset.bottomRight.swiftUIColor],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                )
+                .frame(height: 30)
+                .overlay(
+                  RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(selected ? Color.white : .primary.opacity(0.14), lineWidth: selected ? 2 : 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help(preset.name)
+          }
+        }
+      } else if bgMode == 2 {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
+          ForEach(Array(RGBAColor.solidPresets.enumerated()), id: \.offset) { _, color in
+            let selected = model.edits.frameStyle.background == .solid(color)
+            Button {
+              model.updateFrameStyle { $0.background = .solid(color) }
+            } label: {
+              Circle()
+                .fill(color.swiftUIColor)
+                .frame(width: 24, height: 24)
+                .overlay(
+                  Circle().strokeBorder(selected ? irisInk : .primary.opacity(0.16), lineWidth: selected ? 2.5 : 1)
+                )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        ColorPicker(tr("自定义颜色", "Custom color"), selection: $customColor, supportsOpacity: false)
+          .font(.caption)
+          .onChange(of: customColor) { _, newColor in
+            guard !isSyncing else { return }
+            if let ns = NSColor(newColor).usingColorSpace(.sRGB) {
+              let rgba = RGBAColor(
+                r: Double(ns.redComponent), g: Double(ns.greenComponent), b: Double(ns.blueComponent))
+              if case .solid(let existing) = model.edits.frameStyle.background,
+                abs(existing.r - rgba.r) < 1e-3 && abs(existing.g - rgba.g) < 1e-3
+                  && abs(existing.b - rgba.b) < 1e-3
+              {
+                return
+              }
+              model.updateFrameStyle { $0.background = .solid(rgba) }
+            }
+          }
+      } else if bgMode == 3 {
+        VStack(alignment: .leading, spacing: 6) {
+          Button {
+            pickBackgroundImage()
+          } label: {
+            Label(tr("选择背景图片…", "Choose Image…"), systemImage: "photo")
+              .frame(maxWidth: .infinity)
+          }
+          if case .image(let url) = model.edits.frameStyle.background {
+            Text(url.lastPathComponent)
+              .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+          }
+        }
+      }
+
+      Divider()
+      Text(tr("输出比例", "Aspect Ratio")).font(.subheadline.weight(.semibold))
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 2), spacing: 5) {
+        ForEach(FrameAspect.allCases) { aspect in
+          let selected = model.edits.frameStyle.aspect == aspect
+          Button {
+            model.updateFrameStyle { $0.aspect = aspect }
+          } label: {
+            Text(aspect.title)
+              .font(.caption.weight(selected ? .semibold : .regular))
+              .frame(maxWidth: .infinity).frame(height: 26)
+              .background(selected ? irisInk.opacity(0.16) : .primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+              .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                  .strokeBorder(selected ? irisInk.opacity(0.65) : .clear, lineWidth: 1)
+              )
+          }
+          .buttonStyle(.plain)
+        }
+      }
+
+      if model.edits.frameStyle.background != .none {
+        Divider()
+        Text(tr("画面样式", "Frame Style")).font(.subheadline.weight(.semibold))
+        sliderRow(
+          title: tr("边距", "Padding"),
+          valueText: "\(Int((draftPadding * 100).rounded()))%",
+          value: $draftPadding, range: 0.0...0.24
+        ) {
+          model.updateFrameStyle { $0.padding = draftPadding }
+        }
+        sliderRow(
+          title: tr("圆角", "Corners"),
+          valueText: "\(Int((draftCorner * 1000).rounded()))",
+          value: $draftCorner, range: 0.0...0.08
+        ) {
+          model.updateFrameStyle { $0.cornerRadius = draftCorner }
+        }
+        sliderRow(
+          title: tr("阴影", "Shadow"),
+          valueText: "\(Int((draftShadow * 100).rounded()))%",
+          value: $draftShadow, range: 0.0...1.0
+        ) {
+          model.updateFrameStyle { $0.shadow = draftShadow }
+        }
+      }
+    }
+  }
+
+  private var clipSpeedSection: some View {
+    let segIdx = model.selectedSegmentIndex
+    let currentSpeed = model.edits.spans.indices.contains(segIdx) ? model.edits.spans[segIdx].speed : 1.0
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text(tr("片段变速", "Clip Speed")).font(.subheadline.weight(.semibold))
+        Spacer()
+        Text(tr("片段 \(segIdx + 1)/\(model.edits.spans.count)", "Clip \(segIdx + 1)/\(model.edits.spans.count)"))
+          .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      }
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: 5) {
+        ForEach(speedPresets, id: \.self) { speed in
+          let selected = abs(currentSpeed - speed) < 0.01
+          let label = speed == floor(speed) ? "\(Int(speed))x" : String(format: "%.2gx", speed)
+          Button {
+            model.setSegmentSpeed(speed, for: segIdx)
+          } label: {
+            Text(label)
+              .font(.caption.weight(selected ? .semibold : .regular).monospacedDigit())
+              .frame(maxWidth: .infinity).frame(height: 26)
+              .background(selected ? irisInk.opacity(0.16) : .primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+              .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                  .strokeBorder(selected ? irisInk.opacity(0.65) : .clear, lineWidth: 1)
+              )
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      HStack(spacing: 6) {
+        Button {
+          model.splitAtPlayhead()
+        } label: {
+          Label(tr("分割", "Split"), systemImage: "square.split.2x1")
+            .font(.caption).frame(maxWidth: .infinity)
+        }
+        .disabled(!model.canSplit)
+        Button(role: .destructive) {
+          model.deleteSegment(segIdx)
+        } label: {
+          Label(tr("删段", "Delete"), systemImage: "trash")
+            .font(.caption).frame(maxWidth: .infinity)
+        }
+        .disabled(model.edits.spans.count <= 1)
+      }
+      Text(tr("在时间轴按 ⌘B 分割片段后，可为每一段单独设置播放倍速或删除。", "Press ⌘B to split the timeline, then adjust speed or delete individual clips."))
+        .font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
+  private var audioMixerSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(tr("音轨混音", "Audio Mixer")).font(.subheadline.weight(.semibold))
+      if model.take.audio.isEmpty {
+        Text(tr("当前视频没有音轨。", "This video has no audio tracks."))
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        ForEach(model.take.audio, id: \.kind) { track in
+          let enabled = model.edits.enabled.contains(track.kind)
+          let volBinding = Binding<Double>(
+            get: { draftVolumes[track.kind] ?? Double(model.edits.volume(for: track.kind)) },
+            set: { draftVolumes[track.kind] = $0 }
+          )
+          VStack(alignment: .leading, spacing: 4) {
+            HStack {
+              Button {
+                model.toggleSound(track.kind)
+              } label: {
+                Image(systemName: enabled ? track.kind.symbol : "speaker.slash.fill")
+                  .foregroundStyle(enabled ? irisInk : .secondary)
+              }
+              .buttonStyle(.plain)
+              Text(track.kind.title).font(.caption.weight(.medium))
+              Spacer()
+              Text("\(Int((volBinding.wrappedValue * 100).rounded()))%")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Slider(value: volBinding, in: 0.0...2.0) { editing in
+              if !editing {
+                model.setVolume(Float(volBinding.wrappedValue), for: track.kind)
+              }
+            }
+            .disabled(!enabled)
+          }
+        }
+        Toggle(
+          tr("单声道混合 (Mono)", "Mix to Mono"),
+          isOn: Binding(
+            get: { model.edits.monoAudio },
+            set: { model.setMonoAudio($0) }
+          )
+        )
+        .font(.caption)
+        .toggleStyle(.switch)
+        .controlSize(.small)
+      }
+    }
+  }
+
+  private func sliderRow(
+    title: String, valueText: String, value: Binding<Double>, range: ClosedRange<Double>,
+    onCommit: @escaping () -> Void
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+        Spacer()
+        Text(valueText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      }
+      Slider(value: value, in: range) { editing in
+        if !editing { onCommit() }
+      }
+      .controlSize(.small)
+    }
+  }
+
+  private func pickBackgroundImage() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic]
+    panel.allowsMultipleSelection = false
+    if panel.runModal() == .OK, let url = panel.url {
+      let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension
+      let staged = model.take.workspace.folder.appendingPathComponent("bg-\(UUID().uuidString).\(ext)")
+      let finalURL: URL
+      if (try? FileManager.default.copyItem(at: url, to: staged)) != nil {
+        finalURL = staged
+      } else {
+        finalURL = url
+      }
+      model.updateFrameStyle { $0.background = .image(finalURL) }
+    } else {
+      syncFromModel()
+    }
+  }
+}
+
 struct StudioView: View {
   @ObservedObject var model: StudioModel
   @State private var review: TrackingGap?
+  @State private var activeTab: StudioInspectorTab = .background
+  @State private var inspectorOpen = false
+  @State private var initializedInspector = false
+  @State private var userToggledInspector = false
   @Environment(\.accessibilityReduceTransparency) private var solid
+
   var body: some View {
     ZStack {
       StudioMat()
       VStack(spacing: 0) {
         top
         Divider()
-        ZStack {
-          Color.clear
-          PlayerPane(player: model.player)
-            .aspectRatio(model.size, contentMode: .fit)
-            .overlay { MaskDrawing(tool: model.tool, add: model.addMask) }
-            .clipShape(Rectangle()).shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-            .padding(20)
+        GeometryReader { stageGeo in
+          HStack(spacing: 0) {
+            inspectorRail
+            if inspectorOpen {
+              Divider()
+              StudioInspectorPanel(model: model, tab: activeTab)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+            Divider()
+            ZStack {
+              Color.clear
+              let normRect = model.edits.frameStyle.normalizedContentRect(for: model.size)
+              PlayerPane(player: model.player)
+                .aspectRatio(model.outputSize, contentMode: .fit)
+                .overlay {
+                  GeometryReader { frameGeo in
+                    MaskDrawing(tool: model.tool, add: model.addMask)
+                      .frame(
+                        width: frameGeo.size.width * normRect.width,
+                        height: frameGeo.size.height * normRect.height
+                      )
+                      .offset(
+                        x: frameGeo.size.width * normRect.minX,
+                        y: frameGeo.size.height * normRect.minY)
+                  }
+                }
+                .clipShape(Rectangle()).shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .padding(20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+          .onAppear {
+            if !initializedInspector {
+              initializedInspector = true
+              inspectorOpen = stageGeo.size.width >= 940
+            }
+          }
+          .onChange(of: stageGeo.size.width) { _, width in
+            if !userToggledInspector {
+              inspectorOpen = width >= 940
+            }
+          }
         }
         Divider()
-        VStack(spacing: 11) {
+        VStack(spacing: 8) {
           transport
           Timeline(model: model)
           cuts
@@ -469,6 +1239,9 @@ struct StudioView: View {
             if !model.notice.isEmpty {
               Label(model.notice, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange).lineLimit(2).help(model.notice)
+            } else if !model.statusToast.isEmpty {
+              Label(model.statusToast, systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
             } else {
               Label(hint, systemImage: model.tool == .watch ? "info.circle" : model.tool.icon)
                 .foregroundStyle(.secondary)
@@ -480,15 +1253,18 @@ struct StudioView: View {
                 review = gap
               } label: {
                 Label(tr("查看原画并补码", "Review and repair"), systemImage: "viewfinder")
-              }.help(tr("仅在复核窗口显示这一段的原始目标，其他打码仍然有效", "Show this target only in the review window. Other masks stay active."))
+              }.help(
+                tr(
+                  "仅在复核窗口显示这一段的原始目标，其他打码仍然有效",
+                  "Show this target only in the review window. Other masks stay active."))
             }
             if model.saved {
               Label(tr("已导出", "Exported"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
           }.font(.callout).frame(minHeight: 18)
-        }.padding(.horizontal, 26).padding(.vertical, 15).panelSurface()
-      }.disabled(model.busy)
-      if model.busy {
+        }.padding(.horizontal, 24).padding(.vertical, 12).panelSurface()
+      }.disabled(model.showModal)
+      if model.showModal {
         Color(nsColor: .windowBackgroundColor).opacity(0.95)
         VStack(spacing: 16) {
           Text(model.job).font(.headline)
@@ -501,25 +1277,90 @@ struct StudioView: View {
         TrackingReview(model: model, gap: gap)
       }
   }
+
+  private var inspectorRail: some View {
+    VStack(spacing: 6) {
+      ForEach(StudioInspectorTab.allCases) { tab in
+        let active = inspectorOpen && activeTab == tab
+        Button {
+          userToggledInspector = true
+          withAnimation(.easeInOut(duration: 0.16)) {
+            if activeTab == tab {
+              inspectorOpen.toggle()
+            } else {
+              activeTab = tab
+              inspectorOpen = true
+            }
+          }
+        } label: {
+          VStack(spacing: 3) {
+            Image(systemName: tab.icon).font(.system(size: 14, weight: .medium))
+            Text(tab.title).font(.system(size: 9.5, weight: .medium))
+          }
+          .foregroundStyle(active ? irisInk : .secondary)
+          .frame(width: 36, height: 42)
+          .background(active ? irisInk.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(tab.title)
+      }
+      Spacer()
+    }
+    .padding(.vertical, 10)
+    .frame(width: 44)
+    .panelSurface()
+  }
+
   private var top: some View {
     ZStack {
       HStack(spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
-          Text(tr("录屏剪辑", "Video Editor")).font(.headline)
-          Text("\(Int(model.size.width)) × \(Int(model.size.height))")
+          Text(model.title).font(.headline).lineLimit(1).truncationMode(.middle)
+          Text("\(Int(model.outputSize.width)) × \(Int(model.outputSize.height))")
             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }
+        }.frame(maxWidth: 200, alignment: .leading)
         Spacer()
         KeyButton(icon: "arrow.uturn.backward", title: tr("撤销剪辑  ⌘Z", "Undo edit  ⌘Z")) { model.undo() }
           .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
         KeyButton(icon: "arrow.uturn.forward", title: tr("重做剪辑  ⇧⌘Z", "Redo edit  ⇧⌘Z")) { model.redo() }
           .disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.shift, .command])
-        Button {
-          model.export()
-        } label: {
-          Label(tr("导出 MP4", "Export MP4"), systemImage: "square.and.arrow.up")
-            .fontWeight(.semibold).padding(.horizontal, 5)
-        }.keyboardShortcut("s", modifiers: .command).controlSize(.large).mainAction()
+        HStack(spacing: 4) {
+          Button {
+            model.export(resolution: .original)
+          } label: {
+            Label(tr("导出 MP4", "Export MP4"), systemImage: "square.and.arrow.up")
+              .fontWeight(.semibold).padding(.horizontal, 5)
+          }
+          .keyboardShortcut("s", modifiers: .command)
+          .controlSize(.large)
+          .mainAction()
+
+          Menu {
+            Section(tr("导出 MP4", "Export MP4")) {
+              ForEach(ExportResolution.allCases) { res in
+                Button(tr("MP4 · ", "MP4 · ") + res.title) { model.export(resolution: res) }
+              }
+            }
+            Section(tr("导出 GIF", "Export GIF")) {
+              ForEach(GIFPreset.allCases, id: \.self) { preset in
+                Button("GIF · \(preset.title)") { model.exportGIF(preset: preset) }
+              }
+            }
+            Divider()
+            Button(tr("复制 MP4 到剪贴板", "Copy MP4 to Clipboard")) { model.copyToClipboard(asGIF: false) }
+            Button(tr("复制 GIF 到剪贴板", "Copy GIF to Clipboard")) { model.copyToClipboard(asGIF: true) }
+          } label: {
+            Image(systemName: "chevron.down")
+              .font(.system(size: 11, weight: .semibold))
+              .frame(width: 24, height: 28)
+          }
+          .menuStyle(.borderlessButton)
+          .menuIndicator(.hidden)
+          .frame(width: 26, height: 32)
+          .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+          .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.10)))
+          .help(tr("更多导出格式与剪贴板复制", "More export formats & copy to clipboard"))
+        }
       }.padding(.leading, 94).padding(.trailing, 22)
       ShieldPicker(
         selection: Binding(get: { model.tool }, set: { model.choose($0) }), includePlayback: true)
@@ -555,7 +1396,8 @@ struct StudioView: View {
             .foregroundStyle(.white).frame(width: 32, height: 32)
             .background(iris, in: Circle())
         }.buttonStyle(PressFeedback()).keyboardShortcut(.space, modifiers: [])
-          .accessibilityLabel(model.playing ? tr("暂停播放", "Pause") : tr("播放", "Play")).help(tr("播放或暂停  空格", "Play or pause  Space"))
+          .accessibilityLabel(model.playing ? tr("暂停播放", "Pause") : tr("播放", "Play"))
+          .help(tr("播放或暂停  空格", "Play or pause  Space"))
         KeyButton(icon: "forward.frame", title: tr("向后一帧  →", "Next frame  →")) {
           model.seek(model.time + 1 / Double(model.take.fps))
         }.keyboardShortcut(.rightArrow, modifiers: [])
@@ -579,41 +1421,67 @@ struct StudioView: View {
     }.buttonStyle(PressFeedback()).help(on ? tr("点击移除", "Click to remove") + kind.title : tr("点击保留", "Click to keep") + kind.title)
       .accessibilityValue(on ? tr("开启", "On") : tr("已静音", "Muted"))
   }
+
   private var cuts: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 8) {
       Image(systemName: "selection.pin.in.out").foregroundStyle(irisInk)
       Text(timeLabel(model.lower, decimal: true) + " – " + timeLabel(model.upper, decimal: true))
         .monospacedDigit().font(.callout.weight(.medium))
       Divider().frame(height: 16)
-      Button(tr("设为起点", "Set start")) { model.lower = min(model.time, max(0, model.upper - 0.04)) }
+      Button(tr("起点", "In")) { model.lower = min(model.time, max(0, model.upper - 0.04)) }
         .keyboardShortcut("i", modifiers: []).help(tr("设为起点  I", "Set start  I"))
-      Button(tr("设为终点", "Set end")) {
+      Button(tr("终点", "Out")) {
         model.upper = max(model.time, min(model.duration, model.lower + 0.04))
       }.keyboardShortcut("o", modifiers: []).help(tr("设为终点  O", "Set end  O"))
-      Button(tr("全选", "Select All")) {
+      Button(tr("全选", "All")) {
         model.lower = 0
         model.upper = model.duration
       }
-      Spacer()
+      Button {
+        model.splitAtPlayhead()
+      } label: {
+        Label(tr("分割", "Split"), systemImage: "square.split.2x1")
+      }
+      .disabled(!model.canSplit)
+      .keyboardShortcut("b", modifiers: .command)
+      .help(tr("在播放头处分割片段  ⌘B", "Split clip at playhead  ⌘B"))
+
+      Spacer(minLength: 4)
+
+      HStack(spacing: 4) {
+        Image(systemName: "minus.magnifyingglass").font(.caption2).foregroundStyle(.secondary)
+        Slider(value: $model.timelineZoom, in: 1.0...6.0)
+          .frame(width: 68)
+          .controlSize(.mini)
+          .help(tr("缩放时间轴", "Zoom timeline"))
+        Image(systemName: "plus.magnifyingglass").font(.caption2).foregroundStyle(.secondary)
+      }
+
+      Divider().frame(height: 16)
+
       Button {
         model.cut(keep: true)
       } label: {
-        Label(tr("保留选段", "Keep range"), systemImage: "crop")
+        Label(tr("保留选段", "Keep"), systemImage: "crop")
       }.disabled(!model.canKeep).help(tr("选段需至少 0.1 秒", "Select at least 0.1 seconds"))
       Button {
         model.cut(keep: false)
       } label: {
-        Label(tr("删除选段", "Delete range"), systemImage: "scissors")
+        Label(tr("删除选段", "Cut"), systemImage: "scissors")
       }.disabled(!model.canDelete).help(tr("删除后需至少保留 0.1 秒", "Keep at least 0.1 seconds after deletion"))
     }.tint(.primary)
   }
+
   var hint: String {
     switch model.tool {
-    case .fixed: return tr("拖动框选敏感信息。固定打码会覆盖整条时间线。", "Drag over sensitive information. Fixed masks cover the full timeline.")
-    case .follow: return tr("在首帧框选目标。暂时找不到时会继续搜索，并标出需要复核的片段。", "Select a target on the first frame. Tracking keeps searching and flags uncertain ranges for review.")
+    case .fixed:
+      return tr("拖动框选敏感信息。固定打码会覆盖整条时间线。", "Drag over sensitive information. Fixed masks cover the full timeline.")
+    case .follow:
+      return tr("在首帧框选目标。暂时找不到时会继续搜索，并标出需要复核的片段。", "Select a target on the first frame. Tracking keeps searching and flags uncertain ranges for review.")
     case .watch:
       return model.edits.tracks.isEmpty
-        ? tr("拖动两端选择片段，点击时间轴定位。关闭后清理临时录屏。", "Drag the ends to select a range. Click to seek. Closing removes temporary footage.") : tr("请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。", "Review tracking carefully, especially around overlaps, cuts and obstructions.")
+        ? tr("拖动两端选择片段，⌘B 分割片段，左侧可调背景与变速。", "Drag ends to trim, ⌘B to split, use the left rail for background & speed.")
+        : tr("请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。", "Review tracking carefully, especially around overlaps, cuts and obstructions.")
     }
   }
 }

@@ -869,6 +869,33 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
       }
     }
   }
+
+  func openExternalVideo(url: URL, on screen: NSScreen? = nil) {
+    guard phase == .idle, !owner.busy else {
+      bringForward()
+      return
+    }
+    let display = screen ?? owner.currentScreen
+    owner.busy = true
+    phase = .authorizing
+    owner.feedback(tr("正在导入视频…", "Importing video…"))
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer { self.owner.busy = false }
+      do {
+        let take = try await FilmTake.importExternal(url)
+        let model = try await StudioModel.create(take, title: url.lastPathComponent)
+        self.studio = model
+        self.phase = .review
+        self.show(
+          StudioView(model: model), title: url.lastPathComponent, screen: display,
+          preferred: CGSize(width: 1180, height: 800), minimum: CGSize(width: 856, height: 590))
+      } catch {
+        self.reset()
+        self.owner.report(error)
+      }
+    }
+  }
   private func showControls(_ target: CaptureTarget) {
     showLiveSelection()
     let visible = target.screen.visibleFrame

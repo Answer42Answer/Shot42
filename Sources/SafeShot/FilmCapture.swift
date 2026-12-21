@@ -104,6 +104,29 @@ struct FilmTake {
   let warnings: [String]
   let fps: Int
   let shields: Int
+
+  /// Import an external `.mp4` or `.mov` file into an isolated `MovieWorkspace`
+  /// so it can be edited in `StudioView` without modifying the original file.
+  static func importExternal(_ url: URL) async throws -> FilmTake {
+    let ext = url.pathExtension.lowercased()
+    let safeExt = (ext == "mp4" || ext == "m4v" || ext == "mov") ? ext : "mov"
+    let workspace = try MovieWorkspace(sourceName: "import.\(safeExt)")
+    try FileManager.default.copyItem(at: url, to: workspace.source)
+    let asset = AVURLAsset(url: workspace.source)
+    guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+      throw FilmError(tr("无法读取视频画面，请确认文件格式为 MP4 或 MOV。", "Could not read video frames. Make sure the file is MP4 or MOV."))
+    }
+    let duration = try await videoTrack.load(.timeRange).duration.seconds
+    guard duration.isFinite, duration >= 0.1 else {
+      throw FilmError(tr("视频时长过短，无法编辑。", "Video is too short to edit."))
+    }
+    let nominal = try await videoTrack.load(.nominalFrameRate)
+    let fps = max(15, min(120, Int(nominal.rounded())))
+    let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+    let audio: [FilmAudio] =
+      audioTracks.isEmpty ? [] : [FilmAudio(kind: .system, url: workspace.source, offset: 0)]
+    return FilmTake(workspace: workspace, audio: audio, warnings: [], fps: fps, shields: 0)
+  }
 }
 func filmTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 60000) }
 func hostSeconds() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }

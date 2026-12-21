@@ -22,10 +22,10 @@
 <key>SUEnableSystemProfiling</key><false/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleDocumentTypes</key><array><dict>
-<key>CFBundleTypeName</key><string>图片</string>
+<key>CFBundleTypeName</key><string>图片与视频</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSHandlerRank</key><string>Alternate</string>
-<key>LSItemContentTypes</key><array><string>public.png</string><string>public.jpeg</string><string>public.tiff</string><string>public.heic</string></array>
+<key>LSItemContentTypes</key><array><string>public.png</string><string>public.jpeg</string><string>public.tiff</string><string>public.heic</string><string>public.mpeg-4</string><string>com.apple.quicktime-movie</string><string>com.apple.m4v-video</string></array>
 </dict></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
