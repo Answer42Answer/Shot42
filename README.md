@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.18/Shot42-0.4.18-macOS-arm64.dmg"><img src="Docs/Readme/download-en.svg" width="216" height="44" alt="Download Shot42 0.4.18 for Mac (DMG)"></a>
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.19/Shot42-0.4.19-macOS-arm64.dmg"><img src="Docs/Readme/download-en.svg" width="216" height="44" alt="Download Shot42 0.4.19 for Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.18">v0.4.18 preview &amp; release notes</a> &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; macOS 14+ &nbsp;·&nbsp; English &amp; 简体中文
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.19">v0.4.19 &amp; release notes</a> &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; macOS 14+ &nbsp;·&nbsp; English &amp; 简体中文
 </p>
 
 ## Install on Mac
@@ -40,7 +40,7 @@ Prefer the DMG? Use the download button above, drag **Shot42** to **Applications
 
 In **Settings → About**, turn on **Automatically check for updates daily** if you want reminders. Daily checks are off by default. You decide when to install.
 
-**If a check stalls on 0.4.3**, install the [latest DMG](https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.18/Shot42-0.4.18-macOS-arm64.dmg) once. From 0.4.4, manual checks try a second address after five seconds without a response. If the check fails, the dialog shows the host and error details. On managed networks, share these with IT.
+**If a check stalls on 0.4.3**, install the [latest DMG](https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.19/Shot42-0.4.19-macOS-arm64.dmg) once. From 0.4.4, manual checks try a second address after five seconds without a response. If the check fails, the dialog shows the host and error details. On managed networks, share these with IT.
 
 **On 0.4.2 or earlier?** Quit the old app and install 0.4.3 or later once using the DMG. Future updates are available in the app.
 
@@ -53,7 +53,7 @@ Allow screen recording when prompted. Microphone access is only needed for narra
 
 </details>
 
-This public preview is ad hoc signed and hasn’t been notarized by Apple. macOS may block first launch or ask for permissions again after an update. [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445)
+Signed with a Developer ID certificate and notarized by Apple. Screen recording, microphone, and camera permissions carry over across updates.
 
 ## Share a flight number without the passenger’s name
 

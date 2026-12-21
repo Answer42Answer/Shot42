@@ -13,8 +13,11 @@ guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &code) == errSecSu
   let options = signature[kSecCodeInfoFlags as String] as? UInt32,
   options & SecCodeSignatureFlags.runtime.rawValue != 0,
   let rights = signature[kSecCodeInfoEntitlementsDict as String] as? [String: Bool],
-  rights == ["com.apple.security.device.audio-input": true]
+  rights == [
+    "com.apple.security.device.audio-input": true,
+    "com.apple.security.device.camera": true,
+  ]
 else {
-  FileHandle.standardError.write(Data("强化运行时或音频输入授权校验失败。\n".utf8))
+  FileHandle.standardError.write(Data("强化运行时或音视频输入授权校验失败。\n".utf8))
   exit(1)
 }

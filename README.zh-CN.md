@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.18/Shot42-0.4.18-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.18 Mac 版（DMG）"></a>
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.19/Shot42-0.4.19-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.19 Mac 版（DMG）"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.18">v0.4.18 内测版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.19">v0.4.19 正式版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
 </p>
 
 ## 在 Mac 上安装
@@ -53,7 +53,7 @@ HOMEBREW_SHOT42_MIRROR=oss brew update && HOMEBREW_SHOT42_MIRROR=oss brew upgrad
 
 </details>
 
-公开预览版使用临时签名，未经 Apple 公证。macOS 可能阻止首次打开，升级后也可能需要重新授权。[查看 Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)
+安装包已使用 Developer ID 证书签名并通过 Apple 公证，首次打开不会触发未验证开发者拦截，后续更新自动继承屏幕录制、麦克风与摄像头权限。
 
 ## 把航班号发给朋友，遮住乘客姓名
 
