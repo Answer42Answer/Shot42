@@ -203,10 +203,13 @@ final class CanvasView: NSView {
   }
 
   var previewLayers: PreviewLayers? {
-    guard !marks.isEmpty, !marks.contains(where: { $0.tool == .mask }),
+    guard (!marks.isEmpty || controls.background.isActive),
+      !marks.contains(where: { $0.tool == .mask }),
       let image = try? selectionImage()
     else { return nil }
-    return PreviewLayers(image: image, scale: scale, marks: localMarks(marks), watermark: controls.watermark)
+    return PreviewLayers(
+      image: image, scale: scale, marks: localMarks(marks),
+      watermark: controls.watermark, background: controls.background)
   }
 
   func selectWindow(_ image: CGImage, source: ScrollSource) {
@@ -532,9 +535,12 @@ final class CanvasView: NSView {
     if selectedWindow != nil, let windowShot {
       return try SafeImage(
         source: windowShot.image, crop: CGRect(origin: .zero, size: crop.size),
-        scale: scale, marks: localMarks(marks), watermark: controls.watermark)
+        scale: scale, marks: localMarks(marks), watermark: controls.watermark,
+        background: controls.background)
     }
-    return try SafeImage(source: source, crop: crop, scale: scale, marks: marks, watermark: controls.watermark)
+    return try SafeImage(
+      source: source, crop: crop, scale: scale, marks: marks, watermark: controls.watermark,
+      background: controls.background)
   }
   func zoomTo(_ factor: CGFloat) {
     guard let scroller = enclosingScrollView else { return }
@@ -1341,6 +1347,8 @@ final class CanvasView: NSView {
       space = true
     } else if !hasControlMods && k == "e" {
       toggleOCR()
+    } else if !hasControlMods && !fixed && k == "b" {
+      output?(.studioBackground)
     } else if !hasControlMods, let t = Tool.matchingShortcut(k, keyCode: e.keyCode) {
       choose(t)
     } else if !locked || selection != nil, (123...126).contains(e.keyCode) {

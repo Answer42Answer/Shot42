@@ -1,11 +1,13 @@
 import SwiftUI
 
-enum Output { case capture, copy, save, pin, cancel, scroll }
+enum Output { case capture, copy, save, pin, cancel, scroll, studioBackground }
 
 final class Controls: ObservableObject {
   @Published var tool: Tool = .select
   @Published var watermark = Watermark.current { didSet { redraw?() } }
+  @Published var background = ImageBackgroundStyle() { didSet { backgroundChanged?() } }
   var redraw: (() -> Void)?
+  var backgroundChanged: (() -> Void)?
   @Published var color = 0
   @Published var size = 20
   @Published var curved = false
@@ -199,6 +201,15 @@ struct Toolbar: View {
       }
       .popover(isPresented: $c.ocrPresented, arrowEdge: .bottom) {
         OCRPopoverView(c: c)
+      }
+      if !c.editor {
+        KeyButton(
+          icon: "photo.artframe",
+          title: tr("背景美化与窗口编辑  B", "Background & Studio Window  B"),
+          selected: c.background.isActive, compact: c.compact
+        ) {
+          c.action?(.studioBackground)
+        }
       }
       KeyButton(icon: "seal", title: tr("水印", "Watermark"), selected: c.watermark.enabled, compact: c.compact) {
         stampPanel.toggle()

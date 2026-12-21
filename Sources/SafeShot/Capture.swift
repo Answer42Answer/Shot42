@@ -341,6 +341,25 @@ final class ShotPanel: NSPanel {
     acceptsMouseMovedEvents = true
     setFrame(frame, display: false)
   }
+  init(windowedFrame frame: CGRect, minSize: CGSize, floating: Bool = false) {
+    super.init(
+      contentRect: frame,
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered, defer: false)
+    isReleasedWhenClosed = false
+    titlebarAppearsTransparent = true
+    titleVisibility = .hidden
+    isOpaque = true
+    backgroundColor = stageNS
+    hasShadow = true
+    hidesOnDeactivate = false
+    becomesKeyOnlyIfNeeded = false
+    level = floating ? .floating : .normal
+    collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    acceptsMouseMovedEvents = true
+    self.minSize = minSize
+    setFrame(frame, display: false)
+  }
 }
 
 enum StitchStep: Equatable {

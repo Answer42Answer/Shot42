@@ -81,7 +81,7 @@ struct SelectionLayout {
   let tools: CGRect
 
   init(crop: CGRect, bounds: CGRect, expanded: Bool, flipped: Bool) {
-    let width = min(EditorLayout.toolWidth, bounds.width)
+    let width = min(620, bounds.width)
     let height = expanded ? EditorLayout.expandedHeight : 70
     let x = min(bounds.maxX - width, max(bounds.minX, floor(crop.midX - width / 2)))
     let gap: CGFloat = 8
@@ -317,6 +317,7 @@ struct PreviewLayers {
   let scale: CGFloat
   let marks: [Mark]
   var watermark: Watermark? = nil
+  var background: ImageBackgroundStyle = ImageBackgroundStyle()
 }
 
 final class CenterClipView: NSClipView {

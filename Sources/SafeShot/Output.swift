@@ -26,11 +26,19 @@ struct SafeImage {
   let image: CGImage
   let png: Data
   let stampLayers: PreviewLayers?
-  init(source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark], watermark: Watermark = Watermark()) throws {
+  init(
+    source: CGImage, crop: CGRect, scale: CGFloat, marks: [Mark],
+    watermark: Watermark = Watermark(),
+    background: ImageBackgroundStyle = ImageBackgroundStyle()
+  ) throws {
     let flat = try Raster.render(source, crop: crop, scale: scale, marks: marks)
-    let image = try watermark.apply(flat)
-    // Only keep the already-redacted pixels when a stamp needs to remain editable.
-    stampLayers = watermark.enabled ? PreviewLayers(image: flat, scale: scale, marks: [], watermark: watermark) : nil
+    let framed = try ImageBackgroundRenderer.apply(background, to: flat, scale: scale)
+    let image = try watermark.apply(framed)
+    // Only keep the already-redacted pixels when a stamp or background needs to remain editable.
+    stampLayers =
+      (watermark.enabled || background.isActive)
+      ? PreviewLayers(image: flat, scale: scale, marks: [], watermark: watermark, background: background)
+      : nil
     self.image = image
     self.png = try Raster.png(image)
   }

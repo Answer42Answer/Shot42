@@ -828,6 +828,21 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           source: target)
         return
       }
+      if action == .studioBackground {
+        do {
+          let first = try c.selectionImage()
+          let transferred = c.previewLayers ?? PreviewLayers(
+            image: first, scale: c.scale, marks: [], watermark: c.controls.watermark,
+            background: c.controls.background)
+          let display = c.window?.screen
+          let scrollSrc = c.selectedWindow ?? region?(c.crop)
+          self.closeCapture()
+          self.showEditor(
+            first, on: display, layers: transferred, source: scrollSrc, freshCapture: true,
+            openBackground: true)
+        } catch { self.report(error) }
+        return
+      }
       if action == .scroll {
         guard c.canStartScroll else {
           if c.fixed { self.feedback(tr("请先撤销标注", "Undo the annotations first")) } else { NSSound.beep() }
@@ -896,7 +911,8 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
   private func showEditor(
     _ image: CGImage, on target: NSScreen?, layers: PreviewLayers? = nil,
-    fromPin id: UUID? = nil, source: ScrollSource? = nil, freshCapture: Bool = false
+    fromPin id: UUID? = nil, source: ScrollSource? = nil, freshCapture: Bool = false,
+    openBackground: Bool = false
   ) {
     guard image.height > 0, image.width <= Raster.limit / image.height else {
       report(ShotError.large)
@@ -904,23 +920,23 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     let display =
       target.flatMap { screen in NSScreen.screens.first { $0 == screen } } ?? currentScreen
-    let screen = display.visibleFrame
     let scale = layers?.scale ?? display.backingScaleFactor
     let canvas = CanvasView(layers?.image ?? image, scale: scale, fixed: true)
     canvas.freshCapture = freshCapture
     canvas.controls.editingPin = id != nil
     canvas.controls.scroll = source != nil && canvas.canStartScroll
-    let layout = EditorLayout(
-      image: canvas.bounds.size, available: screen, displayScale: display.backingScaleFactor,
-      anchor: nil)
     if let layers {
       canvas.restore(layers.marks)
       canvas.controls.watermark = layers.watermark ?? Watermark()
+      canvas.controls.background = layers.background
     } else if id != nil {
       canvas.controls.watermark = Watermark()
     }
     connect(canvas, source: source)
-    let w = layout.makePanel(for: canvas)
+    let w = ImageStudioLayout.makeWindow(
+      for: canvas, on: display,
+      initialSidebarOpen: openBackground || canvas.controls.background.isActive || id == nil,
+      floating: id != nil)
     w.delegate = self
     w.escape = { [weak self, weak w] in
       guard let w, self?.editor === w else { return }

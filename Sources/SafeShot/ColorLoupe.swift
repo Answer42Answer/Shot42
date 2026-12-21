@@ -54,87 +54,7 @@ struct PixelColorSample: Equatable {
   }
 
   static func classifyName(r: UInt8, g: UInt8, b: UInt8) -> String {
-    if r >= 250 && g >= 250 && b >= 250 { return tr("纯白", "Pure White") }
-    if r <= 8 && g <= 8 && b <= 8 { return tr("纯黑", "Pure Black") }
-
-    let rf = Double(r) / 255.0
-    let gf = Double(g) / 255.0
-    let bf = Double(b) / 255.0
-    let maxC = max(rf, max(gf, bf))
-    let minC = min(rf, min(gf, bf))
-    let delta = maxC - minC
-    let v = maxC
-    let s = maxC == 0 ? 0 : delta / maxC
-    let l = 0.5 * (maxC + minC)
-
-    if s < 0.08 || (v < 0.15 && s < 0.22) || (l > 0.93 && s < 0.14) {
-      if v >= 0.92 { return tr("近白", "Off-White") }
-      if v >= 0.74 { return tr("浅灰", "Light Gray") }
-      if v >= 0.45 { return tr("中灰", "Gray") }
-      if v >= 0.18 { return tr("深灰", "Dark Gray") }
-      return tr("炭黑", "Charcoal")
-    }
-
-    var h: Double = 0
-    if delta > 0 {
-      if maxC == rf {
-        h = 60.0 * (((gf - bf) / delta).truncatingRemainder(dividingBy: 6.0))
-      } else if maxC == gf {
-        h = 60.0 * (((bf - rf) / delta) + 2.0)
-      } else {
-        h = 60.0 * (((rf - gf) / delta) + 4.0)
-      }
-      if h < 0 { h += 360.0 }
-    }
-
-    if h >= 14 && h < 48 && l > 0.78 && s < 0.34 {
-      return tr("米色", "Beige")
-    }
-    if (h >= 324 && h < 352 && l >= 0.56 && v >= 0.75)
-      || ((h >= 352 || h < 14) && l >= 0.68 && v >= 0.80 && s < 0.68)
-    {
-      return tr("粉色", "Pink")
-    }
-    if h >= 14 && h < 44 && v < 0.62 && s >= 0.20 {
-      return tr("棕色", "Brown")
-    }
-
-    switch h {
-    case 346..<360, 0..<11:
-      return v < 0.45 ? tr("深红", "Dark Red") : tr("红色", "Red")
-    case 11..<22:
-      return v < 0.52 ? tr("棕红", "Rust") : tr("珊瑚红", "Coral")
-    case 22..<42:
-      return tr("橙色", "Orange")
-    case 42..<54:
-      return v < 0.55 ? tr("橄榄棕", "Olive Brown") : tr("琥珀黄", "Amber")
-    case 54..<70:
-      return v < 0.55 ? tr("橄榄绿", "Olive") : tr("黄色", "Yellow")
-    case 70..<96:
-      return tr("黄绿", "Lime")
-    case 96..<152:
-      if v < 0.45 { return tr("深绿", "Dark Green") }
-      if l > 0.72 && s < 0.45 { return tr("浅绿", "Light Green") }
-      return tr("绿色", "Green")
-    case 152..<174:
-      return tr("薄荷绿", "Mint")
-    case 174..<198:
-      return v < 0.50 ? tr("青绿", "Teal") : tr("青色", "Cyan")
-    case 198..<218:
-      return l > 0.58 ? tr("天蓝", "Sky Blue") : tr("蓝青", "Cerulean")
-    case 218..<248:
-      if v < 0.45 { return tr("深蓝", "Navy") }
-      if l > 0.74 && s < 0.45 { return tr("浅蓝", "Light Blue") }
-      return tr("蓝色", "Blue")
-    case 248..<272:
-      return tr("靛蓝", "Indigo")
-    case 272..<304:
-      return l > 0.74 && s < 0.45 ? tr("淡紫", "Lavender") : tr("紫色", "Purple")
-    case 304..<332:
-      return tr("品红", "Magenta")
-    default:
-      return l >= 0.64 ? tr("粉色", "Pink") : tr("玫红", "Rose")
-    }
+    ColorPaletteNames.classify(r: r, g: g, b: b)
   }
 }
 
@@ -350,17 +270,35 @@ enum ColorLoupe {
     swatchPath.lineWidth = 1
     swatchPath.stroke()
 
-    let nameAttrs: [NSAttributedString.Key: Any] = [
-      .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-      .foregroundColor: NSColor.white,
-    ]
     let coordAttrs: [NSAttributedString.Key: Any] = [
       .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
       .foregroundColor: NSColor.white.withAlphaComponent(0.54),
     ]
     let coordSize = (sample.coordinateString as NSString).size(withAttributes: coordAttrs)
-    (sample.colorName as NSString).draw(
-      at: CGPoint(x: swatchRect.maxX + 6, y: hudTop + 8), withAttributes: nameAttrs)
+    let availNameWidth = max(48, hudRight - coordSize.width - (swatchRect.maxX + 10))
+    let para = NSMutableParagraphStyle()
+    para.lineBreakMode = .byTruncatingTail
+    var chosenFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    let colorStr = sample.colorName as NSString
+    if colorStr.size(withAttributes: [.font: chosenFont]).width > availNameWidth {
+      chosenFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+    }
+    if colorStr.size(withAttributes: [.font: chosenFont]).width > availNameWidth {
+      chosenFont = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+    }
+    let nameAttrs: [NSAttributedString.Key: Any] = [
+      .font: chosenFont,
+      .foregroundColor: NSColor.white,
+      .paragraphStyle: para,
+    ]
+    let nameSize = colorStr.size(withAttributes: nameAttrs)
+    colorStr.draw(
+      in: CGRect(
+        x: swatchRect.maxX + 6,
+        y: hudTop + 9 + floor((14 - nameSize.height) / 2),
+        width: availNameWidth,
+        height: ceil(nameSize.height) + 1),
+      withAttributes: nameAttrs)
     (sample.coordinateString as NSString).draw(
       at: CGPoint(x: hudRight - coordSize.width, y: hudTop + 10), withAttributes: coordAttrs)
 
