@@ -64,4 +64,33 @@ final class SoftwareUpdateTests: XCTestCase {
     XCTAssertFalse(result.canTryAlternate)
     XCTAssertEqual(result.code, "Sparkle 2001")
   }
+
+  func testValidatedBrowserDownloadURLAcceptsOfficialReleaseAndRejectsUntrustedHosts() {
+    let valid = URL(
+      string:
+        "https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.15/Shot42-0.4.15-macOS-arm64.dmg"
+    )!
+    XCTAssertEqual(SoftwareUpdates.validatedBrowserDownloadURL(valid), valid)
+    XCTAssertEqual(SoftwareUpdates.validatedBrowserDownloadURL(nil), ShotBrand.releasesURL)
+    XCTAssertEqual(
+      SoftwareUpdates.validatedBrowserDownloadURL(
+        URL(string: "http://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.15/a.dmg")),
+      ShotBrand.releasesURL)
+    XCTAssertEqual(
+      SoftwareUpdates.validatedBrowserDownloadURL(
+        URL(string: "https://evil.example.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.15/a.dmg")),
+      ShotBrand.releasesURL)
+    XCTAssertEqual(
+      SoftwareUpdates.validatedBrowserDownloadURL(
+        URL(string: "https://github.com/other/repo/releases/download/v1.0.0/a.dmg")),
+      ShotBrand.releasesURL)
+  }
+
+  func testUserCancellationDetection() {
+    XCTAssertTrue(SoftwareUpdates.isUserCancelled(CocoaError(.userCancelled)))
+    XCTAssertTrue(SoftwareUpdates.isUserCancelled(URLError(.cancelled)))
+    XCTAssertTrue(SoftwareUpdates.isUserCancelled(wrap(URLError(.cancelled))))
+    XCTAssertFalse(SoftwareUpdates.isUserCancelled(wrap(URLError(.networkConnectionLost))))
+    XCTAssertFalse(SoftwareUpdates.isUserCancelled(wrap(URLError(.timedOut))))
+  }
 }

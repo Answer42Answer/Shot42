@@ -14,6 +14,8 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
   private var deadline: Task<Void, Never>?
   private var pendingFailure: UpdateCheckFailure?
   private var firstFailure: UpdateCheckFailure?
+  private var latestDownloadURL: URL?
+  private var pendingDownloadFailure: (failure: UpdateCheckFailure, url: URL)?
   private let primary = Bundle.main.infoDictionary?["SUFeedURL"] as? String
   private let alternate = Bundle.main.infoDictionary?["Shot42AlternateFeedURL"] as? String
   private var hasActiveWork: () -> Bool = { false }
@@ -88,16 +90,75 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
     endCheck()
   }
 
-  fileprivate func handleCheckError(_ error: Error) -> Bool {
-    guard deadline != nil else { return false }
-    deadline?.cancel()
-    pendingFailure = .classify(error)
+  nonisolated static func validatedBrowserDownloadURL(_ candidate: URL?) -> URL {
+    guard let candidate,
+      candidate.scheme?.lowercased() == "https",
+      candidate.host?.lowercased() == "github.com",
+      candidate.path.hasPrefix("/Answer42Answer/homebrew-shot42/releases/")
+    else {
+      return ShotBrand.releasesURL
+    }
+    return candidate
+  }
+
+  nonisolated static func isUserCancelled(_ error: Error) -> Bool {
+    var cause: NSError? = error as NSError
+    for _ in 0..<8 {
+      guard let current = cause else { break }
+      if current.domain == NSCocoaErrorDomain && current.code == NSUserCancelledError {
+        return true
+      }
+      if current.domain == NSURLErrorDomain && current.code == URLError.cancelled.rawValue {
+        return true
+      }
+      if current.domain == SUSparkleErrorDomain,
+        current.code == Int(SUError.installationCanceledError.rawValue)
+      {
+        return true
+      }
+      cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+  }
+
+  fileprivate func handleUpdaterError(_ error: Error) -> Bool {
+    if deadline != nil {
+      deadline?.cancel()
+      deadline = nil
+      pendingFailure = .classify(error)
+      return true
+    }
+    if Self.isUserCancelled(error) { return false }
+    let classified = UpdateCheckFailure.classify(error)
+    guard classified.kind != .invalidFeed else { return false }
+    pendingDownloadFailure = (classified, Self.validatedBrowserDownloadURL(latestDownloadURL))
     return true
   }
 
   func updater(
     _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?
   ) {
+    if let dl = pendingDownloadFailure {
+      pendingDownloadFailure = nil
+      endCheck()
+      let alert = NSAlert()
+      alert.messageText = tr("下载更新包失败", "Failed to Download Update")
+      alert.informativeText =
+        tr(
+          "连接安装包服务器（release-assets.githubusercontent.com）中断或超时。你可以立即重试，或直接调用浏览器下载最新版 DMG 拖入「应用程序」完成更新。",
+          "Connection to the release asset server was interrupted or timed out. You can retry now, or download the latest DMG in your browser and drag Shot42 to Applications."
+        ) + "\n\n" + dl.failure.code
+      alert.addButton(withTitle: tr("重试", "Retry"))
+      alert.addButton(withTitle: tr("调用浏览器下载", "Download in Browser"))
+      alert.addButton(withTitle: tr("取消", "Cancel"))
+      switch alert.runModal() {
+      case .alertFirstButtonReturn: check()
+      case .alertSecondButtonReturn: NSWorkspace.shared.open(dl.url)
+      default: break
+      }
+      return
+    }
+
     let issue = pendingFailure
     let previous = firstFailure
     endCheck()
@@ -122,8 +183,18 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
     alert.messageText = issue.message
     alert.informativeText = issue.advice + "\n\n" + details.joined(separator: "\n")
     alert.addButton(withTitle: tr("重新检查", "Try Again"))
-    alert.addButton(withTitle: tr("取消", "Cancel"))
-    if alert.runModal() == .alertFirstButtonReturn { check() }
+    if issue.kind != .invalidFeed {
+      alert.addButton(withTitle: tr("调用浏览器下载", "Download in Browser"))
+      alert.addButton(withTitle: tr("取消", "Cancel"))
+      switch alert.runModal() {
+      case .alertFirstButtonReturn: check()
+      case .alertSecondButtonReturn: NSWorkspace.shared.open(ShotBrand.releasesURL)
+      default: break
+      }
+    } else {
+      alert.addButton(withTitle: tr("取消", "Cancel"))
+      if alert.runModal() == .alertFirstButtonReturn { check() }
+    }
   }
 
   // Don't present a scheduled update over a capture or a recording. A manual
@@ -140,6 +211,7 @@ final class SoftwareUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
     _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
   ) {
     availableVersion = update.displayVersionString
+    latestDownloadURL = update.fileURL
   }
 
   func standardUserDriverWillFinishUpdateSession() {
@@ -161,7 +233,7 @@ private final class UpdateUserDriver: SPUStandardUserDriver {
   }
 
   override func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
-    if owner?.handleCheckError(error) == true {
+    if owner?.handleUpdaterError(error) == true {
       acknowledgement()
     } else {
       super.showUpdaterError(error, acknowledgement: acknowledgement)

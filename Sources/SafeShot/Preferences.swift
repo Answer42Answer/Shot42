@@ -541,6 +541,39 @@ struct Preferences: View {
           .toggleStyle(.switch).controlSize(.small)
         Text(tr("由你确认后再下载和重启安装。", "You decide when to download and restart to install."))
           .font(.caption).foregroundStyle(.secondary)
+        Divider().frame(maxWidth: 420).padding(.vertical, 6)
+        VStack(spacing: 8) {
+          Label(
+            tr("开源项目 · Answer42Answer/Shot42", "Open Source · Answer42Answer/Shot42"),
+            systemImage: "chevron.left.forwardslash.chevron.right"
+          )
+          .font(.callout.weight(.semibold))
+          Text(
+            tr(
+              "Shot42 已在 GitHub 开源。如果觉得顺手，欢迎去点一颗 ⭐️ Star 支持，也欢迎提 Issue 或建议一起打磨体验！",
+              "Shot42 is open source on GitHub. If you enjoy using it, please give us a ⭐️ Star and share issues or ideas!"
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .frame(maxWidth: 420)
+          HStack(spacing: 10) {
+            Button {
+              NSWorkspace.shared.open(ShotBrand.githubURL)
+            } label: {
+              Label(tr("GitHub 仓库主页", "Star on GitHub"), systemImage: "star.fill")
+            }
+            .buttonStyle(.bordered)
+            Button {
+              NSWorkspace.shared.open(ShotBrand.releasesURL)
+            } label: {
+              Label(tr("下载最新版本", "Latest Releases"), systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(.bordered)
+          }
+        }
+        .padding(.vertical, 4)
         Text(tr("Answer42 · 答案42", "Answer42")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
       }.padding(24).frame(maxWidth: .infinity)
     }

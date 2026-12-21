@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 
 enum ShotBrand {
   static let name = "Shot42"
+  static let githubURL = URL(string: "https://github.com/Answer42Answer/Shot42")!
+  static let releasesURL = URL(
+    string: "https://github.com/Answer42Answer/homebrew-shot42/releases/latest")!
 
   // The menu bar uses a single-colour drawing with wider gaps at 18 pt.
   static let menuIcon: NSImage? = {

@@ -28,7 +28,7 @@
 
 ## 发布和复验
 
-源码仓库 `Answer42Answer/Shot42` 保持私有。独立的公开分发仓库 [Answer42Answer/homebrew-shot42](https://github.com/Answer42Answer/homebrew-shot42) 只提交下载说明、`appcast.xml`、`docs/appcast.xml`、`docs/.nojekyll` 和 `Casks/shot42.rb`。DMG 只作为 GitHub Release 附件上传。
+源码仓库 `Answer42Answer/Shot42` 已在 GitHub 公开开源。独立的公开分发仓库 [Answer42Answer/homebrew-shot42](https://github.com/Answer42Answer/homebrew-shot42) 只提交下载说明、`appcast.xml`、`docs/appcast.xml`、`docs/.nojekyll` 和 `Casks/shot42.rb`。DMG 只作为 GitHub Release 附件上传。
 
 1. 安装包完成后，在本机执行 `./script/prepare_updates.sh dist/Shot42-版本-macOS-arm64.dmg 更新说明.txt`。当前支持 Apple 芯片。脚本用钥匙串账户 `studio.safeshot.mac.updates` 为更新包和清单签名，复核公钥、签名、构建号、版本和附件地址。保管好该账户的密钥。私钥不要提交、上传或随安装包分发。
 2. 使用独立克隆的公开仓库创建 `v版本号` 的 Release，上传 DMG。预发布构建使用 `--prerelease`，在 Release 和首页披露签名与公证状态。先匿名重新下载，核对 SHA-256。正式版还要运行 `./script/verify_distribution.sh 下载文件路径`。
