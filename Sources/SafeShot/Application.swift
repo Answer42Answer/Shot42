@@ -888,16 +888,20 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let w = CGFloat(safe.image.width) / factor
     let h = CGFloat(safe.image.height) / factor
     let center = anchor ?? s
+    let halo = PinnedImage.defaultHaloInset
+    let imgW = max(28, w)
+    let imgH = max(28, h)
+    let imgX = max(s.minX, min(s.maxX - imgW, center.midX - imgW / 2))
+    let imgY = max(s.minY, min(s.maxY - imgH, center.midY - imgH / 2))
     let frame = CGRect(
-      x: max(s.minX, min(s.maxX - max(28, w), center.midX - max(28, w) / 2)),
-      y: max(s.minY, min(s.maxY - max(28, h), center.midY - max(28, h) / 2)),
-      width: max(28, w), height: max(28, h))
+      x: imgX - halo, y: imgY - halo,
+      width: imgW + 2 * halo, height: imgH + 2 * halo)
     let panel = ShotPanel(frame)
     panel.level = .floating
-    panel.hasShadow = true
+    panel.hasShadow = false
     let view = PinnedImage(frame: CGRect(origin: .zero, size: frame.size))
+    view.haloInset = halo
     view.update(safe, layers: layers, initialSize: CGSize(width: w, height: h))
-    view.imageScaling = .scaleProportionallyUpOrDown
     view.toolTip = tr("拖动移动 · 滚轮缩放 · ⌥ 滚轮调透明度 · 点铅笔编辑贴图", "Drag to move · Scroll to zoom · ⌥ scroll for opacity · Click the pencil to edit")
     view.edit = { [weak self, weak view] in
       guard let self, let view, let image = view.pixels, let panel = self.pins[id] else { return }

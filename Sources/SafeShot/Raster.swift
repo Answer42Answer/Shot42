@@ -65,6 +65,18 @@ enum Tool: String, CaseIterable {
   }
   var title: String { [tr("选区", "Select"), tr("矩形", "Rectangle"), tr("椭圆", "Ellipse"), tr("箭头", "Arrow"), tr("直线", "Line"), tr("画笔", "Pen"), tr("高亮", "Highlight"), tr("编号", "Number"), tr("文字", "Text"), tr("安全打码", "Redaction")][index] }
   var key: String { ["v", "r", "o", "a", "l", "p", "h", "n", "t", "m"][index] }
+  var numberKey: String { ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"][index] }
+  static func matchingShortcut(_ chars: String, keyCode: UInt16? = nil) -> Tool? {
+    if let code = keyCode {
+      let codeMap: [UInt16: Int] = [
+        18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8, 29: 9,
+        83: 0, 84: 1, 85: 2, 86: 3, 87: 4, 88: 5, 89: 6, 91: 7, 92: 8, 82: 9,
+      ]
+      if let idx = codeMap[code], idx < allCases.count { return allCases[idx] }
+    }
+    let lowered = chars.lowercased()
+    return allCases.first { $0.numberKey == lowered || $0.key == lowered }
+  }
 }
 struct Mark: Equatable {
   var tool: Tool
@@ -75,6 +87,9 @@ struct Mark: Equatable {
   var mask = Mask()
   var fontSize: CGFloat = 20
   var brush = false
+  var curved = false
+  var highlightOval = false
+  var highlightOpacity: CGFloat = Mark.highlightDimAlpha
   var box: CGRect {
     let p = points[0]
     let q = points.last!
@@ -116,21 +131,135 @@ struct Mark: Equatable {
   }
   static let highlightDimAlpha: CGFloat = 0.55
 
-  static func paintHighlights(_ marks: [Mark], in c: CGContext, bounds: CGRect) {
-    let boxes = marks.compactMap { m -> CGRect? in
-      guard m.tool == .highlight else { return nil }
-      let r = m.box
-      return r.isEmpty ? nil : r
+  static func curvedInitialPoints(from p: CGPoint, to q: CGPoint) -> [CGPoint] {
+    [p, CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2), q]
+  }
+
+  private func quadraticControlPoint() -> CGPoint {
+    let p0 = points[0], p1 = points[1], p2 = points[2]
+    return CGPoint(
+      x: 2 * p1.x - 0.5 * (p0.x + p2.x),
+      y: 2 * p1.y - 0.5 * (p0.y + p2.y))
+  }
+
+  private func quadraticPoint(at t: CGFloat) -> CGPoint {
+    let p0 = points[0], c = quadraticControlPoint(), p2 = points[2]
+    let u = 1 - t
+    return CGPoint(
+      x: u * u * p0.x + 2 * u * t * c.x + t * t * p2.x,
+      y: u * u * p0.y + 2 * u * t * c.y + t * t * p2.y)
+  }
+
+  var curveMidpointHandles: [CGPoint] {
+    guard (tool == .line || tool == .arrow), curved, points.count == 3 else { return [] }
+    return [quadraticPoint(at: 0.25), quadraticPoint(at: 0.75)]
+  }
+
+  var sampledCurvePoints: [CGPoint] {
+    guard !points.isEmpty else { return [] }
+    guard curved, points.count >= 3 else { return [points[0], points.last!] }
+    if points.count == 3 {
+      let steps = 48
+      return (0...steps).map { quadraticPoint(at: CGFloat($0) / CGFloat(steps)) }
     }
-    guard !boxes.isEmpty, !bounds.isEmpty else { return }
+    // Centripetal Catmull-Rom (alpha = 0.5) passing through every control point without overshoot.
+    let n = points.count
+    let pFirst = CGPoint(x: 2 * points[0].x - points[1].x, y: 2 * points[0].y - points[1].y)
+    let pLast = CGPoint(
+      x: 2 * points[n - 1].x - points[n - 2].x, y: 2 * points[n - 1].y - points[n - 2].y)
+    let ext = [pFirst] + points + [pLast]
+    var out = [CGPoint]()
+    let samplesPerSegment = 24
+    for i in 0..<(n - 1) {
+      let p0 = ext[i], p1 = ext[i + 1], p2 = ext[i + 2], p3 = ext[i + 3]
+      func knot(_ a: CGPoint, _ b: CGPoint, _ prev: CGFloat) -> CGFloat {
+        let d = hypot(b.x - a.x, b.y - a.y)
+        return prev + max(1e-4, pow(d, 0.5))
+      }
+      let t0: CGFloat = 0
+      let t1 = knot(p0, p1, t0)
+      let t2 = knot(p1, p2, t1)
+      let t3 = knot(p2, p3, t2)
+      let startStep = i == 0 ? 0 : 1
+      for s in startStep...samplesPerSegment {
+        let t = t1 + (t2 - t1) * CGFloat(s) / CGFloat(samplesPerSegment)
+        func lerp(_ a: CGPoint, _ b: CGPoint, _ ta: CGFloat, _ tb: CGFloat) -> CGPoint {
+          let w = (tb - ta) > 1e-6 ? (t - ta) / (tb - ta) : 0
+          return CGPoint(x: a.x + (b.x - a.x) * w, y: a.y + (b.y - a.y) * w)
+        }
+        let a1 = lerp(p0, p1, t0, t1)
+        let a2 = lerp(p1, p2, t1, t2)
+        let a3 = lerp(p2, p3, t2, t3)
+        let b1 = lerp(a1, a2, t0, t2)
+        let b2 = lerp(a2, a3, t1, t3)
+        out.append(lerp(b1, b2, t1, t2))
+      }
+    }
+    return out
+  }
+
+  func curvedArrowGeometry() -> (shaft: [CGPoint], head: [CGPoint])? {
+    let pts = sampledCurvePoints
+    guard pts.count >= 2, width > 0 else { return nil }
+    var dists = [CGFloat](repeating: 0, count: pts.count)
+    for i in 1..<pts.count {
+      dists[i] = dists[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+    }
+    let total = dists.last ?? 0
+    guard total > 0.001 else { return nil }
+    func point(at target: CGFloat) -> (point: CGPoint, index: Int) {
+      if target <= 0 { return (pts[0], 0) }
+      if target >= total { return (pts[pts.count - 1], pts.count - 1) }
+      for i in 1..<pts.count where dists[i] >= target {
+        let seg = dists[i] - dists[i - 1]
+        let frac = seg > 1e-6 ? (target - dists[i - 1]) / seg : 0
+        let a = pts[i - 1], b = pts[i]
+        return (CGPoint(x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac), i - 1)
+      }
+      return (pts[pts.count - 1], pts.count - 1)
+    }
+    let headLen = min(total * 0.60, max(11, width * 4.25))
+    let half = min(headLen * 0.48, max(5, width * 1.9))
+    let neckDist = max(0, total - headLen * 0.75)
+    let dirDist = max(0, total - headLen * 0.85)
+    let tip = pts.last!
+    let dirOrigin = point(at: dirDist).point
+    let fallbackOrigin = pts[0]
+    let useDir = hypot(tip.x - dirOrigin.x, tip.y - dirOrigin.y) > 1e-4
+    let dx = useDir ? tip.x - dirOrigin.x : tip.x - fallbackOrigin.x
+    let dy = useDir ? tip.y - dirOrigin.y : tip.y - fallbackOrigin.y
+    let angle = atan2(dy, dx)
+    let neck = point(at: neckDist)
+    var shaft = Array(pts[0...neck.index])
+    if shaft.last != neck.point { shaft.append(neck.point) }
+    let t = CGAffineTransform(translationX: tip.x, y: tip.y).rotated(by: angle)
+    let localHead = [
+      CGPoint(x: 0, y: 0),
+      CGPoint(x: -headLen, y: -half),
+      CGPoint(x: -headLen * 0.81, y: 0),
+      CGPoint(x: -headLen, y: half),
+    ]
+    let head = localHead.map { $0.applying(t) }
+    return (shaft, head)
+  }
+
+  static func paintHighlights(_ marks: [Mark], in c: CGContext, bounds: CGRect) {
+    let items = marks.filter { $0.tool == .highlight && !$0.box.isEmpty }
+    guard !items.isEmpty, !bounds.isEmpty else { return }
+    let rawAlpha = items.last?.highlightOpacity ?? highlightDimAlpha
+    let alpha = rawAlpha.isFinite ? min(0.92, max(0.08, rawAlpha)) : highlightDimAlpha
     c.saveGState()
-    for r in boxes {
+    for m in items {
       c.beginPath()
       c.addRect(bounds)
-      c.addRect(r)
+      if m.highlightOval {
+        c.addEllipse(in: m.box)
+      } else {
+        c.addRect(m.box)
+      }
       c.clip(using: .evenOdd)
     }
-    c.setFillColor(CGColor(gray: 0, alpha: highlightDimAlpha))
+    c.setFillColor(CGColor(gray: 0, alpha: alpha))
     c.fill(bounds)
     c.restoreGState()
   }
@@ -152,12 +281,29 @@ struct Mark: Equatable {
       c.addLines(between: points)
       c.strokePath()
     case .line:
-      c.move(to: p)
-      c.addLine(to: q)
-      c.strokePath()
+      if curved && points.count >= 3 {
+        c.addLines(between: sampledCurvePoints)
+        c.strokePath()
+      } else {
+        c.move(to: p)
+        c.addLine(to: q)
+        c.strokePath()
+      }
     case .arrow:
-      c.addPath(arrowPath)
-      c.fillPath()
+      if curved && points.count >= 3 {
+        if let geom = curvedArrowGeometry() {
+          if geom.shaft.count >= 2 {
+            c.addLines(between: geom.shaft)
+            c.strokePath()
+          }
+          c.addLines(between: geom.head)
+          c.closePath()
+          c.fillPath()
+        }
+      } else {
+        c.addPath(arrowPath)
+        c.fillPath()
+      }
     case .number, .text:
       let isBadge = tool == .number
       let font = ShotFont.systemFont(

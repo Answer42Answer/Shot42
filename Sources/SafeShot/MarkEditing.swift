@@ -5,6 +5,10 @@
 #endif
 
 extension Mark {
+  var primaryGripCount: Int {
+    if (tool == .line || tool == .arrow), curved, points.count >= 3 { return points.count }
+    return grips.count
+  }
   var extent: CGRect {
     switch tool {
     case .number, .text:
@@ -14,7 +18,24 @@ extension Mark {
       if tool == .text { return CGRect(origin: points[0], size: size) }
       let r = max(size.width, size.height) / 2 + 5
       return CGRect(x: points[0].x - r, y: points[0].y - r, width: 2 * r, height: 2 * r)
-    case .arrow: return arrowPath.boundingBoxOfPath
+    case .arrow:
+      if curved && points.count >= 3 {
+        let curveBox = sampledCurvePoints.reduce(CGRect.null) {
+          $0.union(CGRect(origin: $1, size: .zero))
+        }.insetBy(dx: -width / 2, dy: -width / 2)
+        if let geom = curvedArrowGeometry() {
+          return geom.head.reduce(curveBox) { $0.union(CGRect(origin: $1, size: .zero)) }
+        }
+        return curveBox
+      }
+      return arrowPath.boundingBoxOfPath
+    case .line:
+      if curved && points.count >= 3 {
+        return sampledCurvePoints.reduce(CGRect.null) {
+          $0.union(CGRect(origin: $1, size: .zero))
+        }.insetBy(dx: -width / 2, dy: -width / 2)
+      }
+      return box
     case .pen:
       return points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
     default: return box
@@ -22,7 +43,9 @@ extension Mark {
   }
   var grips: [CGPoint] {
     switch tool {
-    case .line, .arrow: return [points[0], points.last!]
+    case .line, .arrow:
+      if curved && points.count >= 3 { return points + curveMidpointHandles }
+      return [points[0], points.last!]
     case .text, .number: return [CGPoint(x: extent.maxX, y: extent.maxY)]
     default:
       let r = extent
@@ -36,8 +59,30 @@ extension Mark {
     let d = slop + width / 2
     guard tool != .mask, extent.insetBy(dx: -d, dy: -d).contains(p) else { return false }
     switch tool {
-    case .arrow where arrowPath.contains(p): return true
-    case .line, .arrow, .pen:
+    case .arrow:
+      if curved && points.count >= 3 {
+        if let geom = curvedArrowGeometry() {
+          let headPath = CGMutablePath()
+          headPath.addLines(between: geom.head)
+          headPath.closeSubpath()
+          if headPath.contains(p) { return true }
+        }
+        let path = CGMutablePath()
+        path.addLines(between: sampledCurvePoints)
+        return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
+          .contains(p)
+      }
+      if arrowPath.contains(p) { return true }
+      let path = CGMutablePath()
+      path.addLines(between: points)
+      return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
+        .contains(p)
+    case .line:
+      let path = CGMutablePath()
+      path.addLines(between: curved && points.count >= 3 ? sampledCurvePoints : points)
+      return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
+        .contains(p)
+    case .pen:
       let path = CGMutablePath()
       path.addLines(between: points)
       return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
@@ -46,6 +91,11 @@ extension Mark {
     case .oval:
       return CGPath(ellipseIn: box.insetBy(dx: -d, dy: -d), transform: nil).contains(p)
         && !CGPath(ellipseIn: box.insetBy(dx: d, dy: d), transform: nil).contains(p)
+    case .highlight:
+      if highlightOval {
+        return CGPath(ellipseIn: box.insetBy(dx: -d, dy: -d), transform: nil).contains(p)
+      }
+      return box.insetBy(dx: -d, dy: -d).contains(p)
     default: return true
     }
   }
@@ -70,7 +120,14 @@ extension Mark {
           8,
           fontSize * hypot(p.x - origin.x, p.y - origin.y)
             / max(1, hypot(grips[0].x - origin.x, grips[0].y - origin.y))))
-    case .arrow, .line: m.points[handle] = p
+    case .arrow, .line:
+      if curved && points.count == 3 && handle == 3 {
+        m.points = [points[0], p, points[1], points[2]]
+      } else if curved && points.count == 3 && handle == 4 {
+        m.points = [points[0], points[1], p, points[2]]
+      } else if points.indices.contains(handle) {
+        m.points[handle] = p
+      }
     default:
       let pivot = grips[(handle + 2) % 4]
       let start = grips[handle]

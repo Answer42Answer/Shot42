@@ -267,11 +267,11 @@ final class PrivacyTests: XCTestCase {
     XCTAssertLessThan(linePx.1, 40)
     XCTAssertEqual(pixel(layered, 92, 60).3, 255)
 
-    // Controls.showsAttributes stays false when drawing highlight, true when one is selected.
+    // Controls.showsAttributes is true for highlight so users can pick shape & opacity before and after drawing.
     let controls = Controls()
     controls.tool = .highlight
     controls.selection = nil
-    XCTAssertFalse(controls.showsAttributes)
+    XCTAssertTrue(controls.showsAttributes)
     controls.selection = .highlight
     XCTAssertTrue(controls.showsAttributes)
   }

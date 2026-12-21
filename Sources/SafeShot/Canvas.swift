@@ -40,6 +40,11 @@ final class CanvasView: NSView {
   private var toolbar: NSHostingView<Toolbar>!
   private var cache: [UInt32: (patch: MaskPatch, image: CGImage)] = [:]
   private var prepared: [MaskPatch]?
+  private var ocrCacheKey: String?
+  private var ocrTask: Task<Void, Never>?
+  #if DEBUG
+    var textClipboard: NSPasteboard?
+  #endif
   var output: ((Output) -> Void)?
   var commitScreen: (() -> Void)?
   var awaitingSelection: Bool { !fixed && crop.isEmpty && !isEditing && textField == nil }
@@ -108,6 +113,11 @@ final class CanvasView: NSView {
     }
     controls.change = { [weak self] in self?.changeStyle() }
     controls.remove = { [weak self] in self?.removeSelected() }
+    controls.toggleCurve = { [weak self] in self?.setCurved($0) }
+    controls.toggleHighlightOval = { [weak self] in self?.setHighlightOval($0) }
+    controls.changeHighlightOpacity = { [weak self] in self?.setHighlightOpacity($0) }
+    controls.toggleOCR = { [weak self] in self?.toggleOCR() }
+    controls.copyOCRText = { [weak self] in self?.copyPlainText($0) }
     controls.redraw = { [weak self] in self?.needsDisplay = true }
     controls.editor = fixed
     toolbar = NSHostingView(rootView: Toolbar(c: controls))
@@ -172,8 +182,93 @@ final class CanvasView: NSView {
     var next = marks
     next[i].mask = replacement
     edits.replace(next)
+    invalidateOCR()
     refresh()
     needsDisplay = true
+  }
+  func invalidateOCR() {
+    ocrCacheKey = nil
+    ocrTask?.cancel()
+    ocrTask = nil
+    controls.ocrResult = nil
+    controls.ocrSelectedIDs.removeAll()
+    controls.ocrHoveredID = nil
+    controls.ocrLoading = false
+  }
+  private func currentOCRKey() -> String {
+    let masksKey = marks.filter { $0.tool == .mask }.map {
+      "\($0.mask.seed):\($0.box.minX.rounded()),\($0.box.minY.rounded()),\($0.box.width.rounded()),\($0.box.height.rounded())"
+    }.joined(separator: ";")
+    return "\(crop.minX.rounded()),\(crop.minY.rounded()),\(crop.width.rounded()),\(crop.height.rounded())|\(masksKey)"
+  }
+  func ocrInputImage() throws -> CGImage {
+    guard !crop.isEmpty else { throw ShotError.render }
+    let maskMarks = marks.filter { $0.tool == .mask }
+    if selectedWindow != nil, let windowShot {
+      return try Raster.render(
+        windowShot.image, crop: CGRect(origin: .zero, size: crop.size),
+        scale: scale, marks: localMarks(maskMarks))
+    }
+    return try Raster.render(source, crop: crop, scale: scale, marks: maskMarks)
+  }
+  func toggleOCR() {
+    guard !crop.isEmpty, !isEditing else { return }
+    finishText()
+    controls.ocrPresented.toggle()
+    if controls.ocrPresented {
+      startOCRIfNeeded()
+    } else {
+      controls.ocrHoveredID = nil
+    }
+    needsDisplay = true
+  }
+  private func startOCRIfNeeded() {
+    let key = currentOCRKey()
+    if ocrCacheKey == key, controls.ocrResult != nil { return }
+    ocrTask?.cancel()
+    controls.ocrLoading = true
+    controls.ocrSelectedIDs.removeAll()
+    controls.ocrHoveredID = nil
+    let pointSize = crop.size
+    let image: CGImage
+    do {
+      image = try ocrInputImage()
+    } catch {
+      controls.ocrLoading = false
+      controls.ocrResult = OCRResult(blocks: [])
+      return
+    }
+    ocrTask = Task { @MainActor [weak self] in
+      do {
+        let result = try await TextRecognizer.recognize(in: image, pointSize: pointSize)
+        guard let self, !Task.isCancelled else { return }
+        self.ocrCacheKey = key
+        self.controls.ocrResult = result
+        self.controls.ocrLoading = false
+        self.needsDisplay = true
+      } catch {
+        guard let self, !Task.isCancelled else { return }
+        self.controls.ocrResult = OCRResult(blocks: [])
+        self.controls.ocrLoading = false
+        self.needsDisplay = true
+      }
+    }
+  }
+  func copyPlainText(_ text: String) {
+    guard !text.isEmpty else { return }
+    let board: NSPasteboard
+    #if DEBUG
+      board = textClipboard ?? .general
+    #else
+      board = .general
+    #endif
+    board.clearContents()
+    board.setString(text, forType: .string)
+  }
+  private func ocrBlock(at p: CGPoint) -> OCRBlock? {
+    guard controls.ocrPresented, let blocks = controls.ocrResult?.blocks else { return nil }
+    let local = CGPoint(x: p.x - crop.minX, y: p.y - crop.minY)
+    return blocks.first { $0.rect.insetBy(dx: -3, dy: -2).contains(local) }
   }
   func choose(_ tool: Tool) {
     guard !isEditing else { return }
@@ -234,11 +329,15 @@ final class CanvasView: NSView {
     prepared = nil
     edits.travel(redo: redo)
     cache.removeAll()
+    invalidateOCR()
     selectObject(nil)
     refresh()
   }
   func commit(_ m: Mark) {
-    if m.tool == .mask { prepared = nil }
+    if m.tool == .mask {
+      prepared = nil
+      invalidateOCR()
+    }
     touchingStyle = m.tool == .mask
     edits.replace(marks + [m])
     selectObject(m.tool == .mask ? nil : marks.count - 1)
@@ -250,9 +349,47 @@ final class CanvasView: NSView {
       controls.weight = Int(m.width)
       controls.size = Int(m.fontSize.rounded())
       controls.color = controls.inks.firstIndex(of: m.color) ?? 0
+      if m.tool == .arrow || m.tool == .line {
+        controls.curved = m.curved
+      }
+      if m.tool == .highlight {
+        controls.highlightOval = m.highlightOval
+        controls.highlightOpacity = Double(m.highlightOpacity)
+      }
     } else {
       controls.loadDefaults()
     }
+    refresh()
+  }
+  private func setCurved(_ curved: Bool) {
+    controls.curved = curved
+    controls.persist()
+    guard var m = selection, m.tool == .arrow || m.tool == .line else { return }
+    guard m.curved != curved else { return }
+    m.curved = curved
+    if let first = m.points.first, let last = m.points.last {
+      m.points = curved ? Mark.curvedInitialPoints(from: first, to: last) : [first, last]
+    }
+    replaceSelected(m)
+  }
+  private func setHighlightOval(_ oval: Bool) {
+    controls.highlightOval = oval
+    controls.persist()
+    guard var m = selection, m.tool == .highlight else { return }
+    guard m.highlightOval != oval else { return }
+    m.highlightOval = oval
+    replaceSelected(m)
+  }
+  private func setHighlightOpacity(_ opacity: Double) {
+    let clamped = min(0.85, max(0.15, opacity))
+    controls.highlightOpacity = clamped
+    controls.persist()
+    guard marks.contains(where: { $0.tool == .highlight }) else { return }
+    var next = marks
+    for i in next.indices where next[i].tool == .highlight {
+      next[i].highlightOpacity = CGFloat(clamped)
+    }
+    edits.replace(next)
     refresh()
   }
   private func replaceSelected(_ mark: Mark) {
@@ -422,17 +559,59 @@ final class CanvasView: NSView {
         if let image = image { drawImage(image, box, c) }
       }
       try? controls.watermark.draw(in: c, bounds: crop)
+      if controls.ocrPresented, let blocks = controls.ocrResult?.blocks {
+        c.saveGState()
+        for block in blocks {
+          let r = block.rect.offsetBy(dx: crop.minX, dy: crop.minY).insetBy(dx: -2, dy: -1)
+          let path = CGPath(roundedRect: r, cornerWidth: 4, cornerHeight: 4, transform: nil)
+          let isSelected = controls.ocrSelectedIDs.contains(block.id)
+          let isHovered = controls.ocrHoveredID == block.id
+          if isSelected {
+            c.setFillColor(NSColor.systemGreen.withAlphaComponent(0.20).cgColor)
+            c.setStrokeColor(NSColor.systemGreen.withAlphaComponent(0.85).cgColor)
+            c.setLineWidth(1.5 / zoom)
+          } else if isHovered {
+            c.setFillColor(brandNS.withAlphaComponent(0.22).cgColor)
+            c.setStrokeColor(brandNS.cgColor)
+            c.setLineWidth(1.75 / zoom)
+          } else {
+            c.setFillColor(brandNS.withAlphaComponent(0.08).cgColor)
+            c.setStrokeColor(brandNS.withAlphaComponent(0.45).cgColor)
+            c.setLineWidth(1 / zoom)
+          }
+          c.addPath(path)
+          c.drawPath(using: .fillStroke)
+        }
+        c.restoreGState()
+      }
       c.restoreGState()
       if let m = selection {
         c.saveGState()
         c.setStrokeColor(brandNS.cgColor)
         c.setLineWidth(1 / zoom)
-        c.stroke(m.extent.insetBy(dx: -3 / zoom, dy: -3 / zoom))
-        for p in m.grips {
-          let r = CGRect(
-            x: p.x - 3.5 / zoom, y: p.y - 3.5 / zoom, width: 7 / zoom, height: 7 / zoom)
-          c.setFillColor(NSColor.white.cgColor)
+        let isCurvedStroke = (m.tool == .arrow || m.tool == .line) && m.curved && m.points.count >= 3
+        if isCurvedStroke {
+          c.saveGState()
+          c.setStrokeColor(brandNS.withAlphaComponent(0.55).cgColor)
+          c.setLineDash(phase: 0, lengths: [3 / zoom, 3 / zoom])
+          c.addLines(between: m.sampledCurvePoints)
+          c.strokePath()
+          c.restoreGState()
+        } else if m.tool == .highlight && m.highlightOval {
+          c.strokeEllipse(in: m.extent.insetBy(dx: -3 / zoom, dy: -3 / zoom))
+        } else {
+          c.stroke(m.extent.insetBy(dx: -3 / zoom, dy: -3 / zoom))
+        }
+        let primaryCount = m.primaryGripCount
+        for (idx, p) in m.grips.enumerated() {
+          let isSecondary = idx >= primaryCount
+          let radius = (isSecondary ? 2.6 : 3.5) / zoom
+          let r = CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)
+          c.setFillColor(
+            isSecondary ? brandNS.withAlphaComponent(0.32).cgColor : NSColor.white.cgColor)
           c.fillEllipse(in: r)
+          c.setStrokeColor(
+            isSecondary ? brandNS.withAlphaComponent(0.85).cgColor : brandNS.cgColor)
           c.strokeEllipse(in: r)
         }
         c.restoreGState()
@@ -621,7 +800,17 @@ final class CanvasView: NSView {
       trackWindow(at: cursor)
       NSCursor.crosshair.set()
       invalidateLoupe(cursor)
+    } else if controls.ocrPresented, let hit = ocrBlock(at: cursor) {
+      if controls.ocrHoveredID != hit.id {
+        controls.ocrHoveredID = hit.id
+        needsDisplay = true
+      }
+      NSCursor.pointingHand.set()
     } else if canSelect(e), grip(at: cursor) != nil {
+      if controls.ocrHoveredID != nil {
+        controls.ocrHoveredID = nil
+        needsDisplay = true
+      }
       NSCursor.crosshair.set()
     } else if canDragEditor || (canSelect(e) && object(at: cursor) != nil) {
       NSCursor.openHand.set()
@@ -657,6 +846,23 @@ final class CanvasView: NSView {
     }
     cursor = anchor
     old = crop
+    if controls.ocrPresented, let block = ocrBlock(at: anchor) {
+      let multi = e.modifierFlags.contains(.command) || e.modifierFlags.contains(.shift)
+      if multi {
+        if controls.ocrSelectedIDs.contains(block.id) {
+          controls.ocrSelectedIDs.remove(block.id)
+        } else {
+          controls.ocrSelectedIDs.insert(block.id)
+        }
+        let text = controls.ocrResult?.formattedText(selectedIDs: controls.ocrSelectedIDs) ?? ""
+        if !text.isEmpty { copyPlainText(text) }
+      } else {
+        controls.ocrSelectedIDs = [block.id]
+        copyPlainText(block.text)
+      }
+      needsDisplay = true
+      return
+    }
     if canSelect(e) {
       let grip = grip(at: anchor)
       let hit = grip == nil ? object(at: anchor) : selected
@@ -683,6 +889,10 @@ final class CanvasView: NSView {
       var mark = Mark(
         tool: t, points: [anchor], width: CGFloat(controls.weight),
         color: controls.inks[controls.color], fontSize: CGFloat(controls.size))
+      if t == .highlight {
+        mark.highlightOval = controls.highlightOval
+        mark.highlightOpacity = CGFloat(controls.highlightOpacity)
+      }
       if t == .text {
         input(mark)
       } else if t == .number {
@@ -790,9 +1000,13 @@ final class CanvasView: NSView {
       }
       return
     }
-    if let m = draft {
+    if var m = draft {
       draft = nil
       if m.points.count > 1 && (m.tool != .mask || !m.box.isEmpty) {
+        if (m.tool == .arrow || m.tool == .line), controls.curved, m.points.count == 2 {
+          m.curved = true
+          m.points = Mark.curvedInitialPoints(from: m.points[0], to: m.points[1])
+        }
         commit(m)
       } else if m.tool == .mask {
         NSSound.beep()
@@ -829,6 +1043,7 @@ final class CanvasView: NSView {
       edits.resetCrop()
       controls.redo = edits.canRedo
       prepared = nil
+      invalidateOCR()
       if selectedWindow == nil { windowShot = nil }
     }
     if let recordRegion {
@@ -857,7 +1072,7 @@ final class CanvasView: NSView {
   override func performKeyEquivalent(with e: NSEvent) -> Bool {
     guard textField == nil, e.modifierFlags.contains(.command),
       let k = e.charactersIgnoringModifiers?.lowercased(),
-      ["c", "z", "s", "-", "+", "=", "0", "1"].contains(k)
+      ["c", "z", "s", "p", "e", "-", "+", "=", "0", "1"].contains(k)
     else { return super.performKeyEquivalent(with: e) }
     keyDown(with: e)
     return true
@@ -890,7 +1105,11 @@ final class CanvasView: NSView {
       return
     }
     if e.keyCode == 53 {
-      if manipulation != nil || selected != nil {
+      if controls.ocrPresented {
+        controls.ocrPresented = false
+        controls.ocrHoveredID = nil
+        needsDisplay = true
+      } else if manipulation != nil || selected != nil {
         moving = nil
         manipulation = nil
         selectObject(nil)
@@ -903,8 +1122,9 @@ final class CanvasView: NSView {
       return
     }
     if recordRegion != nil { return }
-    if crop.isEmpty && !fixed && !completeOnRelease,
-      let t = Tool.allCases.first(where: { $0.key == k })
+    let hasControlMods = !e.modifierFlags.intersection([.command, .control, .option]).isEmpty
+    if crop.isEmpty && !fixed && !completeOnRelease && !hasControlMods,
+      let t = Tool.matchingShortcut(k, keyCode: e.keyCode)
     {
       choose(t)
       return
@@ -923,13 +1143,17 @@ final class CanvasView: NSView {
       case "-": zoomTo(0.8)
       case "s": output?(.save)
       case "c": output?(.copy)
+      case "p": output?(.pin)
+      case "e": toggleOCR()
       default: super.keyDown(with: e)
       }
-    } else if e.keyCode == 36 {
+    } else if e.keyCode == 36 || e.keyCode == 76 {
       output?(.copy)
     } else if e.keyCode == 49 {
       space = true
-    } else if let t = Tool.allCases.first(where: { $0.key == k }) {
+    } else if !hasControlMods && k == "e" {
+      toggleOCR()
+    } else if !hasControlMods, let t = Tool.matchingShortcut(k, keyCode: e.keyCode) {
       choose(t)
     } else if !locked || selection != nil, (123...126).contains(e.keyCode) {
       let d = CGFloat(e.modifierFlags.contains(.shift) ? 10 : 1) / scale

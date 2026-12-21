@@ -48,7 +48,7 @@ struct SelectionLayout {
 }
 
 struct EditorLayout {
-  static let toolWidth: CGFloat = 540
+  static let toolWidth: CGFloat = 584
   static let expandedHeight: CGFloat = 116
   static let shadowInset: CGFloat = 24
   let panel: CGRect

@@ -8,13 +8,26 @@ final class Controls: ObservableObject {
   var redraw: (() -> Void)?
   @Published var color = 0
   @Published var size = 20
+  @Published var curved = false
+  @Published var highlightOval = false
+  @Published var highlightOpacity: Double = Double(Mark.highlightDimAlpha)
   @Published var selection: Tool?
+  @Published var ocrPresented = false
+  @Published var ocrLoading = false
+  @Published var ocrResult: OCRResult?
+  @Published var ocrSelectedIDs = Set<Int>()
+  @Published var ocrHoveredID: Int?
   var editor = false
   var editingPin = false
   var change: (() -> Void)?
   var remove: (() -> Void)?
+  var toggleCurve: ((Bool) -> Void)?
+  var toggleHighlightOval: ((Bool) -> Void)?
+  var changeHighlightOpacity: ((Double) -> Void)?
+  var toggleOCR: (() -> Void)?
+  var copyOCRText: ((String) -> Void)?
   var active: Tool { selection ?? tool }
-  var showsAttributes: Bool { active != .select && (active != .highlight || selection != nil) }
+  var showsAttributes: Bool { active != .select }
   init() { loadDefaults() }
   func loadDefaults() {
     let d = UserDefaults.standard
@@ -22,12 +35,22 @@ final class Controls: ObservableObject {
     let value = d.integer(forKey: "weight")
     weight = [2, 3, 5, 8].contains(value) ? value : 3
     size = max(10, min(120, d.object(forKey: "fontSize") as? Int ?? 20))
+    curved = d.bool(forKey: "curvedLine")
+    highlightOval = d.bool(forKey: "highlightOval")
+    if let op = d.object(forKey: "highlightOpacity") as? Double, op.isFinite {
+      highlightOpacity = min(0.85, max(0.15, op))
+    } else {
+      highlightOpacity = Double(Mark.highlightDimAlpha)
+    }
   }
   func persist() {
     let d = UserDefaults.standard
     d.set(color, forKey: "ink")
     d.set(weight, forKey: "weight")
     d.set(size, forKey: "fontSize")
+    d.set(curved, forKey: "curvedLine")
+    d.set(highlightOval, forKey: "highlightOval")
+    d.set(highlightOpacity, forKey: "highlightOpacity")
   }
   @Published var weight = 3
   @Published var undo = false
@@ -64,6 +87,7 @@ struct KeyButton<Icon: View>: View {
   var selected = false
   var primary = false
   var compact = false
+  var badge: String? = nil
   let call: () -> Void
   @State private var hover = false
   @Environment(\.isEnabled) var enabled
@@ -71,8 +95,8 @@ struct KeyButton<Icon: View>: View {
   var body: some View {
     Button(action: call) {
       icon()
-        .font(.system(size: compact ? 13 : 14, weight: selected ? .semibold : .medium))
-        .frame(width: compact ? 22 : 30, height: compact ? 22 : 30)
+        .font(.system(size: compact ? 12 : 14, weight: selected ? .semibold : .medium))
+        .frame(width: compact ? 20 : 30, height: compact ? 20 : 30)
         .foregroundStyle(primary ? Color.white : selected ? irisInk : Color.primary)
         .background(
           primary
@@ -83,7 +107,16 @@ struct KeyButton<Icon: View>: View {
         .overlay {
           if selected { Circle().strokeBorder(irisInk.opacity(0.44), lineWidth: 1) }
         }
-        .frame(height: 31)
+        .overlay(alignment: .bottomTrailing) {
+          if let badge, !compact {
+            Text(badge)
+              .font(.system(size: 7.5, weight: .semibold, design: .rounded))
+              .foregroundStyle(selected ? irisInk.opacity(0.85) : Color.secondary.opacity(0.68))
+              .offset(x: -2.5, y: -1.5)
+              .allowsHitTesting(false)
+          }
+        }
+        .frame(height: compact ? 27 : 31)
         .contentShape(Rectangle())
     }.buttonStyle(PressFeedback()).help(title).accessibilityLabel(Text(title)).onHover {
       hover = $0
@@ -96,11 +129,11 @@ struct KeyButton<Icon: View>: View {
 extension KeyButton where Icon == Image {
   init(
     icon: String, title: String, selected: Bool = false, primary: Bool = false,
-    compact: Bool = false, call: @escaping () -> Void
+    compact: Bool = false, badge: String? = nil, call: @escaping () -> Void
   ) {
     self.init(
       icon: { Image(systemName: icon) }, title: title, selected: selected,
-      primary: primary, compact: compact, call: call)
+      primary: primary, compact: compact, badge: badge, call: call)
   }
 }
 
@@ -139,7 +172,8 @@ struct PanelGrip: NSViewRepresentable {
 }
 
 private struct ToolbarDivider: View {
-  var body: some View { Divider().frame(height: 18).padding(.horizontal, 3) }
+  var compact = false
+  var body: some View { Divider().frame(height: 18).padding(.horizontal, compact ? 1 : 3) }
 }
 
 struct Toolbar: View {
@@ -162,8 +196,19 @@ struct Toolbar: View {
           ? (c.editor ? tr("选择标注或拖动图片移动窗口", "Select an annotation or drag the image to move") : tr("拖动选区或选择标注", "Drag selection or select an annotation")) : t.title
         KeyButton(
           icon: { Image(systemName: t.symbol) },
-          title: title + "  " + t.key.uppercased(), selected: c.active == t, compact: c.compact
+          title: title + "  " + t.numberKey + " / " + t.key.uppercased(),
+          selected: c.active == t, compact: c.compact, badge: t.numberKey
         ) { c.select?(t) }
+      }
+      KeyButton(
+        icon: "text.viewfinder",
+        title: tr("识别文字  E", "Extract Text  E"),
+        selected: c.ocrPresented, compact: c.compact
+      ) {
+        c.toggleOCR?()
+      }
+      .popover(isPresented: $c.ocrPresented, arrowEdge: .bottom) {
+        OCRPopoverView(c: c)
       }
       KeyButton(icon: "seal", title: tr("水印", "Watermark"), selected: c.watermark.enabled, compact: c.compact) {
         stampPanel.toggle()
@@ -177,7 +222,7 @@ struct Toolbar: View {
           }.padding().frame(width:320)
         }.frame(width:330,height:410)
       }
-      ToolbarDivider()
+      ToolbarDivider(compact: c.compact)
       if c.scroll {
         KeyButton(
           icon: "arrow.up.and.down.square",
@@ -187,7 +232,7 @@ struct Toolbar: View {
       }
       KeyButton(
         icon: c.editingPin ? "pin.fill" : "pin",
-        title: c.editingPin ? tr("更新贴图并贴回原位", "Update pin in place") : tr("悬浮贴图", "Pin to screen"), compact: c.compact
+        title: c.editingPin ? tr("更新贴图并贴回原位  ⌘P", "Update pin in place  ⌘P") : tr("悬浮贴图  ⌘P", "Pin to screen  ⌘P"), compact: c.compact
       ) { c.action?(.pin) }
       KeyButton(icon: "square.and.arrow.down", title: tr("保存  ⌘S", "Save  ⌘S"), compact: c.compact) {
         c.action?(.save)
@@ -210,10 +255,10 @@ struct Toolbar: View {
   }
   var content: some View {
     VStack(spacing: 7) {
-      tools.padding(7).shotGlass(23, solid: solid)
+      tools.padding(c.compact ? 5 : 7).shotGlass(23, solid: solid)
         .accessibilityElement(children: .contain).accessibilityLabel(tr("标注和截图操作", "Annotations and capture actions"))
       if c.showsAttributes {
-        HStack(spacing: 5) {
+        HStack(spacing: c.compact ? 3 : 5) {
           if c.active == .mask {
             Image(systemName: "lock.shield.fill").foregroundStyle(irisInk).help(tr("输出时覆盖选区内的原始像素", "Replace original pixels in the selected area on export"))
             ForEach(Mode.allCases, id: \.rawValue) { m in
@@ -231,7 +276,7 @@ struct Toolbar: View {
                 .help(m.label).accessibilityLabel(Text(m.label))
                 .accessibilityAddTraits(mode == m.rawValue ? .isSelected : [])
             }
-            ToolbarDivider()
+            ToolbarDivider(compact: c.compact)
             Menu {
               Picker(tr("配色", "Palette"), selection: $palette) {
                 ForEach(Palette.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
@@ -252,8 +297,39 @@ struct Toolbar: View {
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
               .accessibilityLabel(tr("打码设置", "Redaction settings")).help(tr("保护边距 \(pad) pt · 调整最近绘制的遮挡。缩小边距仅影响后续绘制。", "Margin \(pad) pt · Adjust the last mask. Smaller margins apply only to future masks."))
           } else if c.active == .highlight {
+            KeyButton(
+              icon: "rectangle.inset.filled",
+              title: tr("矩形高亮", "Rectangle spotlight"),
+              selected: !c.highlightOval, compact: c.compact
+            ) { c.toggleHighlightOval?(false) }
+            KeyButton(
+              icon: "oval.inset.filled",
+              title: tr("椭圆高亮", "Ellipse spotlight"),
+              selected: c.highlightOval, compact: c.compact
+            ) { c.toggleHighlightOval?(true) }
+            ToolbarDivider(compact: c.compact)
+            Image(systemName: "circle.lefthalf.filled")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .help(tr("背景压暗不透明度", "Background dimming opacity"))
+            Slider(
+              value: Binding(
+                get: { c.highlightOpacity },
+                set: { c.changeHighlightOpacity?($0) }),
+              in: 0.15...0.85
+            )
+            .controlSize(.small)
+            .frame(width: c.compact ? 84 : 104)
+            .accessibilityLabel(tr("背景压暗不透明度", "Background dimming opacity"))
+            Text("\(Int((c.highlightOpacity * 100).rounded()))%")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+              .frame(width: 32, alignment: .trailing)
             if c.selection != nil {
-              KeyButton(icon: "trash", title: tr("删除标注  ⌫", "Delete annotation  ⌫")) { c.remove?() }
+              ToolbarDivider(compact: c.compact)
+              KeyButton(icon: "trash", title: tr("删除标注  ⌫", "Delete annotation  ⌫"), compact: c.compact) {
+                c.remove?()
+              }
             }
           } else {
             ForEach(c.inks.indices, id: \.self) { i in
@@ -263,13 +339,13 @@ struct Toolbar: View {
               } label: {
                 Circle().fill(Color(nsColor: c.inks[i])).frame(width: 16, height: 16)
                   .overlay(Circle().stroke(Color.gray.opacity(0.5)))
-                  .padding(3).overlay(
+                  .padding(c.compact ? 2 : 3).overlay(
                     Circle().stroke(c.color == i ? Color.primary : .clear, lineWidth: 1.5))
               }.buttonStyle(.plain).accessibilityLabel(
                 Text([tr("红", "Red"), tr("橙", "Orange"), tr("绿", "Green"), tr("蓝", "Blue"), tr("紫", "Purple"), tr("白", "White"), tr("黑", "Black")][i]))
             }
             if c.active == .text || c.active == .number {
-              ToolbarDivider()
+              ToolbarDivider(compact: c.compact)
               Menu {
                 ForEach(
                   Array(Set([10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, c.size])).sorted(),
@@ -283,26 +359,41 @@ struct Toolbar: View {
               } label: {
                 Text("\(c.size) pt").monospacedDigit()
               }.fixedSize()
-            } else if c.active != .highlight {
-              ToolbarDivider()
+            } else {
+              ToolbarDivider(compact: c.compact)
               ForEach([2, 3, 5, 8], id: \.self) { w in
                 Button {
                   c.weight = w
                   c.change?()
                 } label: {
                   Circle().frame(width: CGFloat(w) + 2, height: CGFloat(w) + 2).frame(
-                    width: 20, height: 20
+                    width: c.compact ? 18 : 20, height: c.compact ? 18 : 20
                   )
                   .background(c.weight == w ? iris.opacity(0.22) : .clear, in: Circle())
                 }.buttonStyle(.plain).help(tr("粗细 \(w)", "Width \(w)"))
               }
+              if c.active == .arrow || c.active == .line {
+                ToolbarDivider(compact: c.compact)
+                KeyButton(
+                  icon: "line.diagonal",
+                  title: tr("直线", "Straight"),
+                  selected: !c.curved, compact: c.compact
+                ) { c.toggleCurve?(false) }
+                KeyButton(
+                  icon: "point.topleft.down.to.point.bottomright.curvepath",
+                  title: tr("曲线 · 拖拽控制点变形", "Curved · Drag points to bend"),
+                  selected: c.curved, compact: c.compact
+                ) { c.toggleCurve?(true) }
+              }
             }
             if c.selection != nil {
-              ToolbarDivider()
-              KeyButton(icon: "trash", title: tr("删除标注  ⌫", "Delete annotation  ⌫")) { c.remove?() }
+              ToolbarDivider(compact: c.compact)
+              KeyButton(icon: "trash", title: tr("删除标注  ⌫", "Delete annotation  ⌫"), compact: c.compact) {
+                c.remove?()
+              }
             }
           }
-        }.padding(.horizontal, 13).frame(height: 39).shotGlass(20, solid: solid)
+        }.padding(.horizontal, c.compact ? 9 : 13).frame(height: 39).shotGlass(20, solid: solid)
           .transition(
             reduce ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
       }
@@ -315,7 +406,7 @@ struct Toolbar: View {
       .onChange(of: light) { _, _ in c.updateMask?() }
       .onChange(of: step) { _, _ in c.updateMask?() }
       .shadow(color: .black.opacity(0.105), radius: 5, y: 2)
-      .padding(10).fixedSize()
+      .padding(.horizontal, c.compact ? 6 : 10).padding(.vertical, 10).fixedSize()
       .frame(maxHeight: .infinity, alignment: .top)
   }
 }
