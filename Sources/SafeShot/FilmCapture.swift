@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import ScreenCaptureKit
+import os
 
 enum SoundSource: String, CaseIterable, Identifiable {
   case system, microphone
@@ -12,6 +13,7 @@ struct RecordOptions {
   var mic = false
   var system = false
   var cursor = true
+  var studioCursor = false
   var countdown = 3
   var fps = 30
   var format: RecordFormat = .mp4
@@ -48,7 +50,7 @@ struct CaptureTarget {
     c.pixelFormat = kCVPixelFormatType_32BGRA
     c.colorSpaceName = CGColorSpace.sRGB
     c.minimumFrameInterval = CMTime(value: 1, timescale: Int32(options.fps))
-    c.showsCursor = options.cursor
+    c.showsCursor = options.cursor && !options.studioCursor
     c.queueDepth = 5
     c.ignoreShadowsSingleWindow = true
     c.preservesAspectRatio = true
@@ -104,6 +106,7 @@ struct FilmTake {
   let warnings: [String]
   let fps: Int
   let shields: Int
+  var events: RecordingEvents? = nil
 
   /// Import an external `.mp4` or `.mov` file into an isolated `MovieWorkspace`
   /// so it can be edited in `StudioView` without modifying the original file.
@@ -215,7 +218,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   private var streams: [SCStream] = []
   private var legacy: AVCaptureSession?
   private var audio = [SoundSource: AudioSink]()
-  private var clock = FilmClock()
+  private let clockLock = OSAllocatedUnfairLock(initialState: FilmClock())
   private var lastFrame: CVPixelBuffer?
   private var lastTime = -1.0
   private var failure: Error?
@@ -362,7 +365,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
     let pts = sample.presentationTimeStamp.seconds
     let now = hostSeconds()
     let stamp = abs(pts - now) < 10 ? pts : now - max(0, sample.duration.seconds)
-    guard let time = clock.timestamp(stamp) else { return }
+    guard let time = clockLock.withLock({ $0.timestamp(stamp) }) else { return }
     do {
       if audio[kind] == nil {
         audio[kind] = try AudioSink(
@@ -380,16 +383,18 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
     }
   }
   func push(_ image: CVPixelBuffer, hostTime: Double) throws {
-    guard !ended, failure == nil, hostTime.isFinite, clock.pausedAt == nil else { return }
+    let isPaused = clockLock.withLock { $0.pausedAt != nil }
+    guard !ended, failure == nil, hostTime.isFinite, !isPaused else { return }
     guard writer.status == .writing else { throw writer.error ?? FilmError(tr("录制已中断。", "Recording interrupted.")) }
     guard input.isReadyForMoreMediaData else { return }
     guard CVPixelBufferGetWidth(image) == Int(dimensions.width),
       CVPixelBufferGetHeight(image) == Int(dimensions.height)
     else { throw FilmError(tr("画面大小改变，录制已停止。", "Frame size changed. Recording stopped.")) }
     // The first verified frame establishes the recording clock for video and audio.
-    guard let time = clock.start == nil ? 0 : clock.timestamp(hostTime),
-      time > lastTime + 0.0001
-    else { return }
+    let computedTime: Double? = clockLock.withLock { c in
+      c.start == nil ? 0 : c.timestamp(hostTime)
+    }
+    guard let time = computedTime, time > lastTime + 0.0001 else { return }
     var frame = image
     if !options.masks.isEmpty {
       var next: CVPixelBuffer?
@@ -418,7 +423,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
       onTrackingHold?(false)
     }
     if lastFrame == nil {
-      clock.begin(at: hostTime)
+      clockLock.withLock { $0.begin(at: hostTime) }
       onFirstFrame?()
     }
     lastFrame = frame
@@ -426,7 +431,10 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   }
   func pause(_ value: Bool) {
     let t = hostSeconds()
-    queue.sync { clock.setPaused(value, at: t) }
+    clockLock.withLock { $0.setPaused(value, at: t) }
+  }
+  func currentRecordingTime(at hostTime: Double = hostSeconds()) -> Double? {
+    clockLock.withLock { $0.timestamp(hostTime) }
   }
   private func shutDown() async {
     for stream in streams { try? await stream.stopCapture() }
@@ -437,7 +445,7 @@ final class FilmCapture: NSObject, SCStreamOutput, SCStreamDelegate,
   func finish(discard: Bool = false, now: Double = hostSeconds()) async throws -> FilmTake? {
     let end: Double = queue.sync {
       ended = true
-      return clock.elapsed(now)
+      return clockLock.withLock { $0.elapsed(now) }
     }
     await shutDown()
     if discard || lastFrame == nil {

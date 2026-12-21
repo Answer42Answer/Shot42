@@ -192,6 +192,8 @@ struct FilmEdits {
   var frameStyle = VideoFrameStyle()
   var volumes: [SoundSource: Float] = [:]
   var monoAudio = false
+  var cursor = CursorSettings()
+  var zooms: [ZoomSegment] = []
 
   var duration: Double { spans.reduce(0) { $0 + $1.length } }
 
@@ -227,7 +229,9 @@ struct FilmEdits {
     guard next.reduce(0, { $0 + $1.length }) >= 0.1 else {
       throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage."))
     }
+    let sourceZooms = zooms.map { ($0, sourceTime($0.start), sourceTime($0.end)) }
     spans = next
+    remapZooms(from: sourceZooms)
   }
 
   func segmentIndex(at outputTime: Double) -> Int? {
@@ -280,7 +284,9 @@ struct FilmEdits {
     guard candidate.reduce(0, { $0 + $1.length }) >= 0.1 else {
       throw FilmError(tr("变速后总时长不能少于 0.1 秒。", "Total duration must stay at least 0.1 seconds."))
     }
+    let sourceZooms = zooms.map { ($0, sourceTime($0.start), sourceTime($0.end)) }
     spans = candidate
+    remapZooms(from: sourceZooms)
   }
 
   mutating func deleteSegment(_ index: Int) throws {
@@ -292,7 +298,96 @@ struct FilmEdits {
     guard candidate.reduce(0, { $0 + $1.length }) >= 0.1 else {
       throw FilmError(tr("请至少保留 0.1 秒画面。", "Keep at least 0.1 seconds of footage."))
     }
+    let sourceZooms = zooms.map { ($0, sourceTime($0.start), sourceTime($0.end)) }
     spans = candidate
+    remapZooms(from: sourceZooms)
+  }
+
+  private mutating func remapZooms(from sourceZooms: [(ZoomSegment, Double, Double)]) {
+    var remapped = [ZoomSegment]()
+    for (seg, srcStart, srcEnd) in sourceZooms {
+      var cursor = 0.0
+      var outStart: Double?
+      var outEnd: Double?
+      for span in spans {
+        let sp = max(0.25, span.speed)
+        let lo = max(srcStart, span.start)
+        let hi = min(srcEnd, span.end)
+        if hi > lo {
+          let s = cursor + (lo - span.start) / sp
+          let e = cursor + (hi - span.start) / sp
+          outStart = outStart.map { min($0, s) } ?? s
+          outEnd = outEnd.map { max($0, e) } ?? e
+        }
+        cursor += span.length
+      }
+      if let s = outStart, let e = outEnd, e - s >= 0.2 {
+        var copy = seg
+        copy.start = s
+        copy.end = e
+        remapped.append(copy)
+      }
+    }
+    zooms = remapped.sorted { $0.start < $1.start }
+  }
+
+  mutating func addZoom(_ segment: ZoomSegment) {
+    let total = duration
+    guard total >= 0.25 else { return }
+    var s = max(0, min(total - 0.25, segment.start))
+    var e = max(s + 0.25, min(total, segment.end))
+    if e > total {
+      e = total
+      s = max(0, e - 0.25)
+    }
+    var copy = segment
+    copy.start = s
+    copy.end = e
+    zooms = Self.resolveNonOverlapping(zooms, inserting: copy, total: total)
+  }
+
+  mutating func updateZoom(_ segment: ZoomSegment) {
+    guard zooms.contains(where: { $0.id == segment.id }) else { return }
+    let total = duration
+    var copy = segment
+    copy.start = max(0, min(total - 0.2, copy.start))
+    copy.end = max(copy.start + 0.2, min(total, copy.end))
+    let others = zooms.filter { $0.id != segment.id }
+    zooms = Self.resolveNonOverlapping(others, inserting: copy, total: total)
+  }
+
+  /// Ensures zoom segments never overlap on the track or snap abruptly mid-playback.
+  private static func resolveNonOverlapping(
+    _ existing: [ZoomSegment], inserting candidate: ZoomSegment, total: Double
+  ) -> [ZoomSegment] {
+    var result = [ZoomSegment]()
+    for seg in existing {
+      if seg.end <= candidate.start + 0.001 || seg.start >= candidate.end - 0.001 {
+        result.append(seg)
+      } else if seg.start < candidate.start && seg.end > candidate.end {
+        // Split or keep left side if >= 0.25s
+        var left = seg
+        left.end = candidate.start
+        if left.end - left.start >= 0.25 { result.append(left) }
+      } else if seg.start < candidate.start {
+        var trimmed = seg
+        trimmed.end = candidate.start
+        if trimmed.end - trimmed.start >= 0.25 { result.append(trimmed) }
+      } else if seg.end > candidate.end {
+        var trimmed = seg
+        trimmed.start = candidate.end
+        if trimmed.end - trimmed.start >= 0.25 { result.append(trimmed) }
+      }
+    }
+    var finalCand = candidate
+    finalCand.start = max(0, min(total - 0.2, finalCand.start))
+    finalCand.end = max(finalCand.start + 0.2, min(total, finalCand.end))
+    result.append(finalCand)
+    return result.sorted { $0.start < $1.start }
+  }
+
+  mutating func removeZoom(id: UUID) {
+    zooms.removeAll { $0.id == id }
   }
 
   // Adding a privacy effect must never mutate cuts, selection or audio.
@@ -575,11 +670,27 @@ struct FilmMix {
     }
     params.inputParameters = volumes
     var video: AVVideoComposition?
+    let cursorCompositor: CursorCompositor? = {
+      guard let events = take.events, !events.samples.isEmpty, edits.cursor.enabled else { return nil }
+      return CursorCompositor(events: events, settings: edits.cursor)
+    }()
+    let zoomTrajectory: CursorTrajectory? = {
+      if let cursorCompositor { return cursorCompositor.trajectory }
+      if let events = take.events, !events.samples.isEmpty {
+        return CursorTrajectory(events: events, settings: edits.cursor)
+      }
+      return nil
+    }()
+    let zoomEvaluator: SmartZoomEvaluator? =
+      edits.zooms.isEmpty
+      ? nil : SmartZoomEvaluator(segments: edits.zooms, edits: edits, trajectory: zoomTrajectory)
     let frameCompositor =
       edits.frameStyle.isActive
       ? FrameStyleCompositor(style: edits.frameStyle, sourceSize: sourceSize) : nil
     let finalSize = frameCompositor?.canvasSize ?? sourceSize
-    if !edits.masks.isEmpty || !edits.tracks.isEmpty || frameCompositor != nil {
+    if !edits.masks.isEmpty || !edits.tracks.isEmpty || cursorCompositor != nil
+      || zoomEvaluator != nil || frameCompositor != nil
+    {
       let fps = max(1, take.fps)
       let mutable = AVMutableVideoComposition(
         asset: out,
@@ -592,6 +703,13 @@ struct FilmMix {
               // A cut at a fractional frame can straddle two source intervals.
               let boxes = try edits.boxes(at: time, tolerance: 1.0 / Double(fps))
               image = try FilmMask.cover(image, boxes: boxes)
+            }
+            if let cursorCompositor {
+              let srcT = edits.sourceTime(time)
+              image = cursorCompositor.composite(image, at: srcT)
+            }
+            if let zoomEvaluator {
+              image = zoomEvaluator.apply(to: image, at: time).0
             }
             if let frameCompositor {
               image = frameCompositor.composite(image)

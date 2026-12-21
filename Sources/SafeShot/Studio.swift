@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 enum StudioInspectorTab: String, CaseIterable, Identifiable {
   case background
+  case cursor
+  case zoom
   case clip
   case audio
 
@@ -12,6 +14,8 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .background: return tr("背景", "Background")
+    case .cursor: return tr("光标", "Cursor")
+    case .zoom: return tr("特写", "Zoom")
     case .clip: return tr("变速", "Speed")
     case .audio: return tr("音频", "Audio")
     }
@@ -20,6 +24,8 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
   var icon: String {
     switch self {
     case .background: return "photo.artframe"
+    case .cursor: return "cursorarrow.motionlines"
+    case .zoom: return "plus.magnifyingglass"
     case .clip: return "gauge.with.dots.needle.67percent"
     case .audio: return "waveform.and.mic"
     }
@@ -60,6 +66,7 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
   @Published var upper = 0.0
   @Published var tool = ShieldTool.watch
   @Published var timelineZoom: Double = 1.0
+  @Published var selectedZoomID: UUID?
   @Published var job = ""
   @Published private(set) var showModal = false
   @Published var progress = 0.0
@@ -84,6 +91,9 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     return false
   }
   var totalMasks: Int { take.shields + edits.masks.count + edits.tracks.count }
+  var hasCursorEvents: Bool { !(take.events?.samples.isEmpty ?? true) }
+  var hasClickEvents: Bool { !(take.events?.clicks.isEmpty ?? true) }
+  var selectedZoom: ZoomSegment? { edits.zooms.first { $0.id == selectedZoomID } }
   var notice: String {
     if !warning.isEmpty { return warning }
     if !reviewGaps.isEmpty {
@@ -265,6 +275,58 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     guard next.edits.frameStyle != edits.frameStyle else { return }
     change(next)
   }
+  func updateCursor(_ mutate: (inout CursorSettings) -> Void) {
+    var next = snapshot
+    mutate(&next.edits.cursor)
+    guard next.edits.cursor != edits.cursor else { return }
+    change(next)
+  }
+  func addZoom(at startTime: Double? = nil, scale: Double = 1.8) {
+    guard duration >= 0.25 else { return }
+    let t = startTime ?? time
+    let segLen = min(1.8, max(0.5, duration * 0.25))
+    let s = max(0, min(duration - 0.25, t))
+    let e = min(duration, s + segLen)
+    let mode: ZoomMode = hasCursorEvents ? .followCursor : .manual(x: 0.5, y: 0.5)
+    let seg = ZoomSegment(start: s, end: e, scale: scale, mode: mode)
+    var next = snapshot
+    next.edits.addZoom(seg)
+    selectedZoomID = seg.id
+    next.time = min(duration, s + min(0.35, (e - s) * 0.5))
+    change(next)
+  }
+  func autoGenerateZooms() {
+    guard let events = take.events, !events.clicks.isEmpty else { return }
+    let generated = SmartZoomEvaluator.autoGenerate(from: events, edits: edits)
+    guard !generated.isEmpty else {
+      showToast(tr("当前片段内未检测到点击事件", "No clicks found in current clips"))
+      return
+    }
+    var next = snapshot
+    next.edits.zooms = generated
+    selectedZoomID = generated.first?.id
+    change(next)
+    showToast(tr("已自动生成 \(generated.count) 段特写", "Generated \(generated.count) smart zooms"))
+  }
+  func updateZoom(_ seg: ZoomSegment) {
+    var next = snapshot
+    next.edits.updateZoom(seg)
+    guard next.edits.zooms != edits.zooms else { return }
+    change(next)
+  }
+  func removeZoom(id: UUID) {
+    var next = snapshot
+    next.edits.removeZoom(id: id)
+    if selectedZoomID == id { selectedZoomID = next.edits.zooms.first?.id }
+    change(next)
+  }
+  func clearZooms() {
+    guard !edits.zooms.isEmpty else { return }
+    var next = snapshot
+    next.edits.zooms = []
+    selectedZoomID = nil
+    change(next)
+  }
   func setVolume(_ volume: Float, for kind: SoundSource) {
     var next = snapshot
     next.edits.volumes[kind] = max(0, min(2.0, volume))
@@ -318,6 +380,8 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     preview.spans = [gap.source]
     preview.tracks.remove(at: gap.track)
     preview.frameStyle = VideoFrameStyle()
+    preview.zooms = []
+    preview.cursor.enabled = false
     return try await FilmMix.make(take, preview)
   }
 
@@ -363,6 +427,7 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
     let previous = snapshot
     let needsStripRefresh =
       proposed.edits.spans != edits.spans || proposed.edits.frameStyle != edits.frameStyle
+      || proposed.edits.cursor != edits.cursor || proposed.edits.zooms != edits.zooms
       || proposed.edits.masks.count != edits.masks.count
       || proposed.edits.tracks.count != edits.tracks.count || follow != nil
     let needsWaveformRefresh =
@@ -613,7 +678,11 @@ private struct PlayerPane: NSViewRepresentable {
 
 private struct Timeline: View {
   @ObservedObject var model: StudioModel
+  var onSelectZoom: () -> Void = {}
   @State private var dragging: Int?
+  @State private var draggingZoomID: UUID?
+  @State private var draggingZoomEdge: Int = 0 // 0 = body, 1 = start, 2 = end
+  @State private var dragZoomDraft: ZoomSegment?
 
   private func rulerInterval(for width: CGFloat, duration: Double) -> Double {
     guard duration > 0 else { return 1 }
@@ -647,7 +716,7 @@ private struct Timeline: View {
       } else {
         timelineTrack(width: viewportWidth)
       }
-    }.frame(height: model.timelineZoom > 1.01 ? 82 : 68).padding(.horizontal, 7).padding(.vertical, 4)
+    }.frame(height: model.timelineZoom > 1.01 ? 104 : 90).padding(.horizontal, 7).padding(.vertical, 4)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(tr("时间轴", "Timeline"))
       .accessibilityValue(timeLabel(model.time, decimal: true))
@@ -681,6 +750,102 @@ private struct Timeline: View {
       }
       .frame(width: width, height: 15)
       .allowsHitTesting(false)
+
+      // Smart Zoom Track (click empty space to add zoom, drag segments or handles to edit)
+      ZStack(alignment: .leading) {
+        RoundedRectangle(cornerRadius: 5)
+          .fill(.primary.opacity(0.045))
+          .overlay(
+            RoundedRectangle(cornerRadius: 5)
+              .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+          )
+        if model.edits.zooms.isEmpty {
+          HStack(spacing: 4) {
+            Image(systemName: "plus.magnifyingglass").font(.system(size: 9))
+            Text(tr("点击轨道添加特写镜头", "Click track to add smart zoom"))
+              .font(.system(size: 10))
+          }
+          .foregroundStyle(.secondary.opacity(0.75))
+          .frame(maxWidth: .infinity)
+          .allowsHitTesting(false)
+        }
+        ForEach(model.edits.zooms) { rawSeg in
+          let seg = (draggingZoomID == rawSeg.id ? dragZoomDraft : nil) ?? rawSeg
+          let sx = seg.start * factor
+          let sw = max(14, (seg.end - seg.start) * factor)
+          let selected = model.selectedZoomID == seg.id
+          RoundedRectangle(cornerRadius: 5)
+            .fill(iris.opacity(selected ? 0.92 : 0.68))
+            .overlay(
+              RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(selected ? Color.white : .clear, lineWidth: 1.5)
+            )
+            .overlay {
+              if sw >= 36 {
+                Text(String(format: "%.1fx", seg.scale))
+                  .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                  .foregroundStyle(.white)
+                  .lineLimit(1)
+              }
+            }
+            .frame(width: sw, height: 18)
+            .gesture(
+              DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                  if draggingZoomID == nil {
+                    draggingZoomID = rawSeg.id
+                    dragZoomDraft = rawSeg
+                    model.selectedZoomID = rawSeg.id
+                    onSelectZoom()
+                    let localX = value.startLocation.x
+                    if localX <= 8 {
+                      draggingZoomEdge = 1
+                    } else if localX >= sw - 8 {
+                      draggingZoomEdge = 2
+                    } else {
+                      draggingZoomEdge = 0
+                    }
+                  }
+                  guard var draft = dragZoomDraft else { return }
+                  let dt = value.translation.width / factor
+                  if draggingZoomEdge == 1 {
+                    draft.start = max(0, min(rawSeg.end - 0.25, rawSeg.start + dt))
+                  } else if draggingZoomEdge == 2 {
+                    draft.end = min(duration, max(rawSeg.start + 0.25, rawSeg.end + dt))
+                  } else {
+                    let len = rawSeg.end - rawSeg.start
+                    let ns = max(0, min(duration - len, rawSeg.start + dt))
+                    draft.start = ns
+                    draft.end = ns + len
+                  }
+                  dragZoomDraft = draft
+                }
+                .onEnded { value in
+                  if let draft = dragZoomDraft, abs(value.translation.width) > 2 {
+                    model.updateZoom(draft)
+                  } else {
+                    model.seek(rawSeg.start + min(0.35, rawSeg.duration * 0.5))
+                  }
+                  draggingZoomID = nil
+                  dragZoomDraft = nil
+                }
+            )
+            .offset(x: sx)
+        }
+      }
+      .frame(width: width, height: 20)
+      .contentShape(Rectangle())
+      .onTapGesture { loc in
+        let t = min(duration, max(0, loc.x / factor))
+        if let hit = model.edits.zooms.first(where: { t >= $0.start && t <= $0.end }) {
+          model.selectedZoomID = hit.id
+          model.seek(hit.start + min(0.35, hit.duration * 0.5))
+          onSelectZoom()
+        } else {
+          model.addZoom(at: t)
+          onSelectZoom()
+        }
+      }
 
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: 9).fill(.primary.opacity(0.055))
@@ -842,9 +1007,14 @@ private struct StudioInspectorPanel: View {
   @State private var draftShadow = 0.42
   @State private var customColor = Color.indigo
   @State private var draftVolumes: [SoundSource: Double] = [:]
+  @State private var draftCursorScale = 1.35
+  @State private var draftCursorSmooth = 0.55
+  @State private var draftClickRadius = 32.0
+  @State private var draftZoomScale = 1.8
   @State private var isSyncing = false
 
   private let speedPresets: [Double] = [0.5, 1.0, 1.25, 1.5, 2.0, 4.0]
+  private let zoomScalePresets: [Double] = [1.5, 1.8, 2.2, 2.8]
 
   private func syncFromModel() {
     isSyncing = true
@@ -861,6 +1031,12 @@ private struct StudioInspectorPanel: View {
       customColor = c.swiftUIColor
     case .image: bgMode = 3
     }
+    draftCursorScale = model.edits.cursor.scale
+    draftCursorSmooth = model.edits.cursor.smoothing
+    draftClickRadius = model.edits.cursor.clickRadius
+    if let z = model.selectedZoom {
+      draftZoomScale = z.scale
+    }
     for track in model.take.audio {
       draftVolumes[track.kind] = Double(model.edits.volume(for: track.kind))
     }
@@ -872,6 +1048,10 @@ private struct StudioInspectorPanel: View {
         switch tab {
         case .background:
           backgroundSection
+        case .cursor:
+          cursorSection
+        case .zoom:
+          zoomSection
         case .clip:
           clipSpeedSection
         case .audio:
@@ -885,6 +1065,9 @@ private struct StudioInspectorPanel: View {
     .onAppear(perform: syncFromModel)
     .onChange(of: model.edits.frameStyle) { _, _ in syncFromModel() }
     .onChange(of: model.edits.volumes) { _, _ in syncFromModel() }
+    .onChange(of: model.edits.cursor) { _, _ in syncFromModel() }
+    .onChange(of: model.edits.zooms) { _, _ in syncFromModel() }
+    .onChange(of: model.selectedZoomID) { _, _ in syncFromModel() }
   }
 
   private var backgroundSection: some View {
@@ -1036,6 +1219,257 @@ private struct StudioInspectorPanel: View {
     }
   }
 
+  private var cursorSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(tr("光标与点击动效", "Cursor & Clicks")).font(.subheadline.weight(.semibold))
+      if !model.hasCursorEvents {
+        Text(
+          tr(
+            "此视频不含光标轨迹数据（外部导入或录制时关闭了光标）。你仍可在「特写」标签使用定点特写。",
+            "No cursor metadata in this video (imported file or cursor disabled). Manual Smart Zoom is still available in the Zoom tab."
+          )
+        )
+        .font(.caption).foregroundStyle(.secondary)
+      } else {
+        Toggle(
+          tr("显示矢量光标", "Show Vector Cursor"),
+          isOn: Binding(
+            get: { model.edits.cursor.enabled },
+            set: { val in model.updateCursor { $0.enabled = val } }
+          )
+        )
+        .font(.caption)
+        .toggleStyle(.switch)
+        .controlSize(.small)
+
+        if model.edits.cursor.enabled {
+          Text(tr("光标样式", "Style")).font(.caption).foregroundStyle(.secondary)
+          Picker(
+            "",
+            selection: Binding(
+              get: { model.edits.cursor.style },
+              set: { val in model.updateCursor { $0.style = val } }
+            )
+          ) {
+            ForEach(CursorStyle.allCases) { style in
+              Text(style.title).tag(style)
+            }
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .controlSize(.small)
+
+          sliderRow(
+            title: tr("光标大小", "Size"),
+            valueText: String(format: "%.2fx", draftCursorScale),
+            value: $draftCursorScale, range: 0.8...2.8
+          ) {
+            model.updateCursor { $0.scale = draftCursorScale }
+          }
+          sliderRow(
+            title: tr("轨迹平滑", "Smoothing"),
+            valueText: "\(Int((draftCursorSmooth * 100).rounded()))%",
+            value: $draftCursorSmooth, range: 0.0...1.0
+          ) {
+            model.updateCursor { $0.smoothing = draftCursorSmooth }
+          }
+          Toggle(
+            tr("静止自动隐藏", "Auto-hide when idle"),
+            isOn: Binding(
+              get: { model.edits.cursor.autoHideIdle },
+              set: { val in model.updateCursor { $0.autoHideIdle = val } }
+            )
+          )
+          .font(.caption)
+          .toggleStyle(.switch)
+          .controlSize(.small)
+
+          Divider()
+          Toggle(
+            tr("点击高亮波纹", "Click Ripple"),
+            isOn: Binding(
+              get: { model.edits.cursor.showClicks },
+              set: { val in model.updateCursor { $0.showClicks = val } }
+            )
+          )
+          .font(.caption)
+          .toggleStyle(.switch)
+          .controlSize(.small)
+
+          if model.edits.cursor.showClicks {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
+              ForEach(Array(RGBAColor.solidPresets.dropFirst(4).prefix(6).enumerated()), id: \.offset) { _, color in
+                let selected = model.edits.cursor.clickColor == color
+                Button {
+                  model.updateCursor { $0.clickColor = color }
+                } label: {
+                  Circle()
+                    .fill(color.swiftUIColor)
+                    .frame(width: 22, height: 22)
+                    .overlay(
+                      Circle().strokeBorder(selected ? irisInk : .primary.opacity(0.18), lineWidth: selected ? 2.5 : 1)
+                    )
+                    .overlay(
+                      Circle().inset(by: 2.5).strokeBorder(selected ? Color.white : .clear, lineWidth: 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+              }
+            }
+            sliderRow(
+              title: tr("波纹半径", "Ripple Radius"),
+              valueText: "\(Int(draftClickRadius.rounded())) px",
+              value: $draftClickRadius, range: 16...56
+            ) {
+              model.updateCursor { $0.clickRadius = draftClickRadius }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private var zoomSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text(tr("智能特写镜头", "Smart Zoom")).font(.subheadline.weight(.semibold))
+        Spacer()
+        if !model.edits.zooms.isEmpty {
+          Text("\(model.edits.zooms.count)")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+      }
+
+      HStack(spacing: 6) {
+        Button {
+          model.addZoom()
+        } label: {
+          Label(tr("添加特写", "Add Zoom"), systemImage: "plus.magnifyingglass")
+            .font(.caption).frame(maxWidth: .infinity)
+        }
+        Button {
+          model.autoGenerateZooms()
+        } label: {
+          Label(tr("自动生成", "Auto"), systemImage: "sparkles")
+            .font(.caption).frame(maxWidth: .infinity)
+        }
+        .disabled(!model.hasClickEvents)
+        .help(tr("根据录制时的鼠标点击自动生成特写段落", "Generate zoom segments from recorded clicks"))
+      }
+
+      if let seg = model.selectedZoom {
+        Divider()
+        HStack {
+          Text(tr("当前特写", "Selected Zoom")).font(.caption.weight(.semibold))
+          Spacer()
+          Text(timeLabel(seg.start, decimal: true) + " – " + timeLabel(seg.end, decimal: true))
+            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }
+
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+          ForEach(zoomScalePresets, id: \.self) { preset in
+            let selected = abs(seg.scale - preset) < 0.05
+            Button {
+              var updated = seg
+              updated.scale = preset
+              draftZoomScale = preset
+              model.updateZoom(updated)
+            } label: {
+              Text(String(format: "%.1fx", preset))
+                .font(.caption.weight(selected ? .semibold : .regular).monospacedDigit())
+                .frame(maxWidth: .infinity).frame(height: 24)
+                .background(selected ? irisInk.opacity(0.16) : .primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(selected ? irisInk.opacity(0.65) : .clear, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+
+        sliderRow(
+          title: tr("放大倍率", "Zoom Scale"),
+          valueText: String(format: "%.2fx", draftZoomScale),
+          value: $draftZoomScale, range: 1.25...3.5
+        ) {
+          var updated = seg
+          updated.scale = draftZoomScale
+          model.updateZoom(updated)
+        }
+
+        let isManual: Bool = {
+          if case .manual = seg.mode { return true }
+          return false
+        }()
+        Picker(
+          "",
+          selection: Binding<Int>(
+            get: { isManual ? 1 : 0 },
+            set: { val in
+              var updated = seg
+              updated.mode = val == 0 ? .followCursor : .manual(x: 0.5, y: 0.5)
+              model.updateZoom(updated)
+            }
+          )
+        ) {
+          Text(tr("跟随光标", "Follow Cursor")).tag(0).disabled(!model.hasCursorEvents)
+          Text(tr("定点特写", "Manual Target")).tag(1)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+
+        if case .manual(let mx, let my) = seg.mode {
+          Text(
+            tr(
+              "点击或拖动预览画面设定焦点 (\(Int(mx * 100))%, \(Int(my * 100))%)",
+              "Click or drag preview to aim focus (\(Int(mx * 100))%, \(Int(my * 100))%)"
+            )
+          )
+          .font(.caption2).foregroundStyle(.secondary)
+        }
+
+        Button(role: .destructive) {
+          model.removeZoom(id: seg.id)
+        } label: {
+          Label(tr("删除此特写", "Remove Zoom"), systemImage: "trash")
+            .font(.caption).frame(maxWidth: .infinity)
+        }
+      }
+
+      if !model.edits.zooms.isEmpty {
+        Divider()
+        VStack(spacing: 4) {
+          ForEach(Array(model.edits.zooms.enumerated()), id: \.element.id) { idx, seg in
+            let selected = model.selectedZoomID == seg.id
+            Button {
+              model.selectedZoomID = seg.id
+              model.seek(seg.start + min(0.35, seg.duration * 0.5))
+            } label: {
+              HStack {
+                Text("#\(idx + 1)").font(.caption2.bold()).foregroundStyle(irisInk)
+                Text(timeLabel(seg.start, decimal: true) + "–" + timeLabel(seg.end, decimal: true))
+                  .font(.caption2.monospacedDigit())
+                Spacer()
+                Text(String(format: "%.1fx", seg.scale))
+                  .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+              }
+              .padding(.horizontal, 8).padding(.vertical, 5)
+              .background(selected ? irisInk.opacity(0.14) : .primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        Button(role: .destructive) {
+          model.clearZooms()
+        } label: {
+          Text(tr("清除全部特写", "Clear All Zooms")).font(.caption).frame(maxWidth: .infinity)
+        }
+      }
+    }
+  }
+
   private var clipSpeedSection: some View {
     let segIdx = model.selectedSegmentIndex
     let currentSpeed = model.edits.spans.indices.contains(segIdx) ? model.edits.spans[segIdx].speed : 1.0
@@ -1179,6 +1613,7 @@ struct StudioView: View {
   @State private var inspectorOpen = false
   @State private var initializedInspector = false
   @State private var userToggledInspector = false
+  @State private var draftManualTarget: CGPoint?
   @Environment(\.accessibilityReduceTransparency) private var solid
 
   var body: some View {
@@ -1203,14 +1638,61 @@ struct StudioView: View {
                 .aspectRatio(model.outputSize, contentMode: .fit)
                 .overlay {
                   GeometryReader { frameGeo in
-                    MaskDrawing(tool: model.tool, add: model.addMask)
-                      .frame(
-                        width: frameGeo.size.width * normRect.width,
-                        height: frameGeo.size.height * normRect.height
-                      )
-                      .offset(
-                        x: frameGeo.size.width * normRect.minX,
-                        y: frameGeo.size.height * normRect.minY)
+                    let contentW = frameGeo.size.width * normRect.width
+                    let contentH = frameGeo.size.height * normRect.height
+                    let offsetX = frameGeo.size.width * normRect.minX
+                    let offsetY = frameGeo.size.height * normRect.minY
+                    ZStack(alignment: .topLeading) {
+                      MaskDrawing(tool: model.tool, add: model.addMask)
+                      if inspectorOpen && model.tool == .watch && activeTab == .zoom,
+                        let seg = model.selectedZoom,
+                        case .manual(let mx, let my) = seg.mode
+                      {
+                        let viewport = SmartZoomEvaluator(
+                          segments: model.edits.zooms, edits: model.edits, trajectory: nil
+                        ).currentViewport(at: model.time)
+                        let srcX = draftManualTarget?.x ?? CGFloat(mx)
+                        let srcY = draftManualTarget?.y ?? CGFloat(my)
+                        let viewX = min(1, max(0, (srcX - viewport.minX) / max(0.01, viewport.width)))
+                        let viewY = min(1, max(0, (srcY - viewport.minY) / max(0.01, viewport.height)))
+                        Color.clear
+                          .contentShape(Rectangle())
+                          .overlay(alignment: .topLeading) {
+                            ZStack {
+                              Circle().stroke(.black.opacity(0.6), lineWidth: 3).frame(width: 24, height: 24)
+                              Circle().stroke(.white, lineWidth: 1.5).frame(width: 24, height: 24)
+                              Circle().fill(iris).frame(width: 6, height: 6)
+                            }
+                            .offset(
+                              x: max(0, min(contentW, contentW * viewX)) - 12,
+                              y: max(0, min(contentH, contentH * viewY)) - 12
+                            )
+                            .allowsHitTesting(false)
+                          }
+                          .gesture(
+                            DragGesture(minimumDistance: 0)
+                              .onChanged { value in
+                                let vx = min(1, max(0, value.location.x / max(1, contentW)))
+                                let vy = min(1, max(0, value.location.y / max(1, contentH)))
+                                let nx = min(1, max(0, viewport.minX + vx * viewport.width))
+                                let ny = min(1, max(0, viewport.minY + vy * viewport.height))
+                                draftManualTarget = CGPoint(x: nx, y: ny)
+                              }
+                              .onEnded { value in
+                                let vx = min(1, max(0, value.location.x / max(1, contentW)))
+                                let vy = min(1, max(0, value.location.y / max(1, contentH)))
+                                let nx = min(1, max(0, viewport.minX + vx * viewport.width))
+                                let ny = min(1, max(0, viewport.minY + vy * viewport.height))
+                                draftManualTarget = nil
+                                var updated = seg
+                                updated.mode = .manual(x: Double(nx), y: Double(ny))
+                                model.updateZoom(updated)
+                              }
+                          )
+                      }
+                    }
+                    .frame(width: contentW, height: contentH)
+                    .offset(x: offsetX, y: offsetY)
                   }
                 }
                 .clipShape(Rectangle()).shadow(color: .black.opacity(0.14), radius: 12, y: 4)
@@ -1233,7 +1715,11 @@ struct StudioView: View {
         Divider()
         VStack(spacing: 8) {
           transport
-          Timeline(model: model)
+          Timeline(model: model) {
+            activeTab = .zoom
+            inspectorOpen = true
+            userToggledInspector = true
+          }
           cuts
           HStack {
             if !model.notice.isEmpty {
@@ -1480,7 +1966,7 @@ struct StudioView: View {
       return tr("在首帧框选目标。暂时找不到时会继续搜索，并标出需要复核的片段。", "Select a target on the first frame. Tracking keeps searching and flags uncertain ranges for review.")
     case .watch:
       return model.edits.tracks.isEmpty
-        ? tr("拖动两端选择片段，⌘B 分割片段，左侧可调背景与变速。", "Drag ends to trim, ⌘B to split, use the left rail for background & speed.")
+        ? tr("拖动两端裁剪，⌘B 分割，点击特写轨道加镜头，左侧可调背景、光标与变速。", "Drag ends to trim, ⌘B to split, click zoom track to add zooms, use the left rail for canvas & cursor.")
         : tr("请逐段复核自动追踪效果，尤其是重叠、跳变和遮挡处。", "Review tracking carefully, especially around overlaps, cuts and obstructions.")
     }
   }

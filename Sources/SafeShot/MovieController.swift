@@ -114,6 +114,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   private var maskPlane: ShotPanel?
   private var selectionFrame = CGRect.zero
   private var session: FilmCapture?
+  private var eventRecorder: LiveEventRecorder?
   private var launch: Task<Void, Never>?
   private var timer: Timer?
   private var since = 0.0
@@ -254,6 +255,7 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
       ?? RecordOptions(
         mic: d.bool(forKey: "filmMic"), system: d.bool(forKey: "filmSound"),
         cursor: !d.bool(forKey: "filmNoCursor"),
+        studioCursor: !d.bool(forKey: "filmNoCursor"),
         countdown: [0, 3, 5, 10].contains(delay) ? delay : 3,
         fps: d.integer(forKey: "filmRate") == 60 ? 60 : 30,
         format: savedFormat,
@@ -565,6 +567,8 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   }
   private func reset() {
     micMonitor.stop()
+    _ = eventRecorder?.finish()
+    eventRecorder = nil
     endCountdownKeys()
     maskRequest?.cancel()
     maskRequest = nil
@@ -673,7 +677,8 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
         phase = .starting
         let capture = try await target.excludingControls()
         try Task.checkCancellation()
-        let opts = options
+        var opts = options
+        opts.studioCursor = opts.cursor
         let sink = try await Task.detached(priority: .userInitiated) {
           try FilmCapture(size: target.pixels, options: opts, reference: poster)
         }.value
@@ -682,6 +687,18 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
           return
         }
         session = sink
+        if opts.cursor {
+          let recorder = LiveEventRecorder(
+            captureRect: { [weak self] in
+              guard let self else { return .zero }
+              return self.shade.frame ?? self.selectionFrame
+            },
+            timestamp: { [weak sink] in
+              sink?.currentRecordingTime()
+            })
+          recorder.start()
+          eventRecorder = recorder
+        }
         sink.onInterruption = { [weak self, weak sink] info in
           Task { @MainActor in
             guard let self, let sink, self.session === sink else { return }
@@ -752,6 +769,8 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
         }
       } catch is CancellationError { return } catch {
         guard !Task.isCancelled else { return }
+        _ = eventRecorder?.finish()
+        eventRecorder = nil
         if let session { _ = try? await session.finish(discard: true) }
         self.session = nil
         hideControls()
@@ -959,6 +978,8 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
   }
   private func finish(_ sink: FilmCapture, discard: Bool) async {
     phase = .finishing
+    _ = eventRecorder?.finish()
+    eventRecorder = nil
     shade.stop()
     followedWindow = nil
     timer?.invalidate()
@@ -969,9 +990,15 @@ enum RecordingAspectPreset: String, CaseIterable, Identifiable, Equatable {
       return
     }
     do {
-      guard let take = try await sink.finish(discard: discard) else {
+      let capturedEvents = eventRecorder?.finish()
+      eventRecorder = nil
+      guard var take = try await sink.finish(discard: discard) else {
         reset()
         return
+      }
+      if let capturedEvents, !capturedEvents.isEmpty {
+        try? capturedEvents.save(to: take.workspace.folder.appendingPathComponent("events.json"))
+        take.events = capturedEvents
       }
       self.session = nil
       window?.delegate = nil
