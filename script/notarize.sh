@@ -75,7 +75,7 @@ notarize() {
     mv "$state.tmp" "$state.submit.json"
   fi
   id=$(plutil -extract id raw "$state.submit.json")
-  echo "等待 Apple 审核 $label，提交编号 $id"
+  echo "等待 Apple 审核 ${label}，提交编号 ${id}"
   if ! xcrun notarytool wait "$id" -p "$profile" --timeout 30m --output-format json > "$state.result.json"; then
     xcrun notarytool info "$id" -p "$profile" --output-format json > "$state.result.json"
   fi
@@ -85,7 +85,7 @@ notarize() {
     "In Progress") fail 'Apple 仍在处理。再次运行 --release 将接续等待。' ;;
     *)
       xcrun notarytool log "$id" -p "$profile" "$state.log.json" || true
-      fail "Apple 审核结果为 $status。请检查 $state.log.json" ;;
+      fail "Apple 审核结果为 ${status}。请检查 ${state}.log.json" ;;
   esac
 }
 codesign --verify --strict -R '=certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
@@ -111,4 +111,4 @@ if ! xcrun stapler validate "$dmg" >/dev/null 2>&1; then xcrun stapler staple "$
 ./script/verify_distribution.sh "$dmg"
 cp -n "$dmg" "dist/$name"
 cmp "$dmg" "dist/$name"
-echo "已生成 dist/$name，尚未发布至 GitHub。"
+echo "已生成 dist/${name}，尚未发布至 GitHub。"
