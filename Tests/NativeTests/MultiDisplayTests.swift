@@ -184,4 +184,89 @@ import XCTest
     let expected = CGRect(x: screen.frame.minX + 50, y: screen.frame.maxY - 200, width: 300, height: 160)
     XCTAssertEqual(bar.frame, RecordingLayout.toolbar(target: expected, visible: screen.visibleFrame))
   }
+
+  func testCrosshairLoupeAndHoverStayOnlyOnActiveDisplayWhileOtherScreensDim() async throws {
+    _ = NSApplication.shared
+    let previousLoupe = UserDefaults.standard.object(forKey: "loupe")
+    UserDefaults.standard.set(true, forKey: "loupe")
+    defer {
+      if let previousLoupe {
+        UserDefaults.standard.set(previousLoupe, forKey: "loupe")
+      } else {
+        UserDefaults.standard.removeObject(forKey: "loupe")
+      }
+    }
+
+    let app = SafeShotApp()
+    defer { app.closeCapture() }
+    app.presentShot = { panel, _ in XCTAssertFalse(panel.isVisible) }
+
+    func uniformImage() throws -> CGImage {
+      let r = try Raster(800, 520)
+      r.context.setFillColor(red: 160.0 / 255.0, green: 170.0 / 255.0, blue: 185.0 / 255.0, alpha: 1)
+      r.context.fill(CGRect(x: 0, y: 0, width: 800, height: 520))
+      return try r.image()
+    }
+
+    let leftFrame = CGRect(x: 0, y: 0, width: 800, height: 520)
+    let rightFrame = CGRect(x: 800, y: 0, width: 800, height: 520)
+    let leftPanel = ShotPanel(leftFrame)
+    let rightPanel = ShotPanel(rightFrame)
+    let first = CanvasView(try uniformImage(), scale: 1)
+    let second = CanvasView(try uniformImage(), scale: 1)
+    first.windowTargets = [.fullScreen(size: leftFrame.size)]
+    second.windowTargets = [.fullScreen(size: rightFrame.size)]
+    first.pickWindow = { _ in }
+    second.pickWindow = { _ in }
+    leftPanel.contentView = first
+    rightPanel.contentView = second
+    app.panels = [leftPanel, rightPanel]
+    app.bindSelection(first, to: leftPanel)
+    app.bindSelection(second, to: rightPanel)
+
+    func sampleMaxLuma(_ view: CanvasView, points: [(Int, Int)]) throws -> Int {
+      let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+      view.cacheDisplay(in: view.bounds, to: bitmap)
+      let rendered = try Raster(XCTUnwrap(bitmap.cgImage))
+      let sx = CGFloat(rendered.w) / view.bounds.width
+      let sy = CGFloat(rendered.h) / view.bounds.height
+      return points.map { (x, y) in
+        let col = min(rendered.w - 1, max(0, Int(CGFloat(x) * sx)))
+        let row = min(rendered.h - 1, max(0, Int(CGFloat(y) * sy)))
+        let i = (row * rendered.w + col) * 4
+        return (Int(rendered.bytes[i]) + Int(rendered.bytes[i + 1]) + Int(rendered.bytes[i + 2])) / 3
+      }.max() ?? 0
+    }
+
+    // 1. Pointer starts on left display: right display must be cleanly dimmed with no crosshair/loupe.
+    app.presentCapturePanels(at: CGPoint(x: 220, y: 260))
+    XCTAssertNotNil(first.activePointerPoint)
+    XCTAssertNotNil(first.hoverTarget)
+    XCTAssertNil(second.activePointerPoint)
+    XCTAssertNil(second.hoverTarget)
+    let rightIdleLuma = try sampleMaxLuma(second, points: [(120, 260), (400, 260), (760, 260), (400, 48)])
+    XCTAssertLessThan(rightIdleLuma, 115)
+
+    // 2. Pointer moves onto external right display at global (1080, 240); key left panel receives
+    // out-of-bounds mouseMoved first (AppKit behavior) -> left panel immediately clears & dims,
+    // while right panel activates crosshair & loupe at local (280, 280).
+    let outOfBoundsMove = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .mouseMoved, location: CGPoint(x: 1080, y: 240), modifierFlags: [],
+        timestamp: 0, windowNumber: leftPanel.windowNumber, context: nil, eventNumber: 2,
+        clickCount: 0, pressure: 0))
+    first.mouseMoved(with: outOfBoundsMove)
+    XCTAssertNil(first.activePointerPoint)
+    XCTAssertNil(first.hoverTarget)
+    XCTAssertEqual(second.activePointerPoint, CGPoint(x: 280, y: 280))
+    XCTAssertNotNil(second.hoverTarget)
+
+    // Left panel must now be uniformly dimmed with zero ghost crosshair along y=280 or clamped loupe on right edge.
+    let leftDimmedLuma = try sampleMaxLuma(first, points: [(100, 280), (400, 280), (700, 280), (780, 200)])
+    XCTAssertLessThan(leftDimmedLuma, 115)
+
+    // Right panel displays active crosshair line along y=280.
+    let rightCrosshairLuma = try sampleMaxLuma(second, points: [(620, 279), (620, 280), (620, 281)])
+    XCTAssertGreaterThan(rightCrosshairLuma, 190)
+  }
 }

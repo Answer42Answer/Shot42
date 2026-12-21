@@ -45,19 +45,33 @@ final class WindowPicker: NSView {
         rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited],
         owner: self))
   }
+  func clearHover() {
+    guard position != nil || active != nil else { return }
+    position = nil
+    active = nil
+  }
   func track(_ point: CGPoint) {
     if position == point { return }
     position = point
     hover?(underPointer.first?.id)
   }
   override func mouseMoved(with e: NSEvent) {
+    let p = convert(e.locationInWindow, from: nil)
+    guard p.x >= bounds.minX && p.x <= bounds.maxX && p.y >= bounds.minY && p.y <= bounds.maxY
+    else {
+      clearHover()
+      return
+    }
     if window?.isKeyWindow == false {
       window?.makeKey()
       window?.makeFirstResponder(self)
     }
-    track(convert(e.locationInWindow, from: nil))
+    track(p)
   }
   override func mouseEntered(with e: NSEvent) { mouseMoved(with: e) }
+  override func mouseExited(with e: NSEvent) {
+    clearHover()
+  }
   override func mouseDown(with e: NSEvent) {
     track(convert(e.locationInWindow, from: nil))
     if let active { select?(active) }
@@ -163,10 +177,11 @@ extension SafeShotApp {
   ) {
     canvas.windowTargets =
       candidates(windows, on: screen) + [.fullScreen(size: screen.frame.size)]
-    canvas.broadcastHover = { [weak self, weak canvas] id in
+    canvas.broadcastHover = { [weak self, weak canvas] _ in
       for p in self?.panels ?? [] {
-        let other = p.contentView as? CanvasView
-        other?.showTarget(id == kCGNullWindowID && other !== canvas ? nil : id)
+        if let other = p.contentView as? CanvasView, other !== canvas {
+          other.clearPointer()
+        }
       }
     }
     canvas.pickWindow = { [weak self, weak panel, weak canvas] id in
@@ -227,7 +242,11 @@ extension SafeShotApp {
       view.hover = { [weak self, weak view] id in
         for p in self?.panels ?? [] {
           let picker = p.contentView as? WindowPicker
-          picker?.active = id == kCGNullWindowID && picker !== view ? nil : id
+          if picker === view {
+            picker?.active = id
+          } else {
+            picker?.clearHover()
+          }
         }
       }
       view.select = { [weak self, weak panel] id in

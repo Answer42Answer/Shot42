@@ -551,6 +551,28 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
 
   func bindSelection(_ canvas: CanvasView, to panel: ShotPanel) {
+    canvas.activatePointer = { [weak self, weak canvas] in
+      for other in self?.panels ?? [] {
+        if let sibling = other.contentView as? CanvasView, sibling !== canvas {
+          sibling.clearPointer()
+        }
+      }
+    }
+    canvas.routeOutsidePointer = { [weak self, weak panel] screenPoint in
+      guard let self else { return }
+      guard
+        let targetPanel = self.panels.first(where: {
+          $0 !== panel
+            && CaptureDisplay.contains(screenPoint, in: $0.captureDisplay?.frame ?? $0.frame)
+        }), let targetCanvas = targetPanel.contentView as? CanvasView, targetCanvas.crop.isEmpty
+      else { return }
+      if targetPanel.isVisible && !targetPanel.isKeyWindow {
+        targetPanel.makeKey()
+        targetPanel.makeFirstResponder(targetCanvas)
+      }
+      let local = targetCanvas.convert(targetPanel.convertPoint(fromScreen: screenPoint), from: nil)
+      targetCanvas.primePointer(at: local)
+    }
     canvas.commitScreen = { [weak self, weak panel, weak canvas] in
       guard let self, let panel, self.panels.contains(panel) else { return }
       canvas?.commitScreen = nil
@@ -589,7 +611,11 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
       panel.initialFirstResponder = panel.contentView
       panel.alphaValue = 1
-      if panel !== focused { presentShot(panel, .passive) }
+      if panel !== focused {
+        (panel.contentView as? CanvasView)?.clearPointer()
+        (panel.contentView as? WindowPicker)?.clearHover()
+        presentShot(panel, .passive)
+      }
     }
     presentShot(focused, .editor)
     guard let view = focused.contentView else { return }

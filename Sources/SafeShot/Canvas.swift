@@ -52,6 +52,9 @@ final class CanvasView: NSView {
   #endif
   var output: ((Output) -> Void)?
   var commitScreen: (() -> Void)?
+  var activatePointer: (() -> Void)?
+  var routeOutsidePointer: ((CGPoint) -> Void)?
+  var activePointerPoint: CGPoint? { cursor }
   var awaitingSelection: Bool { !fixed && crop.isEmpty && !isEditing && textField == nil }
   var wantLong = false
   var completeOnRelease = false
@@ -82,8 +85,27 @@ final class CanvasView: NSView {
       broadcastHover?(id)
     }
   }
+  private func containsPointer(_ p: CGPoint) -> Bool {
+    p.x >= bounds.minX && p.x <= bounds.maxX && p.y >= bounds.minY && p.y <= bounds.maxY
+  }
+  func clearPointer() {
+    guard cursor != nil || hoverLocation != nil || hoverTarget != nil || copiedColorFormat != nil
+    else { return }
+    copiedColorResetWork?.cancel()
+    copiedColorResetWork = nil
+    copiedColorFormat = nil
+    cursor = nil
+    hoverLocation = nil
+    hoverTarget = nil
+    needsDisplay = true
+  }
   func primePointer(at point: CGPoint) {
-    guard !fixed, bounds.contains(point) else { return }
+    guard !fixed else { return }
+    guard containsPointer(point) else {
+      clearPointer()
+      return
+    }
+    activatePointer?()
     cursor = point
     if crop.isEmpty { trackWindow(at: point) }
     NSCursor.crosshair.set()
@@ -738,7 +760,7 @@ final class CanvasView: NSView {
         }
         badge(info, at: badgeOrigin)
       }
-    } else if !fixed {
+    } else if !fixed, cursor != nil {
       let message: String
       if let target = hoverTarget {
         if recordRegion != nil {
@@ -768,7 +790,7 @@ final class CanvasView: NSView {
     }
     let showsAimingGuide =
       (crop.isEmpty || drag == -2 || drag >= 0) && !fixed && adjustingRecording == nil
-    if showsAimingGuide, let cursor {
+    if showsAimingGuide, let cursor, (containsPointer(cursor) || drag == -2 || drag >= 0) {
       let sample = PixelColorSample.sample(from: source, point: cursor, scale: scale)
       let showLoupe = UserDefaults.standard.bool(forKey: "loupe")
       ColorLoupe.drawCrosshair(
@@ -831,9 +853,13 @@ final class CanvasView: NSView {
   }
   override func mouseExited(with event: NSEvent) {
     if fixed { NSCursor.arrow.set() }
-    hoverLocation = nil
-    invalidateLoupe(cursor)
-    cursor = nil
+    if !fixed && crop.isEmpty && !isEditing {
+      clearPointer()
+    } else {
+      hoverLocation = nil
+      invalidateLoupe(cursor)
+      cursor = nil
+    }
   }
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -883,17 +909,33 @@ final class CanvasView: NSView {
     !space && !marks.isEmpty && controls.tool != .mask && !event.modifierFlags.contains(.option)
   }
   override func mouseMoved(with e: NSEvent) {
-    invalidateLoupe(cursor)
     let cursor = point(e)
-    self.cursor = cursor
-    if crop.isEmpty {
-      if !fixed && window?.isKeyWindow == false {
+    if crop.isEmpty && !fixed && !isEditing {
+      if !containsPointer(cursor) {
+        clearPointer()
+        if let win = window {
+          routeOutsidePointer?(win.convertPoint(toScreen: e.locationInWindow))
+        }
+        return
+      }
+      activatePointer?()
+      invalidateLoupe(self.cursor)
+      self.cursor = cursor
+      if window?.isKeyWindow == false {
         window?.makeKey()
         window?.makeFirstResponder(self)
       }
       trackWindow(at: cursor)
       NSCursor.crosshair.set()
       invalidateLoupe(cursor)
+      return
+    }
+    invalidateLoupe(self.cursor)
+    self.cursor = containsPointer(cursor) ? cursor : nil
+    if crop.isEmpty {
+      trackWindow(at: cursor)
+      NSCursor.crosshair.set()
+      invalidateLoupe(self.cursor)
     } else if controls.ocrPresented, let hit = ocrBlock(at: cursor) {
       if controls.ocrHoveredID != hit.id {
         controls.ocrHoveredID = hit.id
@@ -932,6 +974,7 @@ final class CanvasView: NSView {
     window?.makeKey()
     window?.makeFirstResponder(self)
     anchor = point(e)
+    if !fixed && containsPointer(anchor) { activatePointer?() }
     if crop.isEmpty, !windowTargets.isEmpty {
       trackWindow(at: anchor)
       pendingWindow = hoverTarget?.id
