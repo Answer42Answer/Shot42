@@ -222,7 +222,7 @@ final class Stitcher {
   // Nearest-neighbour overview using the retained strips. Never build the
   // full-length image just to update a thumbnail.
   func thumbnail() throws -> CGImage {
-    let ratio = min(120 / CGFloat(width), 190 / CGFloat(height), 1)
+    let ratio = min(340 / CGFloat(width), 960 / CGFloat(height), 1)
     let out = try Raster(max(1, Int(CGFloat(width) * ratio)), max(1, Int(CGFloat(height) * ratio)))
     var index = 0
     var top = 0
@@ -292,6 +292,8 @@ final class ProgressModel: ObservableObject {
   @Published var thumbnail: CGImage?
   @Published var summary = tr("滚动长截图", "Scroll Capture")
   @Published var label = tr("准备中…", "Preparing…")
+  @Published var pixelHeight = 0
+  @Published var sectionCount = 0
   @Published var problem = false
   @Published var ready = false
   @Published var panelKeysOnly = false
@@ -300,6 +302,8 @@ final class ProgressModel: ObservableObject {
   func receive(_ update: ScrollWorker.Update, at now: TimeInterval) {
     if let thumbnail = update.thumbnail {
       self.thumbnail = thumbnail
+      sectionCount = update.count
+      pixelHeight = update.height
       summary = tr("\(update.count) 段   ·   \(update.height) px", "\(update.count) sections   ·   \(update.height) px")
       ready = true
     }
@@ -318,6 +322,78 @@ final class ProgressModel: ObservableObject {
     }
   }
 }
+struct ScrollPreviewLayout {
+  static let maxImageWidth: CGFloat = 158
+  static let matteBorder: CGFloat = 5
+  static let shadowPad: CGFloat = 12
+  static let gap: CGFloat = 14
+
+  static func panelFrame(opening: CGRect, visible: CGRect, imageSize: CGSize?) -> CGRect {
+    let inset = matteBorder + shadowPad
+    let maxImgH = max(120, min(visible.height - 48 - inset * 2, max(260, opening.height + 36)))
+    let sourceSize = imageSize ?? opening.size
+    let aspect = max(0.22, sourceSize.height / max(1, sourceSize.width))
+    let imgW = min(maxImageWidth, max(64, maxImgH / aspect))
+    let imgH = min(maxImgH, max(48, imgW * aspect))
+    let panelW = ceil(imgW) + inset * 2
+    let panelH = ceil(imgH) + inset * 2
+
+    let leftX = opening.minX - gap - panelW
+    let rightX = opening.maxX + gap
+    let x: CGFloat
+    if leftX >= visible.minX + 4 {
+      x = leftX
+    } else if rightX + panelW <= visible.maxX - 4 {
+      x = rightX
+    } else {
+      x = max(visible.minX + 6, min(visible.maxX - panelW - 6, visible.minX + 8))
+    }
+
+    let preferredY = opening.minY + 8
+    let minY = visible.minY + 8
+    let maxY = max(minY, visible.maxY - panelH - 8)
+    let y = max(minY, min(maxY, preferredY))
+    return CGRect(x: floor(x), y: floor(y), width: panelW, height: panelH)
+  }
+}
+
+struct ScrollPreviewView: View {
+  @ObservedObject var status: ProgressModel
+
+  var body: some View {
+    Group {
+      if let image = status.thumbnail {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let innerShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        ZStack(alignment: .bottomTrailing) {
+          Image(decorative: image, scale: 2)
+            .resizable()
+            .scaledToFit()
+            .clipShape(innerShape)
+            .overlay(innerShape.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75))
+
+          if status.pixelHeight > 0 {
+            Text("\(status.pixelHeight) px")
+              .font(.system(size: 10, weight: .semibold, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(.white)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2.5)
+              .background(Capsule().fill(Color.black.opacity(0.68)))
+              .padding(6)
+          }
+        }
+        .padding(ScrollPreviewLayout.matteBorder)
+        .background(Color.white, in: shape)
+        .overlay(shape.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+        .padding(ScrollPreviewLayout.shadowPad)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
 struct ScrollBarView: View {
   @ObservedObject var status: ProgressModel
   let finish: () -> Void
@@ -325,34 +401,82 @@ struct ScrollBarView: View {
   var backTitle: String? = nil
   @Environment(\.accessibilityReduceTransparency) var solid
   var body: some View {
-    HStack(spacing: 12) {
-      if let image = status.thumbnail {
-        Image(decorative: image, scale: 2).resizable().scaledToFit().frame(width: 40, height: 48)
-          .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-      } else {
-        ProgressView().controlSize(.small)
-      }
-      VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 9) {
-          Text(status.summary).font(.headline).monospacedDigit()
-          Text(tr("Esc 退出", "Esc to exit")).font(.caption).foregroundStyle(.secondary)
-        }.lineLimit(1)
-        Text(status.panelKeysOnly && !status.problem ? tr("快捷键冲突，点工具条后再按键", "Shortcut conflict. Click the toolbar first.") : status.label).font(
-          .callout
-        ).foregroundStyle(
-          status.problem ? Color.orange : .secondary
-        ).lineLimit(2)
-      }
-      Spacer(minLength: 0)
-      Button(backTitle ?? tr("取消", "Cancel"), action: cancel)
-      Button(action: finish) {
-        HStack(spacing: 5) {
-          Text(status.problem ? tr("保留已拼接", "Keep partial image") : tr("完成", "Done"))
-          Image(systemName: "return").font(.caption).accessibilityHidden(true)
+    let showNotice = status.problem || status.panelKeysOnly
+    VStack(spacing: 6) {
+      HStack(spacing: 10) {
+        Button(action: cancel) {
+          HStack(spacing: 5) {
+            Image(systemName: "xmark")
+              .font(.system(size: 11, weight: .semibold))
+            Text(backTitle ?? tr("取消", "Cancel"))
+              .font(.system(size: 12.5, weight: .medium))
+          }
+          .padding(.horizontal, 12)
+          .frame(height: 30)
+          .background(Capsule().fill(Color.primary.opacity(0.10)))
         }
-      }.buttonStyle(.borderedProminent).tint(iris).disabled(!status.ready)
+        .buttonStyle(.plain)
+
+        Spacer(minLength: 4)
+
+        if !status.ready {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(tr("准备中…", "Preparing…"))
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+          }
+        } else if status.sectionCount <= 1 {
+          HStack(spacing: 5) {
+            Image(systemName: "arrow.down")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(irisInk)
+            Text(tr("向下滚动", "Scroll down"))
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+          }
+        } else {
+          Text(tr("\(status.sectionCount) 段 · \(status.pixelHeight) px", "\(status.sectionCount) × \(status.pixelHeight) px"))
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+
+        Spacer(minLength: 4)
+
+        Button(action: finish) {
+          HStack(spacing: 5) {
+            Image(systemName: "checkmark")
+              .font(.system(size: 11, weight: .bold))
+            Text(status.problem ? tr("保留已拼接", "Keep partial") : tr("完成", "Done"))
+              .font(.system(size: 12.5, weight: .semibold))
+          }
+          .foregroundStyle(.white)
+          .padding(.horizontal, 14)
+          .frame(height: 30)
+          .background(Capsule().fill(status.ready ? iris : Color.gray.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!status.ready)
         .help(tr("按回车或小键盘 Enter 完成长截图", "Press Return or Enter to finish"))
-    }.padding(.horizontal, 16).frame(width: 460, height: 70).shotGlass(22, solid: solid).padding(8)
+      }
+
+      if showNotice {
+        Text(
+          status.panelKeysOnly && !status.problem
+            ? tr("快捷键冲突，点工具条后再按键", "Shortcut conflict. Click the toolbar first.")
+            : status.label
+        )
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(status.problem ? Color.orange : .secondary)
+        .lineLimit(1)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .frame(width: 344, height: showNotice ? 74 : 50)
+    .shotGlass(25, solid: solid)
+    .padding(8)
   }
 }
 
@@ -398,6 +522,7 @@ final class CaptureShade: NSView {
 @MainActor final class ScrollSession {
   let source: ScrollSource
   let panel: ShotPanel
+  let previewPanel: ShotPanel
   let shade: ShotPanel
   let status = ProgressModel()
   var task: Task<Void, Never>?
@@ -411,14 +536,25 @@ final class CaptureShade: NSView {
     self.source = source
     let screen = source.screen.visibleFrame
     let box = source.frame.intersection(screen)
+    let barWidth: CGFloat = 360
+    let barHeight: CGFloat = 92
     let y =
       box.isNull
-      ? screen.midY - 43
-      : box.minY > screen.minY + 100 ? box.minY - 90 : min(screen.maxY - 90, box.maxY + 4)
+      ? screen.midY - barHeight / 2
+      : box.minY > screen.minY + 96
+        ? box.minY - 82
+        : min(screen.maxY - barHeight, box.maxY + 6)
     panel = ShotPanel(
       CGRect(
-        x: max(screen.minX, min(screen.maxX - 476, source.frame.midX - 238)),
-        y: y, width: 476, height: 86))
+        x: max(screen.minX, min(screen.maxX - barWidth, source.frame.midX - barWidth / 2)),
+        y: y, width: barWidth, height: barHeight))
+    let previewFrame = ScrollPreviewLayout.panelFrame(
+      opening: source.frame, visible: screen, imageSize: nil)
+    previewPanel = ShotPanel(previewFrame)
+    previewPanel.acceptsKeys = false
+    previewPanel.ignoresMouseEvents = true
+    previewPanel.level = .floating
+    previewPanel.contentView = NSHostingView(rootView: ScrollPreviewView(status: status))
     shade = CaptureShade.panel(screen: source.screen.frame, opening: source.area)
     panel.isMovableByWindowBackground = true
     panel.contentView = NSHostingView(
@@ -466,6 +602,14 @@ final class CaptureShade: NSView {
           guard !Task.isCancelled else { return }
           let now = ProcessInfo.processInfo.systemUptime
           self.status.receive(update, at: now)
+          if let thumb = update.thumbnail {
+            let nextFrame = ScrollPreviewLayout.panelFrame(
+              opening: self.source.frame, visible: self.source.screen.visibleFrame,
+              imageSize: CGSize(width: thumb.width, height: thumb.height))
+            if self.previewPanel.frame != nextFrame {
+              self.previewPanel.setFrame(nextFrame, display: true, animate: false)
+            }
+          }
           if self.finishWhenReady && self.status.ready {
             self.end(true)
             return
@@ -491,6 +635,7 @@ final class CaptureShade: NSView {
     onWillEnd = nil
     task?.cancel()
     panel.orderOut(nil)
+    previewPanel.orderOut(nil)
     shade.orderOut(nil)
     if !keep {
       onEnd?(nil)

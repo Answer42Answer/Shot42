@@ -572,4 +572,90 @@ final class DesktopEnhancementsTests: XCTestCase {
     XCTAssertFalse(dragCanvas.lockedCrop)
     XCTAssertEqual(dragCanvas.crop, CGRect(x: 240, y: 160, width: 100, height: 90))
   }
+
+  // MARK: - 9. CleanShot-Style Quick Access Stack, Temporary Hide & Scroll Side-Preview
+
+  @MainActor func testQuickAccessStacksMultipleShotsSupportsTemporaryHideAndDragProvider() async throws {
+    _ = NSApplication.shared
+    let app = SafeShotApp()
+    app.presentShot = { panel, _ in XCTAssertFalse(panel.isVisible) }
+    defer { app.clearQuick() }
+
+    func makeSafe(red: CGFloat) throws -> SafeImage {
+      let r = try Raster(320, 200)
+      r.context.setFillColor(red: red, green: 0.3, blue: 0.5, alpha: 1)
+      r.context.fill(CGRect(x: 0, y: 0, width: 320, height: 200))
+      return try SafeImage(
+        source: r.image(), crop: CGRect(x: 0, y: 0, width: 160, height: 100), scale: 2, marks: [])
+    }
+
+    let first = try makeSafe(red: 0.2)
+    let second = try makeSafe(red: 0.5)
+    let third = try makeSafe(red: 0.8)
+
+    app.preview(first, "已复制")
+    app.preview(second, "已复制")
+    app.preview(third, "已复制")
+
+    // Multi-image vertical stack keeps all 3 captures with newest on top.
+    XCTAssertEqual(app.quickModel.items.count, 3)
+    XCTAssertEqual(app.quickModel.items[0].safe.png, third.png)
+    XCTAssertEqual(app.quickModel.items[1].safe.png, second.png)
+    XCTAssertEqual(app.quickModel.items[2].safe.png, first.png)
+
+    // Starting and cancelling a new capture preserves the existing stack.
+    app.suspendQuickForCapture()
+    XCTAssertNil(app.dismiss)
+    app.closeCapture()
+    XCTAssertEqual(app.quickModel.items.count, 3)
+
+    // Dismissing one card leaves the remaining two in order.
+    let middleID = app.quickModel.items[1].id
+    app.quickModel.onAction?(middleID, "close")
+    XCTAssertEqual(app.quickModel.items.count, 2)
+    XCTAssertEqual(app.quickModel.items[0].safe.png, third.png)
+    XCTAssertEqual(app.quickModel.items[1].safe.png, first.png)
+
+    // Temporary hide collapses overlays, pauses auto-dismiss timer, and makes upper area click-through.
+    let host = try XCTUnwrap(app.quick?.contentView as? QuickHostingView)
+    host.layoutSubtreeIfNeeded()
+    app.quickModel.setCollapsed(true)
+    XCTAssertTrue(app.quickModel.isCollapsed)
+    XCTAssertNil(app.dismiss)
+    let upperPoint = CGPoint(x: host.bounds.midX, y: host.bounds.maxY - 24)
+    XCTAssertNil(host.hitTest(upperPoint))
+    let peekHit = app.quickModel.collapsedHitRect(in: host.bounds, isFlipped: host.isFlipped)
+    XCTAssertTrue(host.bounds.contains(peekHit))
+
+    // Expanding restores full stack visibility.
+    app.quickModel.setCollapsed(false)
+    XCTAssertFalse(app.quickModel.isCollapsed)
+
+    // Drag provider supports PNG representation.
+    let provider = third.provider()
+    XCTAssertTrue(provider.hasItemConformingToTypeIdentifier("public.png"))
+  }
+
+  func testScrollPreviewLayoutPlacesLeftFlipsRightAndGrowsWithStitchedHeight() {
+    let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let centeredOpening = CGRect(x: 420, y: 200, width: 520, height: 420)
+    let shortFrame = ScrollPreviewLayout.panelFrame(
+      opening: centeredOpening, visible: visible, imageSize: CGSize(width: 520, height: 220))
+    let tallFrame = ScrollPreviewLayout.panelFrame(
+      opening: centeredOpening, visible: visible, imageSize: CGSize(width: 520, height: 1100))
+
+    // Prefers left of opening when space exists and grows taller as stitched height increases.
+    XCTAssertLessThan(shortFrame.maxX, centeredOpening.minX)
+    XCTAssertLessThan(tallFrame.maxX, centeredOpening.minX)
+    XCTAssertGreaterThan(tallFrame.height, shortFrame.height + 120)
+    XCTAssertTrue(visible.contains(shortFrame))
+    XCTAssertTrue(visible.contains(tallFrame))
+
+    // Flips to the right side when opening is flush with the left screen edge.
+    let leftEdgeOpening = CGRect(x: 20, y: 200, width: 520, height: 420)
+    let flippedFrame = ScrollPreviewLayout.panelFrame(
+      opening: leftEdgeOpening, visible: visible, imageSize: CGSize(width: 520, height: 700))
+    XCTAssertGreaterThan(flippedFrame.minX, leftEdgeOpening.maxX)
+    XCTAssertTrue(visible.contains(flippedFrame))
+  }
 }

@@ -17,7 +17,7 @@ final class DeliveryTests: XCTestCase {
       source: Raster(240, 120).image(),
       crop: CGRect(x: 11, y: 18, width: 83, height: 36), scale: 2, marks: [])
     let delivery = CaptureDelivery(prefs)
-    XCTAssertEqual(delivery.corner, 3)
+    XCTAssertEqual(delivery.corner, 2)
     XCTAssertTrue(delivery.preview)
     XCTAssertTrue(delivery.floating)
     XCTAssertEqual(try delivery.deliver(image, to: board), "已复制")
@@ -55,11 +55,11 @@ final class DeliveryTests: XCTestCase {
     let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: bitmap)
     let pixels = try Raster(XCTUnwrap(bitmap.cgImage))
-    // The eye should be visible over a flat image before the first hover.
+    // Before hovering, the card must be a pure clean image with no permanent overlay icon.
     let row = (pixels.h / 2) * pixels.w
     let background = Int(pixels.bytes[4 * (row + pixels.w / 4)])
     let center = (pixels.w / 2 - 6)...(pixels.w / 2 + 6)
-    XCTAssertTrue(center.contains { abs(Int(pixels.bytes[4 * (row + $0)]) - background) > 40 })
+    XCTAssertTrue(center.allSatisfy { abs(Int(pixels.bytes[4 * (row + $0)]) - background) <= 6 })
     XCTAssertTrue(actions.isEmpty)
     thumbnail.open()
     XCTAssertEqual(actions, ["edit"])

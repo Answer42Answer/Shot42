@@ -52,6 +52,9 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var scrolling: ScrollSession?
   private var returnToApp: NSRunningApplication?
   var quick: ShotPanel?
+  let quickModel = QuickAccessModel()
+  private var quickSuspendedForCapture = false
+  private weak var quickScreen: NSScreen?
   var dismiss: Timer?
   var remaining: TimeInterval = 0
   var started: TimeInterval?
@@ -87,11 +90,12 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
-      "corner": 3, "weight": 3, "fontSize": 20, "step": 12, "pad": 4, "preview": true, "seconds": 6,
+      "corner": 2, "weight": 3, "fontSize": 20, "step": 12, "pad": 4, "preview": true, "seconds": 30,
       "loupe": true, "snapWindows": true,
     ])
     ShotTheme.current().apply()
     MovieWorkspace.purgeAbandoned()
+    SafeImage.purgeAbandonedDragFiles()
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = ShotBrand.menuIcon
     item.button?.toolTip = ShotBrand.name
@@ -440,7 +444,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     let active = currentScreen
     busy = true
-    clearQuick()
+    suspendQuickForCapture()
     settings?.orderOut(nil)
     returnToApp = nil
     if Action.movies.contains(a) {
@@ -690,7 +694,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     editorCanvas = nil
     restorePin()
     NSCursor.arrow.set()
-    if restoreFocus { returnFocus() }
+    if restoreFocus {
+      resumeQuickAfterCapture()
+      returnFocus()
+    }
   }
   private func bindScrollKeys(_ session: ScrollSession) {
     let registered = keys.scrollKeys.start { [weak session] key in session?.handle(key) }
@@ -732,6 +739,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     bindScrollKeys(session)
     presentShot(session.shade, .reveal)
+    presentShot(session.previewPanel, .passive)
     presentShot(session.panel, .scrollControls)
     if !session.status.panelKeysOnly && NSApp.isActive { returnToApp?.activate(options: []) }
     session.start(firstFrame: firstFrame)
@@ -834,7 +842,6 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       report(ShotError.large)
       return
     }
-    clearQuick()
     let display =
       target.flatMap { screen in NSScreen.screens.first { $0 == screen } } ?? currentScreen
     let screen = display.visibleFrame
@@ -937,76 +944,191 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       self.toast = nil
     }
   }
+  func suspendQuickForCapture() {
+    dismiss?.invalidate()
+    dismiss = nil
+    started = nil
+    guard let quick, !quickModel.items.isEmpty else { return }
+    quickSuspendedForCapture = true
+    quick.orderOut(nil)
+  }
+
+  func resumeQuickAfterCapture() {
+    guard quickSuspendedForCapture else { return }
+    quickSuspendedForCapture = false
+    guard let quick, !quickModel.items.isEmpty else { return }
+    presentShot(quick, .passive)
+    if !quickModel.isCollapsed { countdown(false) }
+  }
+
   func clearQuick() {
+    quickSuspendedForCapture = false
     started = nil
     dismiss?.invalidate()
     dismiss = nil
+    quickModel.removeAll()
     quick?.dismissAnimated()
     quick = nil
+    quickScreen = nil
   }
+
   func countdown(_ hover: Bool) {
     dismiss?.invalidate()
+    dismiss = nil
     let now = ProcessInfo.processInfo.systemUptime
     if let started { remaining = max(0.1, remaining - (now - started)) }
     started = nil
-    guard !hover, let quick else { return }
+    guard !hover, !quickModel.isCollapsed, !quickSuspendedForCapture, let quick,
+      !quickModel.items.isEmpty
+    else { return }
     started = now
     dismiss = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) {
       [weak self, weak quick] _ in
       Task { @MainActor in
-        guard let self, let quick, self.quick === quick, self.started != nil else { return }
+        guard let self, let quick, self.quick === quick, self.started != nil,
+          !self.quickModel.isCollapsed
+        else { return }
         self.clearQuick()
       }
     }
   }
+
+  private func updateQuickPanelFrame(on screen: NSScreen? = nil) {
+    guard let quick, !quickModel.items.isEmpty else { return }
+    let display = screen ?? quickScreen ?? currentScreen
+    let targetFrame = QuickAccessModel.panelFrame(
+      itemCount: quickModel.items.count, corner: quickModel.corner,
+      visibleFrame: display.visibleFrame)
+    if quick.frame != targetFrame {
+      quick.setFrame(targetFrame, display: true, animate: false)
+    }
+  }
+
+  private func handleQuickAction(id: UUID, action: String) {
+    if action == "closeAll" {
+      clearQuick()
+      return
+    }
+    guard let item = quickModel.items.first(where: { $0.id == id }) else { return }
+    let display = item.screen ?? quickScreen ?? currentScreen
+    switch action {
+    case "copy":
+      do {
+        try item.safe.copy(to: clipboard)
+        quickModel.flash(tr("已复制", "Copied"), for: id)
+      } catch { report(error) }
+    case "save":
+      countdown(true)
+      do {
+        if try item.safe.save() {
+          quickModel.flash(tr("已保存", "Saved"), for: id)
+        }
+      } catch { report(error) }
+      countdown(false)
+    case "ocr":
+      countdown(true)
+      let image = item.safe.image
+      let scale = display.backingScaleFactor
+      let pointSize = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          let result = try await TextRecognizer.recognize(in: image, pointSize: pointSize)
+          let text = result.formattedText(joinLines: false).trimmingCharacters(in: .whitespacesAndNewlines)
+          if text.isEmpty {
+            self.quickModel.flash(tr("未识别到文字", "No text found"), for: id)
+          } else {
+            self.clipboard.clearContents()
+            self.clipboard.setString(text, forType: .string)
+            self.quickModel.flash(tr("文字已复制", "Text copied"), for: id)
+          }
+        } catch {
+          self.quickModel.flash(tr("识别失败", "OCR failed"), for: id)
+        }
+        self.countdown(false)
+      }
+    case "close":
+      quickModel.remove(id)
+      if quickModel.items.isEmpty {
+        clearQuick()
+      } else {
+        updateQuickPanelFrame()
+      }
+    case "edit":
+      quickModel.remove(id)
+      if quickModel.items.isEmpty {
+        clearQuick()
+      } else {
+        updateQuickPanelFrame()
+      }
+      edit(
+        item.safe.image, on: display,
+        layers: item.layers ?? PreviewLayers(
+          image: item.safe.image, scale: display.backingScaleFactor, marks: []))
+    case "pin":
+      quickModel.remove(id)
+      if quickModel.items.isEmpty {
+        clearQuick()
+      } else {
+        updateQuickPanelFrame()
+      }
+      pin(item.safe, layers: item.layers, on: display)
+    default:
+      break
+    }
+  }
+
   func preview(
     _ safe: SafeImage, _ title: String, on screen: NSScreen? = nil, layers: PreviewLayers? = nil
   ) {
     let layers = layers ?? safe.stampLayers
-    clearQuick()
     let display = screen ?? currentScreen
-    let s = display.visibleFrame
-    let corner = CaptureDelivery().corner
-    let p = ShotPanel(
-      CGRect(
-        x: corner % 2 == 0 ? s.minX + 14 : s.maxX - 298,
-        y: corner < 2 ? s.maxY - 222 : s.minY + 14, width: 284, height: 208))
-    p.level = .floating
-    p.styleMask.insert(.nonactivatingPanel)
-    p.contentView = NSHostingView(
-      rootView: QuickView(
-        safe: safe, title: title,
-        perform: { [weak self] act in
-          if act == "copy" {
-            guard let self else { return }
-            do {
-              try safe.copy(to: self.clipboard)
-              self.preview(safe, tr("已复制", "Copied"), on: display, layers: layers)
-            } catch { self.report(error) }
-            return
+    quickScreen = display
+    quickSuspendedForCapture = false
+    quickModel.corner = CaptureDelivery().corner
+    quickModel.onAction = { [weak self] id, action in
+      self?.handleQuickAction(id: id, action: action)
+    }
+    quickModel.onHoverChanged = { [weak self] hovering in
+      self?.countdown(hovering)
+    }
+    quickModel.onCollapseChanged = { [weak self] collapsed in
+      guard let self else { return }
+      if collapsed {
+        self.countdown(true)
+      } else {
+        self.countdown(false)
+      }
+    }
+    quickModel.onLayoutChanged = { [weak self] in
+      self?.updateQuickPanelFrame()
+    }
+    let item = QuickItem(safe: safe, layers: layers, screen: display)
+    quickModel.push(item)
+
+    let frame = QuickAccessModel.panelFrame(
+      itemCount: quickModel.items.count, corner: quickModel.corner,
+      visibleFrame: display.visibleFrame)
+    if let existing = quick {
+      existing.setFrame(frame, display: true, animate: false)
+      presentShot(existing, .reveal)
+    } else {
+      let p = ShotPanel(frame)
+      p.level = .floating
+      p.styleMask.insert(.nonactivatingPanel)
+      let host = QuickHostingView(
+        rootView: QuickView(model: quickModel) { [weak self] action in
+          if let top = self?.quickModel.items.first {
+            self?.handleQuickAction(id: top.id, action: action)
           }
-          self?.clearQuick()
-          if act == "edit" { self?.edit(safe.image, on: display, layers: layers ?? PreviewLayers(image: safe.image, scale: display.backingScaleFactor, marks: [])) }
-          if act == "pin" { self?.pin(safe, layers: layers) }
-          if act == "save" {
-            do {
-              if try safe.save() {
-                self?.feedback(tr("已保存", "Saved"))
-              } else {
-                self?.preview(safe, title, on: display, layers: layers)
-              }
-            } catch {
-              self?.report(error)
-              self?.preview(safe, title, on: display, layers: layers)
-            }
-          }
-        },
-        hover: { [weak self, weak p] hovering in
-          if let self, let p, self.quick === p { self.countdown(hovering) }
-        }))
-    quick = p
-    remaining = Double(max(2, min(60, UserDefaults.standard.integer(forKey: "seconds"))))
-    presentShot(p, .reveal)
+        })
+      host.model = quickModel
+      p.contentView = host
+      quick = p
+      presentShot(p, .reveal)
+    }
+    let configured = UserDefaults.standard.integer(forKey: "seconds")
+    remaining = Double(max(5, min(120, configured == 0 ? 30 : configured)))
     countdown(false)
   }
 }

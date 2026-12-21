@@ -153,7 +153,7 @@ final class WorkflowTests: XCTestCase {
     XCTAssertEqual(out.bytes[0], 25)
     XCTAssertEqual(out.bytes[780 * stride], 83)
     let thumb = try Raster(s.thumbnail())
-    XCTAssertTrue(thumb.w <= 120 && thumb.h <= 190)
+    XCTAssertTrue(thumb.w <= 340 && thumb.h <= 960)
     for y in 0..<thumb.h {
       XCTAssertEqual(thumb.bytes[y * thumb.w * 4], out.bytes[(y * out.h / thumb.h) * stride])
     }

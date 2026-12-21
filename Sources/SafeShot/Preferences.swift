@@ -201,7 +201,7 @@ struct Preferences: View {
   @AppStorage("pad") var pad = 4
   @AppStorage("step") var step = 12
   @AppStorage("mode") var mode = 0
-  @AppStorage("seconds") var seconds = 6
+  @AppStorage("seconds") var seconds = 30
   @AppStorage("lastTool") var lastTool = false
   @State var listening: Action?
   @State var monitor: Any?
@@ -212,7 +212,7 @@ struct Preferences: View {
   @AppStorage("ink") var ink = 0
   @AppStorage("weight") var weight = 3
   @AppStorage("fontSize") var fontSize = 20
-  @AppStorage("corner") var corner = 3
+  @AppStorage("corner") var corner = 2
   @AppStorage("palette") var palette = Palette.surround.rawValue
   @AppStorage("directory") var directory = ""
   @AppStorage("prefix") var prefix = ShotBrand.name
@@ -486,9 +486,9 @@ struct Preferences: View {
           ForEach(0..<4, id: \.self) { i in Text([tr("左上角", "Top left"), tr("右上角", "Top right"), tr("左下角", "Bottom left"), tr("右下角", "Bottom right")][i]).tag(i) }
         }.pickerStyle(.segmented).disabled(!preview)
       }
-      SettingStepper(title: tr("停留时间", "Duration"), unit: tr("秒", "s"), value: $seconds, range: 2...60).disabled(!preview)
+      SettingStepper(title: tr("停留时间", "Duration"), unit: tr("秒", "s"), value: $seconds, range: 5...120, step: 5).disabled(!preview)
       Divider()
-      Text(tr("指针悬停时暂停计时。点击图片继续编辑，或把已处理的 PNG 拖入其他应用。", "Hover to pause the timer. Click to edit or drag the processed PNG into another app."))
+      Text(tr("多张截图自动堆叠展示，悬停显示操作按钮并暂停计时，支持直接拖入其他应用或向下拖至边缘临时隐藏。", "Multiple captures stack cleanly. Hover a card for actions and to pause the timer, drag directly into apps, or tuck to the edge to hide temporarily."))
         .font(.callout).foregroundStyle(.secondary)
     }
   }

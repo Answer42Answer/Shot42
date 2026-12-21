@@ -12,8 +12,8 @@ struct CaptureDelivery {
     // A capture always has an accessible destination, even with copying disabled.
     floating = !autoCopy || (defaults.object(forKey: "floatCapture") as? Bool ?? true)
     preview = defaults.object(forKey: "preview") as? Bool ?? true
-    let value = defaults.object(forKey: "corner") as? Int ?? 3
-    corner = (0...3).contains(value) ? value : 3
+    let value = defaults.object(forKey: "corner") as? Int ?? 2
+    corner = (0...3).contains(value) ? value : 2
   }
 
   @MainActor func deliver(_ safe: SafeImage, to board: NSPasteboard) throws -> String {
@@ -38,9 +38,31 @@ struct SafeImage {
     p.clearContents()
     guard p.setData(png, forType: .png) else { throw ShotError.paste }
   }
+  private static var dragStagingDirectory: URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("Shot42Drag", isDirectory: true)
+  }
+  static func purgeAbandonedDragFiles() {
+    try? FileManager.default.removeItem(at: dragStagingDirectory)
+  }
   func provider() -> NSItemProvider {
     let item = NSItemProvider()
-    item.suggestedName = ShotBrand.name + ".png"
+    let filename = ExportSettings.filename()
+    item.suggestedName = (filename as NSString).deletingPathExtension
+    item.registerFileRepresentation(
+      forTypeIdentifier: UTType.png.identifier, fileOptions: [], visibility: .all
+    ) { [png] done in
+      do {
+        let dir = Self.dragStagingDirectory.appendingPathComponent(
+          UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileURL = dir.appendingPathComponent(filename)
+        try png.write(to: fileURL, options: .atomic)
+        done(fileURL, false, nil)
+      } catch {
+        done(nil, false, error)
+      }
+      return nil
+    }
     item.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) {
       [png] done in
       done(png, nil)
@@ -80,18 +102,6 @@ struct PreviewThumbnail: View {
       .background(Color(nsColor: stageNS), in: shape)
       .clipShape(shape)
       .overlay(shape.strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false))
-      .overlay {
-        // A single hit target keeps click and drag working even over the eye.
-        Image(systemName: "eye")
-          .font(.system(size: 16, weight: .medium))
-          .frame(width: 32, height: 32)
-          .shotGlass(16, solid: solid)
-          .shadow(color: .black.opacity(0.20), radius: 3, y: 1)
-          .scaleEffect(hovered && !reduce ? 1.08 : 1)
-          .animation(reduce ? nil : .easeOut(duration: 0.13), value: hovered)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      }
       .contentShape(Rectangle())
       .onTapGesture(perform: open)
       .onDrag {
@@ -105,37 +115,6 @@ struct PreviewThumbnail: View {
       .accessibilityLabel(tr("预览并编辑截图", "Preview and edit screenshot"))
       .accessibilityAddTraits(.isButton)
       .accessibilityAction(.default, open)
-  }
-}
-
-struct QuickView: View {
-  let safe: SafeImage
-  let title: String
-  let perform: (String) -> Void
-  let hover: (Bool) -> Void
-  @Environment(\.accessibilityReduceMotion) var reduce
-  @Environment(\.accessibilityReduceTransparency) var solid
-  @State private var appear = false
-  private func openEditor() { perform("edit") }
-  var thumbnail: PreviewThumbnail { PreviewThumbnail(safe: safe, open: openEditor) }
-  var body: some View {
-    VStack(spacing: 8) {
-      thumbnail
-      HStack(spacing: 2) {
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(irisInk)
-        Text(title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
-        Spacer()
-        KeyButton(icon: "doc.on.doc", title: tr("复制", "Copy")) { perform("copy") }
-        KeyButton(icon: "pencil", title: tr("编辑", "Edit"), call: openEditor)
-        KeyButton(icon: "pin", title: tr("贴图", "Pin")) { perform("pin") }
-        KeyButton(icon: "square.and.arrow.down", title: tr("另存为", "Save As")) { perform("save") }
-        KeyButton(icon: "xmark", title: tr("关闭", "Close")) { perform("close") }
-      }.padding(.leading, 4).frame(width: 244)
-    }.padding(10).shotGlass(23, solid: solid).padding(10)
-      .scaleEffect(appear || reduce ? 1 : 0.93, anchor: .bottomTrailing)
-      .opacity(appear ? 1 : 0)
-      .onAppear { withAnimation(reduce ? nil : .easeOut(duration: 0.18)) { appear = true } }
-      .onHover(perform: hover)
   }
 }
 
