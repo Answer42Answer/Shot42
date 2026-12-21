@@ -149,13 +149,13 @@ enum ColorLoupe {
   static func cardFrame(at p: CGPoint, in bounds: CGRect) -> CGRect {
     let offset: CGFloat = 20
     let margin: CGFloat = 8
-    var x = p.x + offset
-    if x + cardSize.width + margin > bounds.maxX {
-      x = p.x - offset - cardSize.width
+    var x = p.x - offset - cardSize.width
+    if x < bounds.minX + margin {
+      x = p.x + offset
     }
-    var y = p.y + offset
-    if y + cardSize.height + margin > bounds.maxY {
-      y = p.y - offset - cardSize.height
+    var y = p.y - offset - cardSize.height
+    if y < bounds.minY + margin {
+      y = p.y + offset
     }
     let minX = bounds.minX + 4
     let maxX = max(minX, bounds.maxX - cardSize.width - 4)
@@ -231,10 +231,10 @@ enum ColorLoupe {
       let textSize = (coordinateText as NSString).size(withAttributes: attrs)
       let pillW = ceil(textSize.width) + 14
       let pillH: CGFloat = 20
-      var x = p.x + 14
-      if x + pillW + 6 > bounds.maxX { x = p.x - 14 - pillW }
-      var y = p.y + 14
-      if y + pillH + 6 > bounds.maxY { y = p.y - 14 - pillH }
+      var x = p.x - 14 - pillW
+      if x < bounds.minX + 6 { x = p.x + 14 }
+      var y = p.y - 14 - pillH
+      if y < bounds.minY + 6 { y = p.y + 14 }
       let rect = CGRect(
         x: max(bounds.minX + 4, min(bounds.maxX - pillW - 4, floor(x))),
         y: max(bounds.minY + 4, min(bounds.maxY - pillH - 4, floor(y))),

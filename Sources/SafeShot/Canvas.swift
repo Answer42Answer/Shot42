@@ -572,8 +572,10 @@ final class CanvasView: NSView {
         in: c, bounds: bounds, opening: crop.isEmpty ? hoverTarget?.rect ?? .zero : crop)
       if crop.isEmpty, let target = hoverTarget {
         let r = target.rect.intersection(bounds)
-        c.setFillColor(brandNS.withAlphaComponent(0.055).cgColor)
-        c.fill(r)
+        if target.id != kCGNullWindowID {
+          c.setFillColor(brandNS.withAlphaComponent(0.055).cgColor)
+          c.fill(r)
+        }
         c.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
         c.setLineWidth(1)
         c.stroke(r.insetBy(dx: 0.5, dy: 0.5))
@@ -711,7 +713,17 @@ final class CanvasView: NSView {
     } else if !fixed {
       let message: String
       if let target = hoverTarget {
-        message = tr("\(target.name)   ·   单击截取窗口    拖动框选    Tab 切换    Esc 取消", "\(target.name)   ·   Click for window    Drag for area    Tab to switch    Esc to cancel")
+        if recordRegion != nil {
+          if target.id == kCGNullWindowID {
+            message = tr("全屏   ·   单击录制全屏    拖动框选区域    Tab 切换    Esc 取消", "Full Screen   ·   Click to record display    Drag for area    Tab to switch    Esc to cancel")
+          } else {
+            message = tr("\(target.name)   ·   单击录制窗口    拖动框选区域    Tab 切换    Esc 取消", "\(target.name)   ·   Click to record window    Drag for area    Tab to switch    Esc to cancel")
+          }
+        } else if target.id == kCGNullWindowID {
+          message = tr("全屏   ·   单击截取全屏    拖动框选区域    Tab 切换    Esc 取消", "Full Screen   ·   Click for full screen    Drag for area    Tab to switch    Esc to cancel")
+        } else {
+          message = tr("\(target.name)   ·   单击截取窗口    拖动框选    Tab 切换    Esc 取消", "\(target.name)   ·   Click for window    Drag for area    Tab to switch    Esc to cancel")
+        }
       } else if recordRegion != nil {
         message = tr("拖动选择录屏区域    松开后可调整    Esc 取消", "Drag to select a recording area    Release to adjust    Esc to cancel")
       } else if wantLong {

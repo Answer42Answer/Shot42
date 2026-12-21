@@ -476,13 +476,13 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let area = CGRect(origin: .zero, size: active.frame.size)
           let source = ScrollSource(display: shot, area: area)
           if CaptureDelivery().floating {
-            showEditor(image, on: active, source: source, freshCapture: true)
+            showSelection(image, display: shot)
           } else {
             completeCapture(image, on: active, source: source)
           }
           return
         }
-        let snap = a == .area && UserDefaults.standard.bool(forKey: "snapWindows")
+        let snap = (a == .area || a == .recordArea) && UserDefaults.standard.bool(forKey: "snapWindows")
         let windows = snap ? orderedWindows(in: content) : []
         let displays = try NSScreen.screens.map {
           try DisplayShot($0, content: content)
@@ -502,9 +502,10 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           let canvas = CanvasView(img, scale: d.scale)
           canvas.wantLong = a == .scroll
           canvas.completeOnRelease = a == .area && !CaptureDelivery().floating
-          if !windows.isEmpty {
+          if snap {
             enableWindowPicking(
-              on: canvas, panel: panel, screen: d.screen, windows: windows, display: d)
+              on: canvas, panel: panel, screen: d.screen, windows: windows, display: d,
+              recording: a == .recordArea)
           }
           bindSelection(canvas, to: panel)
           if a == .recordArea {
@@ -594,6 +595,28 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     (view as? WindowPicker)?.track(point)
   }
 
+  // Keep the screen snapshot still while the user adjusts or annotates in place.
+  // The isolated window pixels apply only while its original rectangle is selected.
+  func showSelection(
+    _ desktop: CGImage, display: DisplayShot, window: (CGImage, ScrollSource)? = nil
+  ) {
+    let panel = ShotPanel(captureScreen: display.screen)
+    let canvas = CanvasView(desktop, scale: display.scale)
+    connect(canvas) { ScrollSource(display: display, area: $0) }
+    panel.contentView = canvas
+    panel.escape = { [weak self] in self?.closeCapture() }
+    panels = [panel]
+    if let (image, source) = window {
+      canvas.selectWindow(image, source: source)
+    } else {
+      canvas.crop = canvas.bounds
+      canvas.presentSelection()
+    }
+    panel.initialFirstResponder = canvas
+    presentShot(panel, .editor)
+    panel.makeFirstResponder(canvas)
+  }
+
   func takeWindow(
     _ window: CaptureWindow, on screen: NSScreen,
     display: DisplayShot? = nil, background: CGImage? = nil
@@ -615,7 +638,16 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       return try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: config)
     }
-    if CaptureDelivery().floating {
+    let bounds = CGRect(origin: .zero, size: screen.frame.size)
+    if CaptureDelivery().floating, let display, bounds.contains(source.area),
+      abs(source.area.width * display.scale - CGFloat(image.width)) < 1,
+      abs(source.area.height * display.scale - CGFloat(image.height)) < 1
+    {
+      let desktop: CGImage
+      if let background { desktop = background } else { desktop = try await display.take() }
+      showSelection(desktop, display: display, window: (image, source))
+    } else if CaptureDelivery().floating {
+      // Spanning windows cannot be cropped on one display without clipping.
       showEditor(image, on: screen, source: source, freshCapture: true)
     } else {
       completeCapture(image, on: screen, source: source)

@@ -20,6 +20,9 @@ final class WindowPicker: NSView {
     let id: CGWindowID
     let rect: CGRect
     let name: String
+    static func fullScreen(size: CGSize) -> Self {
+      .init(id: kCGNullWindowID, rect: CGRect(origin: .zero, size: size), name: tr("全屏", "Full Screen"))
+    }
   }
   override var acceptsFirstResponder: Bool { true }
   override var isFlipped: Bool { true }
@@ -81,7 +84,7 @@ final class WindowPicker: NSView {
     let r = target.rect
     // A fully transparent pixel of a borderless panel passes the click
     // through to the underlying app. This tint is never part of the capture.
-    c.setFillColor(brandNS.withAlphaComponent(0.035).cgColor)
+    c.setFillColor(brandNS.withAlphaComponent(target.id == kCGNullWindowID ? 0.01 : 0.035).cgColor)
     c.fill(r)
     c.setStrokeColor(brandNS.cgColor)
     c.setLineWidth(3)
@@ -156,17 +159,40 @@ extension SafeShotApp {
 
   func enableWindowPicking(
     on canvas: CanvasView, panel: ShotPanel, screen: NSScreen,
-    windows: [CaptureWindow], display: DisplayShot? = nil
+    windows: [CaptureWindow], display: DisplayShot? = nil, recording: Bool = false
   ) {
-    canvas.windowTargets = candidates(windows, on: screen)
-    canvas.broadcastHover = { [weak self] id in
-      for p in self?.panels ?? [] { (p.contentView as? CanvasView)?.showTarget(id) }
+    canvas.windowTargets =
+      candidates(windows, on: screen) + [.fullScreen(size: screen.frame.size)]
+    canvas.broadcastHover = { [weak self, weak canvas] id in
+      for p in self?.panels ?? [] {
+        let other = p.contentView as? CanvasView
+        other?.showTarget(id == kCGNullWindowID && other !== canvas ? nil : id)
+      }
     }
     canvas.pickWindow = { [weak self, weak panel, weak canvas] id in
-      guard let self, let panel, self.panels.contains(panel),
-        let target = windows.first(where: { $0.windowID == id })
-      else { return }
-      self.selectWindow(target, screen: screen, display: display, background: canvas?.source)
+      guard let self, let panel, self.panels.contains(panel), let canvas else { return }
+      if id == kCGNullWindowID {
+        if recording {
+          self.closeCapture(restoreFocus: false)
+          self.movies.select(
+            screen: screen, area: CGRect(origin: .zero, size: screen.frame.size),
+            window: nil, action: .recordScreen)
+        } else {
+          canvas.commitScreen?()
+          canvas.showTarget(nil)
+          canvas.crop = canvas.bounds
+          if canvas.completeOnRelease {
+            canvas.output?(.capture)
+          } else {
+            canvas.presentSelection()
+          }
+        }
+        return
+      }
+      guard let target = windows.first(where: { $0.windowID == id }) else { return }
+      self.selectWindow(
+        target, screen: screen, recording: recording, display: display,
+        background: canvas.source)
     }
   }
 
@@ -193,18 +219,52 @@ extension SafeShotApp {
 
   func chooseWindow(_ content: SCShareableContent, recording: Bool = false) throws {
     let windows = orderedWindows(in: content)
-    guard !windows.isEmpty else { throw ShotError.lost }
     for screen in NSScreen.screens {
       let panel = ShotPanel(captureScreen: screen)
       let view = WindowPicker(frame: CGRect(origin: .zero, size: screen.frame.size))
       view.recording = recording
-      view.windows = candidates(windows, on: screen)
-      view.hover = { [weak self] id in
-        for p in self?.panels ?? [] { (p.contentView as? WindowPicker)?.active = id }
+      view.windows = candidates(windows, on: screen) + [.fullScreen(size: screen.frame.size)]
+      view.hover = { [weak self, weak view] id in
+        for p in self?.panels ?? [] {
+          let picker = p.contentView as? WindowPicker
+          picker?.active = id == kCGNullWindowID && picker !== view ? nil : id
+        }
       }
       view.select = { [weak self, weak panel] id in
         guard let self, let panel, self.panels.contains(panel) else { return }
-        guard let id, let target = windows.first(where: { $0.windowID == id }) else {
+        guard let id else {
+          self.closeCapture()
+          return
+        }
+        if id == kCGNullWindowID {
+          self.closeCapture(restoreFocus: false)
+          if recording {
+            self.movies.select(
+              screen: screen, area: CGRect(origin: .zero, size: screen.frame.size),
+              window: nil, action: .recordScreen)
+          } else {
+            self.busy = true
+            Task { [self] in
+              defer { self.busy = false }
+              do {
+                let shot = try DisplayShot(screen, content: content)
+                let image = try await shot.take()
+                let area = CGRect(origin: .zero, size: screen.frame.size)
+                let source = ScrollSource(display: shot, area: area)
+                if CaptureDelivery().floating {
+                  self.showSelection(image, display: shot)
+                } else {
+                  self.completeCapture(image, on: screen, source: source)
+                }
+              } catch {
+                self.closeCapture()
+                self.report(error)
+              }
+            }
+          }
+          return
+        }
+        guard let target = windows.first(where: { $0.windowID == id }) else {
           self.closeCapture()
           return
         }

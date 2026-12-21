@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 
 @testable import SafeShot
@@ -381,7 +382,7 @@ final class DesktopEnhancementsTests: XCTestCase {
     ]
     canvas.pickWindow = { _ in }
 
-    let cursor = CGPoint(x: 200, y: 180)
+    let cursor = CGPoint(x: 320, y: 260)
     canvas.primePointer(at: cursor)
     XCTAssertEqual(canvas.hoverTarget?.id, 101)
 
@@ -399,21 +400,119 @@ final class DesktopEnhancementsTests: XCTestCase {
 
     // Background far from crosshair & loupe stays dark; horizontal & vertical crosshair lines are bright.
     let bgLuma = luma(620, 410)
-    let horizMax = (178...182).map { luma(620, CGFloat($0)) }.max() ?? 0
-    let vertMax = (198...202).map { luma(CGFloat($0), 410) }.max() ?? 0
+    let horizMax = (258...262).map { luma(620, CGFloat($0)) }.max() ?? 0
+    let vertMax = (318...322).map { luma(CGFloat($0), 410) }.max() ?? 0
     XCTAssertGreaterThan(horizMax, bgLuma + 40)
     XCTAssertGreaterThan(vertMax, bgLuma + 40)
 
-    // Loupe card renders with visible border/HUD pixels even when hoverTarget != nil.
+    // Loupe card sits at top-left of cursor by default and renders even when hoverTarget != nil.
     let card = canvas.loupeCardFrame(at: cursor)
     XCTAssertTrue(canvas.bounds.contains(card))
+    XCTAssertLessThanOrEqual(card.maxX, cursor.x - 16)
+    XCTAssertLessThanOrEqual(card.maxY, cursor.y - 16)
     let cardBorderLuma = luma(card.midX, card.minY + 0.5)
     XCTAssertGreaterThan(cardBorderLuma, bgLuma + 20)
 
-    // Screen-edge clamping keeps the expanded loupe card strictly inside bounds near bottom-right corner.
-    let cornerCard = canvas.loupeCardFrame(at: CGPoint(x: 790, y: 490))
+    // Screen-edge flipping keeps the loupe card strictly inside bounds near top-left corner.
+    let cornerCard = canvas.loupeCardFrame(at: CGPoint(x: 16, y: 16))
     XCTAssertTrue(canvas.bounds.contains(cornerCard))
-    XCTAssertLessThan(cornerCard.maxX, 790)
-    XCTAssertLessThan(cornerCard.maxY, 490)
+    XCTAssertGreaterThan(cornerCard.minX, 16)
+    XCTAssertGreaterThan(cornerCard.minY, 16)
+  }
+
+  // MARK: - 8. In-Place Window/Fullscreen Toolbar & Unified Snap
+
+  @MainActor func testWindowAndFullscreenInPlaceToolbarPlacementAndSnap() async throws {
+    _ = NSApplication.shared
+    let screen = try XCTUnwrap(NSScreen.main)
+    let raster = try Raster(1600, 1000)
+    raster.context.setFillColor(red: 0.16, green: 0.20, blue: 0.26, alpha: 1)
+    raster.context.fill(CGRect(x: 0, y: 0, width: 1600, height: 1000))
+    let desktop = try raster.image()
+    let canvas = CanvasView(desktop, scale: 2, fixed: false)
+    let panel = ShotPanel(CGRect(origin: screen.visibleFrame.origin, size: canvas.bounds.size))
+    panel.contentView = canvas
+    defer { panel.orderOut(nil) }
+
+    // 1. Fullscreen in-place selection puts toolbar horizontally centered at the bottom.
+    canvas.crop = canvas.bounds
+    canvas.presentSelection()
+    let toolbar = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSHostingView<Toolbar> }.first)
+    XCTAssertFalse(toolbar.isHidden)
+    XCTAssertEqual(toolbar.frame.midX, canvas.bounds.midX, accuracy: 1)
+    XCTAssertGreaterThanOrEqual(toolbar.frame.maxY, canvas.bounds.maxY - 20)
+
+    // 2. Window in-place selection puts toolbar centered directly below the window.
+    let winRect = CGRect(x: 180, y: 90, width: 360, height: 220)
+    let winRaster = try Raster(720, 440)
+    winRaster.context.setFillColor(red: 0.9, green: 0.92, blue: 0.95, alpha: 1)
+    winRaster.context.fill(CGRect(x: 0, y: 0, width: 720, height: 440))
+    let winImage = try winRaster.image()
+    canvas.selectWindow(winImage, source: ScrollSource(screen: screen, area: winRect) { winImage })
+    XCTAssertEqual(canvas.crop, winRect)
+    XCTAssertFalse(toolbar.isHidden)
+    XCTAssertEqual(toolbar.frame.midX, winRect.midX, accuracy: 1)
+    XCTAssertEqual(toolbar.frame.minY, winRect.maxY + 8, accuracy: 1)
+
+    // 3. Window + Full Screen hover snapping works for both capture and recording:
+    // hovering window selects window, hovering desktop selects Full Screen, Tab cycles, drag switches to area.
+    canvas.crop = .zero
+    let app = SafeShotApp()
+    defer { app.closeCapture() }
+    app.panels = [panel]
+    var pickedIDs: [CGWindowID] = []
+    canvas.windowTargets = [
+      .init(id: 55, rect: winRect, name: "Notes"),
+      .fullScreen(size: canvas.bounds.size),
+    ]
+    canvas.pickWindow = { id in
+      pickedIDs.append(id)
+      if id == kCGNullWindowID {
+        canvas.showTarget(nil)
+        canvas.crop = canvas.bounds
+        canvas.presentSelection()
+      }
+    }
+
+    canvas.trackWindow(at: CGPoint(x: 240, y: 160))
+    XCTAssertEqual(canvas.hoverTarget?.id, 55)
+
+    // Tab cycles from overlapping window to Full Screen candidate.
+    let tab = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: panel.windowNumber, context: nil, characters: "\t",
+        charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+    canvas.keyDown(with: tab)
+    XCTAssertEqual(canvas.hoverTarget?.id, kCGNullWindowID)
+
+    // Hovering empty desktop outside all windows snaps straight to Full Screen.
+    canvas.trackWindow(at: CGPoint(x: 20, y: 20))
+    XCTAssertEqual(canvas.hoverTarget?.id, kCGNullWindowID)
+
+    // Clicking on Full Screen locks crop = bounds in-place without opening floating editor.
+    func mouse(_ type: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
+      try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: type, location: canvas.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+          windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1))
+    }
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 20, y: 20)))
+    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 21, y: 21)))
+    XCTAssertEqual(pickedIDs, [kCGNullWindowID])
+    XCTAssertEqual(canvas.crop, canvas.bounds)
+    XCTAssertNil(app.editor)
+
+    // Dragging >= 4 pt cancels snap and creates a custom region selection.
+    canvas.crop = .zero
+    canvas.trackWindow(at: CGPoint(x: 240, y: 160))
+    XCTAssertEqual(canvas.hoverTarget?.id, 55)
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 240, y: 160)))
+    canvas.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: 340, y: 250)))
+    XCTAssertNil(canvas.hoverTarget)
+    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 340, y: 250)))
+    XCTAssertEqual(pickedIDs, [kCGNullWindowID])
+    XCTAssertEqual(canvas.crop, CGRect(x: 240, y: 160, width: 100, height: 90))
   }
 }
