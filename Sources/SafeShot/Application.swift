@@ -590,7 +590,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     guard let view = focused.contentView else { return }
     focused.makeFirstResponder(view)
     let point = view.convert(focused.convertPoint(fromScreen: pointer), from: nil)
-    (view as? CanvasView)?.trackWindow(at: point)
+    (view as? CanvasView)?.primePointer(at: point)
     (view as? WindowPicker)?.track(point)
   }
 

@@ -44,6 +44,8 @@ final class CanvasView: NSView {
   private var ocrRunningKey: String?
   private var ocrTask: Task<Void, Never>?
   private var ocrPrewarmWork: DispatchWorkItem?
+  private(set) var copiedColorFormat: ColorCopyFormat?
+  private var copiedColorResetWork: DispatchWorkItem?
   var freshCapture = false
   #if DEBUG
     var textClipboard: NSPasteboard?
@@ -79,6 +81,35 @@ final class CanvasView: NSView {
       showTarget(id)
       broadcastHover?(id)
     }
+  }
+  func primePointer(at point: CGPoint) {
+    guard !fixed, bounds.contains(point) else { return }
+    cursor = point
+    if crop.isEmpty { trackWindow(at: point) }
+    NSCursor.crosshair.set()
+    needsDisplay = true
+  }
+  func currentColorSample() -> PixelColorSample? {
+    let candidate =
+      cursor ?? hoverLocation
+      ?? window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) }
+    guard let p = candidate, bounds.contains(p) else { return nil }
+    return PixelColorSample.sample(from: source, point: p, scale: scale)
+  }
+  @discardableResult
+  private func copyHoveredColor(_ format: ColorCopyFormat) -> Bool {
+    guard let sample = currentColorSample() else { return false }
+    copyPlainText(format == .hex ? sample.hexString : sample.rgbString)
+    copiedColorFormat = format
+    copiedColorResetWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.copiedColorFormat = nil
+      self?.needsDisplay = true
+    }
+    copiedColorResetWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    needsDisplay = true
+    return true
   }
   var recordRegion: ((CGRect) -> Void)?
   // Recording keeps this canvas after the first drag. A light hit-test tint lets
@@ -695,36 +726,19 @@ final class CanvasView: NSView {
       let width = (message as NSString).size(withAttributes: [.font: font]).width + 20
       badge(message, at: CGPoint(x: bounds.midX - width / 2, y: 42))
     }
-    if crop.isEmpty || drag == -2 || drag >= 0, hoverTarget == nil, !fixed,
-      adjustingRecording == nil,
-      UserDefaults.standard.bool(forKey: "loupe"),
-      let cursor
-    {
-      let px = CGPoint(x: floor(cursor.x * scale), y: floor(cursor.y * scale))
-      let target = CGRect(x: px.x - 7, y: px.y - 7, width: 15, height: 15)
-      let clipped = target.intersection(
-        CGRect(x: 0, y: 0, width: source.width, height: source.height))
-      if !clipped.isEmpty, let piece = source.cropping(to: clipped) {
-        let box = loupeFrame(at: cursor)
-        c.saveGState()
-        c.addPath(CGPath(roundedRect: box, cornerWidth: 14, cornerHeight: 14, transform: nil))
-        c.clip()
-        c.setFillColor(NSColor.black.cgColor)
-        c.fill(box)
-        drawImage(
-          piece,
-          CGRect(
-            x: box.minX + (clipped.minX - target.minX) * 6,
-            y: box.minY + (clipped.minY - target.minY) * 6, width: clipped.width * 6,
-            height: clipped.height * 6), c)
-        c.setStrokeColor(NSColor.white.cgColor)
-        c.setLineWidth(2)
-        c.stroke(box.insetBy(dx: 41, dy: 41))
-        c.setStrokeColor(brandNS.cgColor)
-        c.stroke(box.insetBy(dx: 42, dy: 42))
-        c.restoreGState()
-        NSColor.white.setStroke()
-        NSBezierPath(roundedRect: box, xRadius: 14, yRadius: 14).stroke()
+    let showsAimingGuide =
+      (crop.isEmpty || drag == -2 || drag >= 0) && !fixed && adjustingRecording == nil
+    if showsAimingGuide, let cursor {
+      let sample = PixelColorSample.sample(from: source, point: cursor, scale: scale)
+      let showLoupe = UserDefaults.standard.bool(forKey: "loupe")
+      ColorLoupe.drawCrosshair(
+        at: cursor, in: bounds, context: c,
+        coordinateText: showLoupe ? nil : sample?.coordinateString)
+      if showLoupe, let sample {
+        ColorLoupe.drawCard(
+          at: cursor, in: bounds, source: source, scale: scale, sample: sample,
+          showShortcuts: crop.isEmpty && recordRegion == nil,
+          copiedFormat: copiedColorFormat, context: c, drawImage: drawImage)
       }
     }
   }
@@ -764,14 +778,12 @@ final class CanvasView: NSView {
     (s as NSString).draw(at: CGPoint(x: rect.minX + 10, y: rect.minY + 5), withAttributes: attrs)
   }
   func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
-  private func loupeFrame(at p: CGPoint) -> CGRect {
-    let x = p.x + 124 > bounds.width ? p.x - 114 : p.x + 18
-    let y = p.y + 124 > bounds.height ? p.y - 114 : p.y + 18
-    return CGRect(x: max(2, x), y: max(2, y), width: 90, height: 90)
+  func loupeCardFrame(at p: CGPoint) -> CGRect {
+    ColorLoupe.cardFrame(at: p, in: bounds)
   }
   private func invalidateLoupe(_ p: CGPoint?) {
-    if !fixed, let p, crop.isEmpty {
-      setNeedsDisplay(loupeFrame(at: p).insetBy(dx: -3, dy: -3))
+    if !fixed, p != nil, crop.isEmpty || drag == -2 || drag >= 0 {
+      needsDisplay = true
     }
   }
   override func mouseEntered(with event: NSEvent) {
@@ -1165,6 +1177,10 @@ final class CanvasView: NSView {
     }
     if recordRegion != nil { return }
     let hasControlMods = !e.modifierFlags.intersection([.command, .control, .option]).isEmpty
+    if crop.isEmpty && !fixed && !isEditing && !hasControlMods {
+      if (k == "r" || e.keyCode == 15), copyHoveredColor(.rgb) { return }
+      if (k == "h" || e.keyCode == 4), copyHoveredColor(.hex) { return }
+    }
     if crop.isEmpty && !fixed && !completeOnRelease && !hasControlMods,
       let t = Tool.matchingShortcut(k, keyCode: e.keyCode)
     {

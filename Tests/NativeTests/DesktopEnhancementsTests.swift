@@ -274,4 +274,146 @@ final class DesktopEnhancementsTests: XCTestCase {
     XCTAssertEqual(try canvas.result().png, original)
     XCTAssertFalse(panel.isVisible)
   }
+
+  // MARK: - 7. Coordinate Crosshair & Color-Picker Loupe
+
+  func testPixelColorSampleExtractsExactSRGBFormatsAndColorNames() throws {
+    let swatches: [(r: UInt8, g: UInt8, b: UInt8, hex: String, zh: String, en: String)] = [
+      (255, 255, 255, "#FFFFFF", "纯白", "Pure White"),
+      (0, 0, 0, "#000000", "纯黑", "Pure Black"),
+      (128, 128, 128, "#808080", "中灰", "Gray"),
+      (239, 68, 68, "#EF4444", "红色", "Red"),
+      (56, 189, 248, "#38BDF8", "天蓝", "Sky Blue"),
+      (37, 99, 235, "#2563EB", "蓝色", "Blue"),
+      (34, 197, 94, "#22C55E", "绿色", "Green"),
+      (251, 191, 36, "#FBBF24", "琥珀黄", "Amber"),
+      (236, 72, 153, "#EC4899", "粉色", "Pink"),
+      (120, 53, 15, "#78350F", "棕色", "Brown"),
+    ]
+    let stripeWidth = 20
+    let height = 20
+    let raster = try Raster(swatches.count * stripeWidth, height)
+    for (i, swatch) in swatches.enumerated() {
+      raster.context.setFillColor(
+        red: CGFloat(swatch.r) / 255,
+        green: CGFloat(swatch.g) / 255,
+        blue: CGFloat(swatch.b) / 255,
+        alpha: 1)
+      raster.context.fill(
+        CGRect(x: i * stripeWidth, y: 0, width: stripeWidth, height: height))
+    }
+    let image = try raster.image()
+
+    for (i, swatch) in swatches.enumerated() {
+      let pt = CGPoint(x: CGFloat(i * stripeWidth + 10) / 2, y: 5)
+      let sample = try XCTUnwrap(PixelColorSample.sample(from: image, point: pt, scale: 2))
+      XCTAssertEqual(sample.r, swatch.r)
+      XCTAssertEqual(sample.g, swatch.g)
+      XCTAssertEqual(sample.b, swatch.b)
+      XCTAssertEqual(sample.hexString, swatch.hex)
+      XCTAssertEqual(sample.rgbString, "rgb(\(swatch.r), \(swatch.g), \(swatch.b))")
+      XCTAssertEqual(sample.coordinateString, "\(i * stripeWidth + 10), 10")
+      XCTAssertTrue(
+        sample.colorName == swatch.zh || sample.colorName == swatch.en,
+        "Unexpected color name '\(sample.colorName)' for \(swatch.hex)")
+    }
+  }
+
+  @MainActor func testPreCaptureRandHCopyColorsWhilePostCaptureSelectsTools() async throws {
+    _ = NSApplication.shared
+    let raster = try Raster(400, 300)
+    raster.context.setFillColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 1)
+    raster.context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+    let canvas = CanvasView(try raster.image(), scale: 2, fixed: false)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    canvas.textClipboard = board
+    canvas.controls.tool = .select
+    canvas.primePointer(at: CGPoint(x: 80, y: 60))
+
+    func sendKey(_ chars: String, code: UInt16) throws {
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: 0, context: nil, characters: chars,
+          charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+      canvas.keyDown(with: event)
+    }
+
+    // Pre-capture (crop.isEmpty): H copies HEX and R copies RGB without changing tool.
+    XCTAssertTrue(canvas.crop.isEmpty)
+    try sendKey("h", code: 4)
+    XCTAssertEqual(board.string(forType: .string), "#2563EB")
+    XCTAssertEqual(canvas.copiedColorFormat, .hex)
+    XCTAssertEqual(canvas.controls.tool, .select)
+
+    try sendKey("r", code: 15)
+    XCTAssertEqual(board.string(forType: .string), "rgb(37, 99, 235)")
+    XCTAssertEqual(canvas.copiedColorFormat, .rgb)
+    XCTAssertEqual(canvas.controls.tool, .select)
+
+    // Post-capture (!crop.isEmpty): R and H switch to Rect and Highlight tools as normal.
+    canvas.crop = CGRect(x: 20, y: 20, width: 120, height: 90)
+    try sendKey("r", code: 15)
+    XCTAssertEqual(canvas.controls.tool, .rect)
+    try sendKey("h", code: 4)
+    XCTAssertEqual(canvas.controls.tool, .highlight)
+  }
+
+  @MainActor func testCrosshairAndLoupeRenderEvenWhenWindowHoverTargetIsActive() async throws {
+    _ = NSApplication.shared
+    let previousLoupe = UserDefaults.standard.object(forKey: "loupe")
+    UserDefaults.standard.set(true, forKey: "loupe")
+    defer {
+      if let previousLoupe {
+        UserDefaults.standard.set(previousLoupe, forKey: "loupe")
+      } else {
+        UserDefaults.standard.removeObject(forKey: "loupe")
+      }
+    }
+
+    let raster = try Raster(1600, 1000)
+    raster.context.setFillColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1)
+    raster.context.fill(CGRect(x: 0, y: 0, width: 1600, height: 1000))
+    let canvas = CanvasView(try raster.image(), scale: 2, fixed: false)
+    canvas.windowTargets = [
+      .init(id: 101, rect: CGRect(x: 0, y: 0, width: 800, height: 500), name: "DesktopWindow")
+    ]
+    canvas.pickWindow = { _ in }
+
+    let cursor = CGPoint(x: 200, y: 180)
+    canvas.primePointer(at: cursor)
+    XCTAssertEqual(canvas.hoverTarget?.id, 101)
+
+    let bitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+    canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
+    let rendered = try Raster(XCTUnwrap(bitmap.cgImage))
+    let sx = CGFloat(rendered.w) / canvas.bounds.width
+    let sy = CGFloat(rendered.h) / canvas.bounds.height
+    func luma(_ x: CGFloat, _ y: CGFloat) -> Int {
+      let col = min(rendered.w - 1, max(0, Int(x * sx)))
+      let row = min(rendered.h - 1, max(0, Int(y * sy)))
+      let p = pixel(rendered, col, row)
+      return (Int(p.0) + Int(p.1) + Int(p.2)) / 3
+    }
+
+    // Background far from crosshair & loupe stays dark; horizontal & vertical crosshair lines are bright.
+    let bgLuma = luma(620, 410)
+    let horizMax = (178...182).map { luma(620, CGFloat($0)) }.max() ?? 0
+    let vertMax = (198...202).map { luma(CGFloat($0), 410) }.max() ?? 0
+    XCTAssertGreaterThan(horizMax, bgLuma + 40)
+    XCTAssertGreaterThan(vertMax, bgLuma + 40)
+
+    // Loupe card renders with visible border/HUD pixels even when hoverTarget != nil.
+    let card = canvas.loupeCardFrame(at: cursor)
+    XCTAssertTrue(canvas.bounds.contains(card))
+    let cardBorderLuma = luma(card.midX, card.minY + 0.5)
+    XCTAssertGreaterThan(cardBorderLuma, bgLuma + 20)
+
+    // Screen-edge clamping keeps the expanded loupe card strictly inside bounds near bottom-right corner.
+    let cornerCard = canvas.loupeCardFrame(at: CGPoint(x: 790, y: 490))
+    XCTAssertTrue(canvas.bounds.contains(cornerCard))
+    XCTAssertLessThan(cornerCard.maxX, 790)
+    XCTAssertLessThan(cornerCard.maxY, 490)
+  }
 }
