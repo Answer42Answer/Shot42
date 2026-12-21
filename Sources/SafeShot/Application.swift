@@ -177,6 +177,7 @@ final class SafeShotApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     } else if movies.engaged {
       movies.bringForward()
     } else if let scrolling {
+      scrolling.previewPanel.orderFrontRegardless()
       scrolling.panel.orderFrontRegardless()
     } else if let editor {
       sender.activate(ignoringOtherApps: true)

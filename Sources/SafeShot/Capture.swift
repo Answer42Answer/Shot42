@@ -415,31 +415,48 @@ final class Stitcher {
     }
   }
   private var previousCut: Int?
-  // Nearest-neighbour overview using the retained strips. Never build the
-  // full-length image just to update a thumbnail.
+  // Fast 2x2 stratified area-averaged Retina overview directly from retained strips.
+  // Never allocates the full-length image just to update a preview thumbnail.
   func thumbnail() throws -> CGImage {
-    let ratio = min(340 / CGFloat(width), 960 / CGFloat(height), 1)
+    let ratio = min(460 / CGFloat(width), 1680 / CGFloat(height), 1)
     let out = try Raster(max(1, Int(CGFloat(width) * ratio)), max(1, Int(CGFloat(height) * ratio)))
-    var index = 0
-    var top = 0
-    for y in 0..<out.h {
-      let row = y * height / out.h
+    var index0 = 0
+    var top0 = 0
+    var index1 = 0
+    var top1 = 0
+
+    @inline(__always)
+    func sampleRow(_ row: Int, index: inout Int, top: inout Int, _ body: (UnsafePointer<UInt8>) -> Void) {
       while index < parts.count {
         let rows = parts[index].count / (4 * width)
         if top + rows > row { break }
         top += rows
         index += 1
       }
-      func drawRow(_ start: UnsafePointer<UInt8>) {
-        for x in 0..<out.w {
-          memcpy(out.bytes + 4 * (y * out.w + x), start + 4 * (x * width / out.w), 4)
-        }
-      }
       if index == parts.count {
-        drawRow(UnsafePointer(last.bytes + (row - top + (previousCut ?? 0)) * width * 4))
+        body(UnsafePointer(last.bytes + (row - top + (previousCut ?? 0)) * width * 4))
       } else {
         parts[index].withUnsafeBytes { (data: UnsafeRawBufferPointer) in
-          drawRow(data.baseAddress!.assumingMemoryBound(to: UInt8.self) + (row - top) * width * 4)
+          body(data.baseAddress!.assumingMemoryBound(to: UInt8.self) + (row - top) * width * 4)
+        }
+      }
+    }
+
+    for y in 0..<out.h {
+      let r0 = y * height / out.h
+      let r1 = max(r0, min(height - 1, (y * height + height / 2) / out.h))
+      sampleRow(r0, index: &index0, top: &top0) { p0 in
+        sampleRow(r1, index: &index1, top: &top1) { p1 in
+          let dstRow = out.bytes + 4 * y * out.w
+          for x in 0..<out.w {
+            let c0 = (x * width / out.w) * 4
+            let c1 = max(c0, min(width - 1, (x * width + width / 2) / out.w) * 4)
+            let d = dstRow + 4 * x
+            for ch in 0..<4 {
+              let sum = Int(p0[c0 + ch]) + Int(p0[c1 + ch]) + Int(p1[c0 + ch]) + Int(p1[c1 + ch])
+              d[ch] = UInt8((sum + 2) >> 2)
+            }
+          }
         }
       }
     }
@@ -620,17 +637,17 @@ final class ProgressModel: ObservableObject {
   }
 }
 struct ScrollPreviewLayout {
-  static let maxImageWidth: CGFloat = 158
-  static let matteBorder: CGFloat = 5
-  static let shadowPad: CGFloat = 12
-  static let gap: CGFloat = 14
+  static let maxImageWidth: CGFloat = 212
+  static let matteBorder: CGFloat = 3.5
+  static let shadowPad: CGFloat = 14
+  static let gap: CGFloat = 16
 
   static func panelFrame(opening: CGRect, visible: CGRect, imageSize: CGSize?) -> CGRect {
     let inset = matteBorder + shadowPad
-    let maxImgH = max(120, min(visible.height - 48 - inset * 2, max(260, opening.height + 36)))
+    let maxImgH = max(140, visible.height - 56 - inset * 2)
     let sourceSize = imageSize ?? opening.size
     let aspect = max(0.22, sourceSize.height / max(1, sourceSize.width))
-    let imgW = min(maxImageWidth, max(64, maxImgH / aspect))
+    let imgW = min(maxImageWidth, max(72, maxImgH / aspect))
     let imgH = min(maxImgH, max(48, imgW * aspect))
     let panelW = ceil(imgW) + inset * 2
     let panelH = ceil(imgH) + inset * 2
@@ -646,9 +663,9 @@ struct ScrollPreviewLayout {
       x = max(visible.minX + 6, min(visible.maxX - panelW - 6, visible.minX + 8))
     }
 
-    let preferredY = opening.minY + 8
-    let minY = visible.minY + 8
-    let maxY = max(minY, visible.maxY - panelH - 8)
+    let preferredY = opening.minY
+    let minY = visible.minY + 12
+    let maxY = max(minY, visible.maxY - panelH - 12)
     let y = max(minY, min(maxY, preferredY))
     return CGRect(x: floor(x), y: floor(y), width: panelW, height: panelH)
   }
@@ -660,20 +677,22 @@ struct ScrollPreviewView: View {
   var body: some View {
     Group {
       if let image = status.thumbnail {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         let innerShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         Image(decorative: image, scale: 2)
+          .interpolation(.high)
           .resizable()
           .scaledToFit()
           .clipShape(innerShape)
           .overlay(innerShape.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75))
           .padding(ScrollPreviewLayout.matteBorder)
           .background(Color.white, in: shape)
-          .overlay(shape.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.75))
-          .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+          .overlay(shape.strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+          .shadow(color: .black.opacity(0.36), radius: 12, y: 5)
           .padding(ScrollPreviewLayout.shadowPad)
       }
     }
+    .environment(\.colorScheme, .light)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
@@ -842,7 +861,7 @@ final class CaptureShade: NSView {
     previewPanel = ShotPanel(previewFrame)
     previewPanel.acceptsKeys = false
     previewPanel.ignoresMouseEvents = true
-    previewPanel.level = .floating
+    previewPanel.level = .statusBar
     previewPanel.contentView = NSHostingView(rootView: ScrollPreviewView(status: status))
     shade = CaptureShade.panel(screen: source.screen.frame, opening: source.area)
     panel.isMovableByWindowBackground = true

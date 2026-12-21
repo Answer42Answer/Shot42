@@ -657,5 +657,26 @@ final class DesktopEnhancementsTests: XCTestCase {
       opening: leftEdgeOpening, visible: visible, imageSize: CGSize(width: 520, height: 700))
     XCTAssertGreaterThan(flippedFrame.minX, leftEdgeOpening.maxX)
     XCTAssertTrue(visible.contains(flippedFrame))
+
+    // Very tall stitched capture grows well beyond opening height up toward screen height.
+    let veryTallFrame = ScrollPreviewLayout.panelFrame(
+      opening: centeredOpening, visible: visible, imageSize: CGSize(width: 520, height: 3600))
+    XCTAssertGreaterThan(veryTallFrame.height, centeredOpening.height + 160)
+    XCTAssertTrue(visible.contains(veryTallFrame))
+  }
+
+  @MainActor func testScrollSessionPreviewPanelStaysBrightAboveCaptureShade() throws {
+    _ = NSApplication.shared
+    let screen = try XCTUnwrap(NSScreen.main)
+    let crop = CGRect(x: 120, y: 120, width: 320, height: 240)
+    let source = ScrollSource(screen: screen, area: crop) {
+      try Raster(320, 240).image()
+    }
+    let session = ScrollSession(source: source)
+    XCTAssertGreaterThan(session.previewPanel.level.rawValue, session.shade.level.rawValue)
+    XCTAssertEqual(session.previewPanel.level, session.panel.level)
+    XCTAssertEqual(session.previewPanel.alphaValue, 1)
+    XCTAssertTrue(session.previewPanel.ignoresMouseEvents)
+    XCTAssertFalse(session.previewPanel.canBecomeKey)
   }
 }
