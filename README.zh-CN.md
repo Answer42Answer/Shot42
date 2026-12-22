@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.20/Shot42-0.4.20-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.20 Mac 版（DMG）"></a>
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/download/v0.4.21/Shot42-0.4.21-macOS-arm64.dmg"><img src="Docs/Readme/download-zh.svg" width="164" height="44" alt="下载 Shot42 0.4.21 Mac 版（DMG）"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.20">v0.4.20 正式版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
+  <a href="https://github.com/Answer42Answer/homebrew-shot42/releases/tag/v0.4.21">v0.4.21 正式版与更新说明</a> &nbsp;·&nbsp; Apple 芯片 Mac &nbsp;·&nbsp; macOS 14 或更高版本 &nbsp;·&nbsp; 中英文界面
 </p>
 
 ## 在 Mac 上安装
