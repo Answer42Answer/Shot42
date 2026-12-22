@@ -442,15 +442,25 @@ final class Stitcher {
       }
     }
 
-    for y in 0..<out.h {
-      let r0 = y * height / out.h
-      let r1 = max(r0, min(height - 1, (y * height + height / 2) / out.h))
+    let outW = out.w
+    let outH = out.h
+    var col0 = [Int](repeating: 0, count: outW)
+    var col1 = [Int](repeating: 0, count: outW)
+    for x in 0..<outW {
+      let c0 = (x * width / outW) * 4
+      col0[x] = c0
+      col1[x] = max(c0, min(width - 1, (x * width + width / 2) / outW) * 4)
+    }
+
+    for y in 0..<outH {
+      let r0 = y * height / outH
+      let r1 = max(r0, min(height - 1, (y * height + height / 2) / outH))
       sampleRow(r0, index: &index0, top: &top0) { p0 in
         sampleRow(r1, index: &index1, top: &top1) { p1 in
-          let dstRow = out.bytes + 4 * y * out.w
-          for x in 0..<out.w {
-            let c0 = (x * width / out.w) * 4
-            let c1 = max(c0, min(width - 1, (x * width + width / 2) / out.w) * 4)
+          let dstRow = out.bytes + 4 * y * outW
+          for x in 0..<outW {
+            let c0 = col0[x]
+            let c1 = col1[x]
             let d = dstRow + 4 * x
             for ch in 0..<4 {
               let sum = Int(p0[c0 + ch]) + Int(p0[c1 + ch]) + Int(p1[c0 + ch]) + Int(p1[c1 + ch])
@@ -555,8 +565,13 @@ actor ScrollWorker {
       case .lost:
         if remaining.count > 1 {
           var lastStep: StitchStep = .lost
-          for frame in remaining {
+          // Bridge intermediate frames first; only re-try `newest` if bridging actually advanced!
+          for frame in remaining.dropLast() {
             lastStep = try stitch.step(frame)
+            if case .advanced(let d) = lastStep { totalDelta += d }
+          }
+          if totalDelta > 0 {
+            lastStep = try stitch.step(newest)
             if case .advanced(let d) = lastStep { totalDelta += d }
           }
           if totalDelta == 0 {
@@ -728,8 +743,8 @@ struct ScrollBarView: View {
           Image(systemName: "exclamationmark.triangle.fill")
             .font(.system(size: 10.5, weight: .semibold))
             .foregroundStyle(Color.orange)
-          Text(tr("慢一点滚", "Scroll slower"))
-            .font(.system(size: 12, weight: .medium))
+          Text(status.label.isEmpty ? tr("慢一点滚", "Scroll slower") : status.label)
+            .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(Color.orange)
             .lineLimit(1)
         }
@@ -748,8 +763,8 @@ struct ScrollBarView: View {
           Circle()
             .fill(iris)
             .frame(width: 6, height: 6)
-          Text(tr("拼接中", "Stitching"))
-            .font(.system(size: 12, weight: .medium))
+          Text(tr("\(status.sectionCount) 段 · \(status.pixelHeight) px", "\(status.sectionCount) · \(status.pixelHeight) px"))
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }

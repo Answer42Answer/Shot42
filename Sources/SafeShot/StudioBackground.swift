@@ -165,9 +165,8 @@ final class FrameStyleCompositor: @unchecked Sendable {
   let sourceSize: CGSize
   let canvasSize: CGSize
   let destRect: CGRect
-  private let backgroundCI: CIImage
+  private let bakedBaseCI: CIImage
   private let cornerMaskCI: CIImage?
-  private let shadowCI: CIImage?
 
   init(style: VideoFrameStyle, sourceSize: CGSize) {
     self.style = style
@@ -177,21 +176,30 @@ final class FrameStyleCompositor: @unchecked Sendable {
     let rect = style.contentRect(for: sourceSize, in: canvas)
     self.destRect = rect
     let canvasRect = CGRect(origin: .zero, size: canvas)
-    self.backgroundCI = Self.makeBackground(style.background, size: canvas).cropped(to: canvasRect)
+    let rawBackground = Self.makeBackground(style.background, size: canvas).cropped(to: canvasRect)
 
     let radius =
       style.background == .none
       ? 0 : CGFloat(style.cornerRadius) * min(rect.width, rect.height)
+    let ciCtx = ImageBackgroundRenderer.sharedCIContext
     if radius >= 1 {
       let gen = CIFilter.roundedRectangleGenerator()
       gen.extent = rect
       gen.radius = Float(radius)
       gen.color = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
-      self.cornerMaskCI = gen.outputImage
+      if let mask = gen.outputImage?.cropped(to: rect),
+        let bakedMask = ciCtx.createCGImage(mask, from: rect)
+      {
+        self.cornerMaskCI = CIImage(cgImage: bakedMask)
+          .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+      } else {
+        self.cornerMaskCI = gen.outputImage
+      }
     } else {
       self.cornerMaskCI = nil
     }
 
+    var combined = rawBackground
     if style.background != .none && style.shadow > 0.01 {
       let blurRadius = Float(max(8, min(rect.width, rect.height) * 0.032 * style.shadow))
       let alpha = CGFloat(min(0.75, style.shadow * 0.72))
@@ -210,9 +218,14 @@ final class FrameStyleCompositor: @unchecked Sendable {
         .transformed(by: CGAffineTransform(translationX: 0, y: offsetY))
         .applyingGaussianBlur(sigma: Double(blurRadius))
         .cropped(to: canvasRect)
-      self.shadowCI = blurred
+      combined = blurred.composited(over: rawBackground).cropped(to: canvasRect)
+    }
+
+    // Pre-bake background + heavy Gaussian drop shadow ONCE per session instead of every frame.
+    if let baked = ciCtx.createCGImage(combined, from: canvasRect) {
+      self.bakedBaseCI = CIImage(cgImage: baked)
     } else {
-      self.shadowCI = nil
+      self.bakedBaseCI = combined
     }
   }
 
@@ -234,11 +247,7 @@ final class FrameStyleCompositor: @unchecked Sendable {
       placed = blend.outputImage?.cropped(to: destRect) ?? placed
     }
 
-    var base = backgroundCI
-    if let shadowCI {
-      base = shadowCI.composited(over: base)
-    }
-    return placed.composited(over: base).cropped(to: canvasRect)
+    return placed.composited(over: bakedBaseCI).cropped(to: canvasRect)
   }
 
   private static func makeBackground(_ fill: BackgroundFill, size: CGSize) -> CIImage {

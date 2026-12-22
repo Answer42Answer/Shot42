@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 #if os(iOS)
   import UIKit
@@ -38,11 +39,30 @@ struct Watermark: Codable, Equatable {
     default: return .systemFont(ofSize: 64, weight: .semibold)
     }
   }
+  private struct LogoCacheEntry: @unchecked Sendable {
+    let count: Int
+    let prefixHash: Int
+    let image: CGImage
+  }
+  private static let logoCache = OSAllocatedUnfairLock<LogoCacheEntry?>(initialState: nil)
+  private static let currentCache = OSAllocatedUnfairLock<Watermark?>(initialState: nil)
+
+  private static func cachedLogoImage(from data: Data) throws -> CGImage {
+    let count = data.count
+    let hash = data.prefix(128).hashValue ^ data.suffix(128).hashValue
+    if let hit = logoCache.withLock({ $0 }), hit.count == count, hit.prefixHash == hash {
+      return hit.image
+    }
+    let decoded = try PhotoDecoder.image(data, maxSide: 1024)
+    logoCache.withLock { $0 = LogoCacheEntry(count: count, prefixHash: hash, image: decoded) }
+    return decoded
+  }
+
   /// Draw in a top-left coordinate system after the image has been flattened.
   func draw(in c: CGContext, bounds r: CGRect) throws {
     guard enabled else { return }
     guard valid, !r.isEmpty, Self.colors.indices.contains(color) else { throw ShotError.render }
-    let logoImage = try usesLogo ? logo.map { try PhotoDecoder.image($0, maxSide: 1024) } : nil
+    let logoImage = try usesLogo ? logo.map { try Self.cachedLogoImage(from: $0) } : nil
     let attributes: [NSAttributedString.Key: Any] = [
       .font: font, .foregroundColor: Self.colors[color],
     ]
@@ -144,7 +164,12 @@ struct Watermark: Codable, Equatable {
     var name: String
     var value: Watermark
   }
-  static var current: Self { load("default", fallback: Self()) }
+  static var current: Self {
+    if let cached = currentCache.withLock({ $0 }) { return cached }
+    let loaded = load("default", fallback: Self())
+    currentCache.withLock { $0 = loaded }
+    return loaded
+  }
   static var presets: [Preset] { load("presets", fallback: [Preset]()) }
   private static func file(_ name: String) throws -> URL {
     let fm = FileManager.default
@@ -160,5 +185,8 @@ struct Watermark: Codable, Equatable {
   }
   static func store<T: Encodable>(_ value: T, as name: String) throws {
     try PropertyListEncoder().encode(value).write(to: file(name), options: .atomic)
+    if name == "default", let wm = value as? Watermark {
+      currentCache.withLock { $0 = wm }
+    }
   }
 }

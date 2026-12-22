@@ -53,7 +53,7 @@ final class WindowPicker: NSView {
   func track(_ point: CGPoint) {
     if position == point { return }
     position = point
-    hover?(underPointer.first?.id)
+    hover?(windows.first { $0.rect.contains(point) }?.id)
   }
   override func mouseMoved(with e: NSEvent) {
     let p = convert(e.locationInWindow, from: nil)

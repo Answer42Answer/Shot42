@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import CoreText
 import Foundation
 import os
 
@@ -129,12 +130,27 @@ final class KeystrokeCompositor: @unchecked Sendable {
 
   func activeKeystroke(at outputTime: Double) -> (label: String, alpha: Double)? {
     guard settings.enabled, !events.isEmpty else { return nil }
-    // Show the most recent active keystroke pill at `outputTime`
-    var active: KeystrokeEvent?
-    for ev in events {
-      if outputTime >= ev.t && outputTime <= ev.endT {
-        active = ev
+    // Binary search for the last event starting at or before `outputTime`.
+    var lo = 0
+    var hi = events.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if events[mid].t <= outputTime {
+        lo = mid + 1
+      } else {
+        hi = mid
       }
+    }
+    var active: KeystrokeEvent?
+    var i = lo - 1
+    while i >= 0 {
+      let ev = events[i]
+      if outputTime <= ev.endT {
+        active = ev
+        break
+      }
+      if outputTime - ev.t > 4.0 { break }
+      i -= 1
     }
     guard let ev = active else { return nil }
     let fadeIn = 0.12
@@ -200,20 +216,28 @@ final class KeystrokeCompositor: @unchecked Sendable {
   }
 
   private static func renderPill(label: String, theme: KeystrokeTheme) -> CIImage? {
-    let font = NSFont.systemFont(ofSize: 38, weight: .semibold)
-    let textColor: NSColor =
-      theme == .darkGlass ? .white : NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 1)
+    // Use thread-safe CoreText on AVVideoComposition's background render queue.
+    let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 38, nil)
+    let textColor =
+      theme == .darkGlass
+      ? CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+      : CGColor(red: 0.10, green: 0.11, blue: 0.14, alpha: 1)
     let attrs: [NSAttributedString.Key: Any] = [
-      .font: font,
-      .foregroundColor: textColor,
+      NSAttributedString.Key(kCTFontAttributeName as String): font,
+      NSAttributedString.Key(kCTForegroundColorAttributeName as String): textColor,
     ]
-    let nsStr = label as NSString
-    let textSize = nsStr.size(withAttributes: attrs)
+    let attrStr = NSAttributedString(string: label, attributes: attrs)
+    let line = CTLineCreateWithAttributedString(attrStr)
+    var ascent: CGFloat = 0
+    var descent: CGFloat = 0
+    var leading: CGFloat = 0
+    let textW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+    let textH = ascent + descent
     let padX: CGFloat = 28
     let padY: CGFloat = 14
     let shadowPad: CGFloat = 14
-    let pillW = ceil(textSize.width + padX * 2)
-    let pillH = ceil(textSize.height + padY * 2)
+    let pillW = ceil(textW + padX * 2)
+    let pillH = ceil(textH + padY * 2)
     let width = Int(pillW + shadowPad * 2)
     let height = Int(pillH + shadowPad * 2)
     guard width > 0, height > 0, width <= 2048 else { return nil }
@@ -250,18 +274,11 @@ final class KeystrokeCompositor: @unchecked Sendable {
     ctx.setLineWidth(2.0)
     ctx.strokePath()
 
-    // Draw attributed text centered inside pillRect using flipped NSGraphicsContext
-    ctx.saveGState()
-    ctx.translateBy(x: 0, y: CGFloat(height))
-    ctx.scaleBy(x: 1, y: -1)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-    let drawPoint = CGPoint(
-      x: shadowPad + (pillW - textSize.width) / 2,
-      y: shadowPad + (pillH - textSize.height) / 2)
-    nsStr.draw(at: drawPoint, withAttributes: attrs)
-    NSGraphicsContext.restoreGraphicsState()
-    ctx.restoreGState()
+    ctx.textMatrix = .identity
+    ctx.textPosition = CGPoint(
+      x: shadowPad + (pillW - textW) / 2,
+      y: shadowPad + (pillH - textH) / 2 + descent)
+    CTLineDraw(line, ctx)
 
     guard let cg = ctx.makeImage() else { return nil }
     return CIImage(cgImage: cg)

@@ -151,6 +151,32 @@ struct WindowMotion {
       dy: (CGFloat(y) - origin.y) / CGFloat(height))
     return .found(translated.intersection(FilmMask.unit))
   }
+
+  func locateLocal(in buffer: CVPixelBuffer, expected: CGRect, radius: Int = 8) -> Match {
+    guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+      CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
+      let stride = Int32(exactly: CVPixelBufferGetBytesPerRow(buffer)),
+      CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess
+    else { return .missing }
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self)
+    else { return .missing }
+    var x: Int32 = 0
+    var y: Int32 = 0
+    let left = Int(expected.minX * CGFloat(width)) - radius
+    let top = Int(expected.minY * CGFloat(height)) - radius
+    let right = left + radius * 2
+    let bottom = top + radius * 2
+    let result = ss_locate(
+      bytes, Int32(width), Int32(height), stride, probes, Int32(probes.count),
+      Int32(patchWidth), Int32(patchHeight), Int32(left), Int32(top), Int32(right), Int32(bottom),
+      &x, &y)
+    guard result > 0 else { return result < 0 ? .ambiguous : .missing }
+    let translated = box.offsetBy(
+      dx: (CGFloat(x) - origin.x) / CGFloat(width),
+      dy: (CGFloat(y) - origin.y) / CGFloat(height))
+    return .found(translated.intersection(FilmMask.unit))
+  }
 }
 
 // Editing has a second chance to verify a partially occluded target. A cursor
@@ -161,6 +187,7 @@ final class EditTracker {
   private let box: CGRect
   private let size: CGSize
   private let details: [(rect: CGRect, patch: WindowMotion)]
+  private var lastLostFingerprint: [UInt8]?
 
   init(box: CGRect, image: CGImage) throws {
     primary = try FilmTracker(box: box, referenceImage: image)
@@ -186,25 +213,76 @@ final class EditTracker {
     details = parts
   }
 
+  private static func frameFingerprint(_ buffer: CVPixelBuffer) -> [UInt8]? {
+    guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+      CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess
+    else { return nil }
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self)
+    else { return nil }
+    let w = CVPixelBufferGetWidth(buffer)
+    let h = CVPixelBufferGetHeight(buffer)
+    let stride = CVPixelBufferGetBytesPerRow(buffer)
+    let cols = 16
+    let rows = 12
+    var sig = [UInt8]()
+    sig.reserveCapacity(cols * rows * 3)
+    for r in 0..<rows {
+      let y = (r * h + h / 2) / rows
+      let rowPtr = base + y * stride
+      for c in 0..<cols {
+        let x = (c * w + w / 2) / cols
+        let px = rowPtr + x * 4
+        sig.append(px[0])
+        sig.append(px[1])
+        sig.append(px[2])
+      }
+    }
+    return sig
+  }
+
   func next(_ buffer: CVPixelBuffer, afterCut: Bool) -> CGRect? {
-    if let match = primary.next(buffer, afterCut: afterCut) { return match }
+    if let match = primary.next(buffer, afterCut: afterCut) {
+      lastLostFingerprint = nil
+      return match
+    }
     guard !primary.ambiguous, details.count >= 2 else { return nil }
+    // Skip redundant full-frame recovery scans when the frame is completely static while lost.
+    let fp = Self.frameFingerprint(buffer)
+    if let fp, let prev = lastLostFingerprint, fp == prev {
+      return nil
+    }
     var votes = [CGPoint]()
+    var firstShift: CGPoint?
     for (i, detail) in details.enumerated() {
-      if votes.count + details.count - i < 2 { return nil }
+      if votes.count + details.count - i < 2 { break }
       let (rect, patch) = detail
-      guard case .found(let found) = patch.locate(in: buffer, near: rect, recovering: true),
+      let matchResult: WindowMotion.Match
+      if let shift = firstShift {
+        // Verify subsequent details locally around the first candidate shift instead of full-frame scans.
+        let expected = rect.offsetBy(dx: shift.x, dy: shift.y)
+        matchResult = patch.locateLocal(in: buffer, expected: expected, radius: 8)
+      } else {
+        matchResult = patch.locate(in: buffer, near: rect, recovering: true)
+      }
+      guard case .found(let found) = matchResult,
         patch.matches(buffer, found, precise: true)
       else { continue }
       let shift = CGPoint(x: found.minX - rect.minX, y: found.minY - rect.minY)
       if let first = votes.first,
         abs(first.x - shift.x) * size.width > 2 || abs(first.y - shift.y) * size.height > 2
       {
+        lastLostFingerprint = fp
         return nil
       }
+      if firstShift == nil { firstShift = shift }
       votes.append(shift)
     }
-    guard votes.count >= 2, let delta = votes.first else { return nil }
+    guard votes.count >= 2, let delta = votes.first else {
+      lastLostFingerprint = fp
+      return nil
+    }
+    lastLostFingerprint = nil
     return box.offsetBy(dx: delta.x, dy: delta.y)
       .insetBy(dx: -box.width * 0.12, dy: -box.height * 0.15).intersection(FilmMask.unit)
   }

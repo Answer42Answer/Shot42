@@ -46,7 +46,9 @@ extension Mark {
     case .line, .arrow:
       if curved && points.count >= 3 { return points + curveMidpointHandles }
       return [points[0], points.last!]
-    case .text, .number: return [CGPoint(x: extent.maxX, y: extent.maxY)]
+    case .text, .number:
+      let r = extent
+      return [CGPoint(x: r.maxX, y: r.maxY)]
     default:
       let r = extent
       return [
@@ -55,6 +57,37 @@ extension Mark {
       ]
     }
   }
+
+  @inline(__always)
+  private static func pointToSegmentDistSq(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+    let vx = b.x - a.x
+    let vy = b.y - a.y
+    let lenSq = vx * vx + vy * vy
+    if lenSq <= 1e-8 {
+      let dx = p.x - a.x
+      let dy = p.y - a.y
+      return dx * dx + dy * dy
+    }
+    let t = max(0, min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq))
+    let dx = p.x - (a.x + t * vx)
+    let dy = p.y - (a.y + t * vy)
+    return dx * dx + dy * dy
+  }
+
+  private static func hitsPolyline(_ p: CGPoint, _ pts: [CGPoint], radius: CGFloat) -> Bool {
+    guard !pts.isEmpty else { return false }
+    let rSq = radius * radius
+    if pts.count == 1 {
+      let dx = p.x - pts[0].x
+      let dy = p.y - pts[0].y
+      return dx * dx + dy * dy <= rSq
+    }
+    for i in 0..<(pts.count - 1) {
+      if pointToSegmentDistSq(p, pts[i], pts[i + 1]) <= rSq { return true }
+    }
+    return false
+  }
+
   func hit(_ p: CGPoint, slop: CGFloat) -> Bool {
     let d = slop + width / 2
     guard tool != .mask, extent.insetBy(dx: -d, dy: -d).contains(p) else { return false }
@@ -66,27 +99,17 @@ extension Mark {
           headPath.addLines(between: geom.head)
           headPath.closeSubpath()
           if headPath.contains(p) { return true }
+          return Self.hitsPolyline(p, geom.shaft, radius: d)
         }
-        let path = CGMutablePath()
-        path.addLines(between: sampledCurvePoints)
-        return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
-          .contains(p)
+        return Self.hitsPolyline(p, sampledCurvePoints, radius: d)
       }
       if arrowPath.contains(p) { return true }
-      let path = CGMutablePath()
-      path.addLines(between: points)
-      return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
-        .contains(p)
+      return Self.hitsPolyline(p, points, radius: d)
     case .line:
-      let path = CGMutablePath()
-      path.addLines(between: curved && points.count >= 3 ? sampledCurvePoints : points)
-      return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
-        .contains(p)
+      return Self.hitsPolyline(
+        p, curved && points.count >= 3 ? sampledCurvePoints : points, radius: d)
     case .pen:
-      let path = CGMutablePath()
-      path.addLines(between: points)
-      return path.copy(strokingWithWidth: 2 * d, lineCap: .round, lineJoin: .round, miterLimit: 0)
-        .contains(p)
+      return Self.hitsPolyline(p, points, radius: d)
     case .rect: return !box.insetBy(dx: d, dy: d).contains(p)
     case .oval:
       return CGPath(ellipseIn: box.insetBy(dx: -d, dy: -d), transform: nil).contains(p)
@@ -155,6 +178,18 @@ struct EditHistory {
     past.append(marks)
     if past.count > 100 { past.removeFirst() }
     marks = new
+    future.removeAll()
+  }
+  /// Updates live marks during a continuous slider drag without pushing undo snapshots.
+  mutating func previewInPlace(_ new: [Mark]) {
+    marks = new
+  }
+  /// Commits one single undo snapshot covering an entire continuous slider drag.
+  mutating func commitPreview(from start: [Mark], to final: [Mark]) {
+    guard start != final else { return }
+    past.append(start)
+    if past.count > 100 { past.removeFirst() }
+    marks = final
     future.removeAll()
   }
   mutating func travel(redo: Bool) {

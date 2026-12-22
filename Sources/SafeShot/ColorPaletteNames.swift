@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Perceptual CIELAB (CIEDE2000) color naming engine with ~185 curated bilingual
 /// design, botanical, mineral, and UI color names.
@@ -9,21 +10,27 @@ enum ColorPaletteNames {
     let l: Double
     let a: Double
     let b: Double
+    let c: Double
   }
 
+  private static let srgbLinear: [Double] = (0..<256).map { i in
+    let c = Double(i) / 255.0
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+  }
+
+  private static let indexCache = OSAllocatedUnfairLock(initialState: [UInt32: Int]())
+
   private static func srgbToLab(_ r8: UInt8, _ g8: UInt8, _ b8: UInt8) -> (Double, Double, Double) {
-    func linearize(_ c: Double) -> Double {
-      c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-    }
-    let r = linearize(Double(r8) / 255.0)
-    let g = linearize(Double(g8) / 255.0)
-    let b = linearize(Double(b8) / 255.0)
+    let r = srgbLinear[Int(r8)]
+    let g = srgbLinear[Int(g8)]
+    let b = srgbLinear[Int(b8)]
 
     // sRGB -> CIE XYZ (D65)
     let x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047
     let y = (r * 0.2126729 + g * 0.7151522 + b * 0.0721750) / 1.00000
     let z = (r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883
 
+    @inline(__always)
     func f(_ t: Double) -> Double {
       t > 0.008856 ? cbrt(t) : (7.787 * t + 16.0 / 116.0)
     }
@@ -33,25 +40,31 @@ enum ColorPaletteNames {
     return (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
   }
 
+  @inline(__always)
+  private static func pow7(_ x: Double) -> Double {
+    let x2 = x * x
+    let x4 = x2 * x2
+    return x4 * x2 * x
+  }
+
   /// CIEDE2000 perceptual color difference (ΔE00).
   private static func ciede2000(
-    _ l1: Double, _ a1: Double, _ b1: Double,
-    _ l2: Double, _ a2: Double, _ b2: Double
+    _ l1: Double, _ a1: Double, _ b1: Double, _ c1: Double,
+    _ l2: Double, _ a2: Double, _ b2: Double, _ c2: Double
   ) -> Double {
     let rad2deg = 180.0 / Double.pi
     let deg2rad = Double.pi / 180.0
 
-    let c1 = hypot(a1, b1)
-    let c2 = hypot(a2, b2)
     let cBar = 0.5 * (c1 + c2)
-    let cBar7 = pow(cBar, 7.0)
+    let cBar7 = pow7(cBar)
     let g = 0.5 * (1.0 - sqrt(cBar7 / (cBar7 + 6103515625.0))) // 25^7
 
     let a1p = (1.0 + g) * a1
     let a2p = (1.0 + g) * a2
-    let c1p = hypot(a1p, b1)
-    let c2p = hypot(a2p, b2)
+    let c1p = sqrt(a1p * a1p + b1 * b1)
+    let c2p = sqrt(a2p * a2p + b2 * b2)
 
+    @inline(__always)
     func hueDeg(_ b: Double, _ ap: Double) -> Double {
       if abs(b) < 1e-10 && abs(ap) < 1e-10 { return 0 }
       var h = atan2(b, ap) * rad2deg
@@ -96,8 +109,9 @@ enum ColorPaletteNames {
       + 0.32 * cos((3.0 * hBarP + 6.0) * deg2rad)
       - 0.20 * cos((4.0 * hBarP - 63.0) * deg2rad)
 
-    let dTheta = 30.0 * exp(-pow((hBarP - 275.0) / 25.0, 2.0))
-    let cBarP7 = pow(cBarP, 7.0)
+    let dt = (hBarP - 275.0) / 25.0
+    let dTheta = 30.0 * exp(-(dt * dt))
+    let cBarP7 = pow7(cBarP)
     let rc = 2.0 * sqrt(cBarP7 / (cBarP7 + 6103515625.0))
     let lMinus50Sq = (lBarP - 50.0) * (lBarP - 50.0)
     let sl = 1.0 + (0.015 * lMinus50Sq) / sqrt(20.0 + lMinus50Sq)
@@ -306,21 +320,55 @@ enum ColorPaletteNames {
 
   static let palette: [Entry] = rawPalette.map { r, g, b, zh, en in
     let (l, a, bv) = srgbToLab(r, g, b)
-    return Entry(zh: zh, en: en, l: l, a: a, b: bv)
+    return Entry(zh: zh, en: en, l: l, a: a, b: bv, c: sqrt(a * a + bv * bv))
   }
 
   static func classify(r: UInt8, g: UInt8, b: UInt8) -> String {
     if r >= 253 && g >= 253 && b >= 253 { return tr("纯白", "Pure White") }
     if r <= 5 && g <= 5 && b <= 5 { return tr("纯黑", "Pure Black") }
 
+    let key = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
+    if let cachedIdx = indexCache.withLock({ $0[key] }) {
+      let match = palette[cachedIdx]
+      return tr(match.zh, match.en)
+    }
+
     let (l, a, bv) = srgbToLab(r, g, b)
+    let c1 = sqrt(a * a + bv * bv)
     var bestIndex = 0
     var bestDist = Double.greatestFiniteMagnitude
     for i in palette.indices {
       let e = palette[i]
       // Fast L* lower-bound pruning before full CIEDE2000
       if abs(e.l - l) > bestDist * 1.4 { continue }
-      let d = ciede2000(l, a, bv, e.l, e.a, e.b)
+      let d = ciede2000(l, a, bv, c1, e.l, e.a, e.b, e.c)
+      if d < bestDist {
+        bestDist = d
+        bestIndex = i
+        if d < 0.01 { break }
+      }
+    }
+    let resolvedIndex = bestIndex
+    indexCache.withLock { cache in
+      if cache.count >= 16384 { cache.removeAll(keepingCapacity: true) }
+      cache[key] = resolvedIndex
+    }
+    let match = palette[resolvedIndex]
+    return tr(match.zh, match.en)
+  }
+
+  /// Uncached exact CIEDE2000 classification for benchmarking & verification.
+  static func classifyUncached(r: UInt8, g: UInt8, b: UInt8) -> String {
+    if r >= 253 && g >= 253 && b >= 253 { return tr("纯白", "Pure White") }
+    if r <= 5 && g <= 5 && b <= 5 { return tr("纯黑", "Pure Black") }
+    let (l, a, bv) = srgbToLab(r, g, b)
+    let c1 = sqrt(a * a + bv * bv)
+    var bestIndex = 0
+    var bestDist = Double.greatestFiniteMagnitude
+    for i in palette.indices {
+      let e = palette[i]
+      if abs(e.l - l) > bestDist * 1.4 { continue }
+      let d = ciede2000(l, a, bv, c1, e.l, e.a, e.b, e.c)
       if d < bestDist {
         bestDist = d
         bestIndex = i

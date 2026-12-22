@@ -3,6 +3,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
+import Metal
 import SwiftUI
 import os
 
@@ -120,8 +121,13 @@ struct SystemWallpaperEntry: Identifiable, Equatable {
 
 enum SystemWallpaperCatalog {
   private static let thumbCache = OSAllocatedUnfairLock(initialState: [String: CGImage]())
+  private static let discoveryCache = OSAllocatedUnfairLock<(time: TimeInterval, entries: [SystemWallpaperEntry])?>(initialState: nil)
 
   static func discover() -> [SystemWallpaperEntry] {
+    let now = ProcessInfo.processInfo.systemUptime
+    if let cached = discoveryCache.withLock({ $0 }), now - cached.time < 30 {
+      return cached.entries
+    }
     var entries = [SystemWallpaperEntry]()
     var seen = Set<String>()
 
@@ -159,7 +165,9 @@ enum SystemWallpaperCatalog {
       appendIfReadable(url, name: label)
       if entries.count >= 7 { break }
     }
-    return entries
+    let snapshot = entries
+    discoveryCache.withLock { $0 = (now, snapshot) }
+    return snapshot
   }
 
   static func thumbnail(for url: URL, maxPixelSize: Int = 140) -> CGImage? {
@@ -204,8 +212,38 @@ struct ImageBackgroundStyle: Equatable {
 }
 
 enum ImageBackgroundRenderer {
-  private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+  static let sharedCIContext: CIContext = {
+    if let device = MTLCreateSystemDefaultDevice() {
+      return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+    }
+    return CIContext(options: [.cacheIntermediates: false])
+  }()
+  private static var ciContext: CIContext { sharedCIContext }
   private static let silkThumbCache = OSAllocatedUnfairLock(initialState: [Int: CGImage]())
+  private struct AnalysisKey: Hashable {
+    let id: ObjectIdentifier
+    let width: Int
+    let height: Int
+  }
+  struct ImageAnalysis {
+    let edgeColor: RGBAColor
+    let margins: (top: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat)
+  }
+  private static let analysisCache = OSAllocatedUnfairLock(initialState: [AnalysisKey: ImageAnalysis]())
+  private static let wallpaperSourceCache = OSAllocatedUnfairLock(initialState: [String: CGImage]())
+
+  private static func analyze(_ image: CGImage) -> ImageAnalysis {
+    let key = AnalysisKey(id: ObjectIdentifier(image), width: image.width, height: image.height)
+    if let hit = analysisCache.withLock({ $0[key] }) { return hit }
+    let edge = samplePerimeterColor(image) ?? RGBAColor(r: 1, g: 1, b: 1)
+    let margins = detectEdgeMargins(in: image, background: edge)
+    let result = ImageAnalysis(edgeColor: edge, margins: margins)
+    analysisCache.withLock { cache in
+      if cache.count >= 16 { cache.removeAll(keepingCapacity: true) }
+      cache[key] = result
+    }
+    return result
+  }
 
   struct LayoutMetrics {
     let canvasSize: CGSize
@@ -232,14 +270,16 @@ enum ImageBackgroundRenderer {
     let s = max(1, scale)
     let imgW = max(1, imageSize.width)
     let imgH = max(1, imageSize.height)
-    let edgeColor = sourceImage.flatMap(samplePerimeterColor) ?? RGBAColor(r: 1, g: 1, b: 1)
 
     guard style.isActive else {
       let rect = CGRect(x: 0, y: 0, width: imgW, height: imgH)
       return LayoutMetrics(
         canvasSize: rect.size, cardRect: rect, imageRect: rect, cornerRadiusPx: 0,
-        edgeColor: edgeColor)
+        edgeColor: RGBAColor(r: 1, g: 1, b: 1))
     }
+
+    let analysis = sourceImage.map(analyze)
+    let edgeColor = analysis?.edgeColor ?? RGBAColor(r: 1, g: 1, b: 1)
 
     let insetPx = CGFloat(max(0, min(64, style.inset))) * s
     var extraTop = insetPx
@@ -247,8 +287,7 @@ enum ImageBackgroundRenderer {
     var extraLeft = insetPx
     var extraRight = insetPx
 
-    if style.autoBalance, let sourceImage {
-      let margins = detectEdgeMargins(in: sourceImage, background: edgeColor)
+    if style.autoBalance, let margins = analysis?.margins {
       let targetH = min(imgW * 0.14, max(margins.left, margins.right))
       let targetV = min(imgH * 0.14, max(margins.top, margins.bottom))
       extraLeft += max(0, targetH - margins.left)
@@ -493,9 +532,33 @@ enum ImageBackgroundRenderer {
 
   private static func renderImageFill(url: URL, size: CGSize, blurSigma: Double) -> CGImage? {
     let rect = CGRect(origin: .zero, size: size)
-    guard let img = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]),
-      !img.extent.isEmpty
-    else { return nil }
+    let maxTarget = max(512, Int(ceil(max(size.width, size.height))))
+    let bucket = maxTarget <= 1280 ? 1280 : (maxTarget <= 2560 ? 2560 : 4096)
+    let cacheKey = "\(url.standardizedFileURL.path)::\(bucket)"
+    let cg: CGImage?
+    if let hit = wallpaperSourceCache.withLock({ $0[cacheKey] }) {
+      cg = hit
+    } else if let src = CGImageSourceCreateWithURL(
+      url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let decoded = CGImageSourceCreateThumbnailAtIndex(
+        src, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: bucket,
+        ] as CFDictionary)
+    {
+      wallpaperSourceCache.withLock { cache in
+        if cache.count >= 12 { cache.removeAll(keepingCapacity: true) }
+        cache[cacheKey] = decoded
+      }
+      cg = decoded
+    } else {
+      cg = nil
+    }
+    guard let cg else { return nil }
+    let img = CIImage(cgImage: cg)
+    guard !img.extent.isEmpty else { return nil }
     let scale = max(size.width / img.extent.width, size.height / img.extent.height)
     let w = img.extent.width * scale
     let h = img.extent.height * scale

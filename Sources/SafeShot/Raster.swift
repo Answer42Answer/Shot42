@@ -174,7 +174,7 @@ struct Mark: Equatable {
       let p0 = ext[i], p1 = ext[i + 1], p2 = ext[i + 2], p3 = ext[i + 3]
       func knot(_ a: CGPoint, _ b: CGPoint, _ prev: CGFloat) -> CGFloat {
         let d = hypot(b.x - a.x, b.y - a.y)
-        return prev + max(1e-4, pow(d, 0.5))
+        return prev + max(1e-4, sqrt(d))
       }
       let t0: CGFloat = 0
       let t1 = knot(p0, p1, t0)
@@ -453,23 +453,47 @@ final class Raster {
   // chunks (including their CRC) only from our own single-frame encoder.
   private static func stripAncillaryChunks(_ data: Data) throws -> Data {
     let signature: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
-    guard data.starts(with: signature) else { throw ShotError.render }
-    var clean = Data(signature)
+    guard data.count >= 8, data.starts(with: signature) else { throw ShotError.render }
+    var clean = Data()
+    clean.reserveCapacity(data.count)
+    clean.append(contentsOf: signature)
     var index = 8
     var pixels = false
+    var droppedAny = false
     while index + 12 <= data.count {
-      let length = data[index..<index + 4].reduce(0) { $0 * 256 + Int($1) }
+      let b0 = Int(data[index])
+      let b1 = Int(data[index + 1])
+      let b2 = Int(data[index + 2])
+      let b3 = Int(data[index + 3])
+      let length = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
       let end = index + 12 + length
       guard end <= data.count else { throw ShotError.render }
-      let tag = String(decoding: data[index + 4..<index + 8], as: UTF8.self)
-      if index == 8 && tag != "IHDR" { throw ShotError.render }
-      if ["IHDR", "PLTE", "tRNS", "sRGB", "gAMA", "cHRM", "IDAT", "IEND"].contains(tag) {
-        clean.append(data[index..<end])
-      } else if data[index + 4] & 0x20 == 0 {
+      let t0 = data[index + 4], t1 = data[index + 5], t2 = data[index + 6], t3 = data[index + 7]
+      let tagWord = (UInt32(t0) << 24) | (UInt32(t1) << 16) | (UInt32(t2) << 8) | UInt32(t3)
+      if index == 8 && tagWord != 0x4948_4452 { throw ShotError.render } // IHDR
+      let keep =
+        tagWord == 0x4948_4452 || // IHDR
+        tagWord == 0x504C_5445 || // PLTE
+        tagWord == 0x7452_4E53 || // tRNS
+        tagWord == 0x7352_4742 || // sRGB
+        tagWord == 0x6741_4D41 || // gAMA
+        tagWord == 0x6348_524D || // cHRM
+        tagWord == 0x4944_4154 || // IDAT
+        tagWord == 0x4945_4E44    // IEND
+      if keep {
+        if droppedAny { clean.append(data[index..<end]) }
+      } else if t0 & 0x20 == 0 {
         throw ShotError.render
+      } else {
+        if !droppedAny {
+          droppedAny = true
+          clean.append(data[8..<index])
+        }
       }
-      if tag == "IDAT" { pixels = true }
-      if tag == "IEND" && pixels && end == data.count { return clean }
+      if tagWord == 0x4944_4154 { pixels = true }
+      if tagWord == 0x4945_4E44 && pixels && end == data.count {
+        return droppedAny ? clean : data
+      }
       index = end
     }
     throw ShotError.render

@@ -294,9 +294,16 @@ final class CameraTrackRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferD
 /// never needs a second video track.
 final class CameraFrameProvider: @unchecked Sendable {
   let settings: CameraOverlaySettings
+  private struct BakedDecoration {
+    let key: String
+    let mask: CIImage?
+    let shadow: CIImage?
+    let border: CIImage?
+  }
   private let generator: AVAssetImageGenerator
   private let fps: Double
   private let cacheLock = OSAllocatedUnfairLock(initialState: [Int: CIImage]())
+  private let decoLock = OSAllocatedUnfairLock<BakedDecoration?>(initialState: nil)
 
   init(cameraURL: URL, settings: CameraOverlaySettings, fps: Int = 30) {
     self.settings = settings
@@ -399,11 +406,64 @@ final class CameraFrameProvider: @unchecked Sendable {
     case .rectangle: radius = min(destRect.width, destRect.height) * 0.10
     }
 
-    let maskGen = CIFilter.roundedRectangleGenerator()
-    maskGen.extent = destRect
-    maskGen.radius = Float(radius)
-    maskGen.color = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
-    if let mask = maskGen.outputImage {
+    let key = "\(Int(destRect.minX.rounded()))x\(Int(destRect.minY.rounded()))x\(Int(destRect.width.rounded()))x\(Int(destRect.height.rounded()))-\(settings.shape.rawValue)-\(Int((settings.shadow * 100).rounded()))-\(Int((settings.borderWidth * 10).rounded()))"
+    let deco: BakedDecoration
+    if let hit = decoLock.withLock({ $0 }), hit.key == key {
+      deco = hit
+    } else {
+      let ciCtx = ImageBackgroundRenderer.sharedCIContext
+      var bakedMask: CIImage?
+      let maskGen = CIFilter.roundedRectangleGenerator()
+      maskGen.extent = destRect
+      maskGen.radius = Float(radius)
+      maskGen.color = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
+      if let m = maskGen.outputImage?.cropped(to: destRect),
+        let cg = ciCtx.createCGImage(m, from: destRect)
+      {
+        bakedMask = CIImage(cgImage: cg)
+          .transformed(by: CGAffineTransform(translationX: destRect.minX, y: destRect.minY))
+      }
+      var bakedShadow: CIImage?
+      if settings.shadow > 0.01 {
+        let blur = max(4, min(destRect.width, destRect.height) * 0.08 * CGFloat(settings.shadow))
+        let shadowGen = CIFilter.roundedRectangleGenerator()
+        shadowGen.extent = destRect
+        shadowGen.radius = Float(radius)
+        shadowGen.color = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(settings.shadow * 0.65))
+        if let sImg = shadowGen.outputImage {
+          let pad = blur * 2.5
+          let sRect = destRect.insetBy(dx: -pad, dy: -pad).intersection(ext)
+          let blurred = sImg
+            .transformed(by: CGAffineTransform(translationX: 0, y: -blur * 0.35))
+            .applyingGaussianBlur(sigma: Double(blur))
+            .cropped(to: sRect)
+          if let cg = ciCtx.createCGImage(blurred, from: sRect) {
+            bakedShadow = CIImage(cgImage: cg)
+              .transformed(by: CGAffineTransform(translationX: sRect.minX, y: sRect.minY))
+          }
+        }
+      }
+      var bakedBorder: CIImage?
+      if settings.borderWidth > 0.2 {
+        let bw = CGFloat(settings.borderWidth) * max(1.0, min(ext.width, ext.height) / 900.0)
+        let borderRect = destRect.insetBy(dx: -bw, dy: -bw)
+        let bClip = borderRect.intersection(ext)
+        let borderGen = CIFilter.roundedRectangleGenerator()
+        borderGen.extent = borderRect
+        borderGen.radius = Float(radius + bw)
+        borderGen.color = CIColor(red: 1, green: 1, blue: 1, alpha: 0.92)
+        if let bImg = borderGen.outputImage?.cropped(to: bClip),
+          let cg = ciCtx.createCGImage(bImg, from: bClip)
+        {
+          bakedBorder = CIImage(cgImage: cg)
+            .transformed(by: CGAffineTransform(translationX: bClip.minX, y: bClip.minY))
+        }
+      }
+      deco = BakedDecoration(key: key, mask: bakedMask, shadow: bakedShadow, border: bakedBorder)
+      decoLock.withLock { $0 = deco }
+    }
+
+    if let mask = deco.mask {
       let blend = CIFilter.blendWithAlphaMask()
       blend.inputImage = placed
       blend.backgroundImage = CIImage.empty()
@@ -412,36 +472,12 @@ final class CameraFrameProvider: @unchecked Sendable {
     }
 
     var result = canvas
-
-    // Soft drop shadow
-    if settings.shadow > 0.01 {
-      let blur = max(4, min(destRect.width, destRect.height) * 0.08 * CGFloat(settings.shadow))
-      let shadowGen = CIFilter.roundedRectangleGenerator()
-      shadowGen.extent = destRect
-      shadowGen.radius = Float(radius)
-      shadowGen.color = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(settings.shadow * 0.65))
-      if let sImg = shadowGen.outputImage {
-        let blurred = sImg
-          .transformed(by: CGAffineTransform(translationX: 0, y: -blur * 0.35))
-          .applyingGaussianBlur(sigma: Double(blur))
-          .cropped(to: ext)
-        result = blurred.composited(over: result)
-      }
+    if let shadow = deco.shadow {
+      result = shadow.composited(over: result)
     }
-
-    // Crisp rim border
-    if settings.borderWidth > 0.2 {
-      let bw = CGFloat(settings.borderWidth) * max(1.0, min(ext.width, ext.height) / 900.0)
-      let borderRect = destRect.insetBy(dx: -bw, dy: -bw)
-      let borderGen = CIFilter.roundedRectangleGenerator()
-      borderGen.extent = borderRect
-      borderGen.radius = Float(radius + bw)
-      borderGen.color = CIColor(red: 1, green: 1, blue: 1, alpha: 0.92)
-      if let bImg = borderGen.outputImage?.cropped(to: ext) {
-        result = bImg.composited(over: result)
-      }
+    if let border = deco.border {
+      result = border.composited(over: result)
     }
-
     return placed.composited(over: result).cropped(to: ext)
   }
 }

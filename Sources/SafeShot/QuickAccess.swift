@@ -28,7 +28,12 @@ struct QuickVideoPayload {
     let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
       .replacingOccurrences(of: ":", with: "-")
     let dest = dir.appendingPathComponent("\(ShotBrand.name) \(stamp).\(isGIF ? "gif" : "mp4")")
-    try FileManager.default.copyItem(at: source, to: dest)
+    do {
+      // O(1) APFS hard link avoids copying multi-hundred-MB recordings on the same volume.
+      try FileManager.default.linkItem(at: source, to: dest)
+    } catch {
+      try FileManager.default.copyItem(at: source, to: dest)
+    }
     return dest
   }
 

@@ -55,7 +55,7 @@ final class CursorTrajectory: @unchecked Sendable {
   private let settings: CursorSettings
 
   init(events: RecordingEvents, settings: CursorSettings) {
-    self.clicks = events.clicks
+    self.clicks = events.clicks.sorted { $0.t < $1.t }
     self.settings = settings
     let sorted = events.samples.sorted { $0.t < $1.t }
     guard !sorted.isEmpty else {
@@ -220,9 +220,18 @@ final class CursorTrajectory: @unchecked Sendable {
       }
     }
 
-    // Press scale bounce during active click
+    // Press scale bounce during active click (binary search for first click near sourceTime)
     var pressScale = 1.0
-    for click in clicks {
+    var cLo = 0
+    var cHi = clicks.count
+    while cLo < cHi {
+      let mid = (cLo + cHi) / 2
+      if clicks[mid].t <= sourceTime { cLo = mid + 1 } else { cHi = mid }
+    }
+    var ci = cLo - 1
+    while ci >= 0 {
+      let click = clicks[ci]
+      if sourceTime - click.t > 1.2 { break }
       let end = click.releaseT ?? (click.t + 0.14)
       if sourceTime >= click.t && sourceTime <= end + 0.08 {
         if sourceTime <= end {
@@ -233,6 +242,7 @@ final class CursorTrajectory: @unchecked Sendable {
         }
         break
       }
+      ci -= 1
     }
 
     return EvaluatedCursor(
@@ -240,14 +250,24 @@ final class CursorTrajectory: @unchecked Sendable {
   }
 
   func activeRipples(at sourceTime: Double) -> [(x: Double, y: Double, progress: Double)] {
-    guard settings.showClicks else { return [] }
+    guard settings.showClicks, !clicks.isEmpty else { return [] }
     let rippleDuration = 0.38
+    var lo = 0
+    var hi = clicks.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if clicks[mid].t < sourceTime - rippleDuration { lo = mid + 1 } else { hi = mid }
+    }
     var out = [(Double, Double, Double)]()
-    for click in clicks {
+    var i = lo
+    while i < clicks.count {
+      let click = clicks[i]
       let dt = sourceTime - click.t
-      if dt >= 0 && dt <= rippleDuration {
+      if dt < 0 { break }
+      if dt <= rippleDuration {
         out.append((click.x, click.y, dt / rippleDuration))
       }
+      i += 1
     }
     return out
   }

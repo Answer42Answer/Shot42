@@ -70,14 +70,23 @@ final class AudioInputMonitor: NSObject, ObservableObject, AVCaptureAudioDataOut
     }
   }
 
+  private var lastUIUpdateTime: TimeInterval = 0
+
   func captureOutput(
     _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
     from connection: AVCaptureConnection
   ) {
+    let now = ProcessInfo.processInfo.systemUptime
+    // Throttle UI audio metering updates to 20Hz to avoid flooding MainActor.
+    guard now - lastUIUpdateTime >= 0.05 else { return }
+    lastUIUpdateTime = now
     let rms = Self.rmsLevel(of: sampleBuffer)
     Task { @MainActor [weak self] in
       guard let self else { return }
-      self.level = self.level * 0.35 + rms * 0.65
+      let next = self.level * 0.35 + rms * 0.65
+      if abs(next - self.level) > 0.015 || (next == 0 && self.level != 0) {
+        self.level = next
+      }
     }
   }
 
@@ -88,43 +97,58 @@ final class AudioInputMonitor: NSObject, ObservableObject, AVCaptureAudioDataOut
     else { return 0 }
     let byteCount = CMBlockBufferGetDataLength(blockBuffer)
     guard byteCount > 0 else { return 0 }
-    var data = Data(count: byteCount)
-    let status = data.withUnsafeMutableBytes { ptr -> OSStatus in
-      guard let base = ptr.baseAddress else { return -1 }
-      return CMBlockBufferCopyDataBytes(
-        blockBuffer, atOffset: 0, dataLength: byteCount, destination: base)
-    }
-    guard status == noErr else { return 0 }
 
     let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
     let bits = Int(asbd.mBitsPerChannel)
     var sumSquares = 0.0
     var count = 0
 
-    if isFloat && bits == 32 {
-      data.withUnsafeBytes { raw in
-        let floats = raw.bindMemory(to: Float.self)
-        let step = max(1, floats.count / 256)
-        for i in stride(from: 0, to: floats.count, by: step) {
+    func accumulate(raw: UnsafeRawPointer, bytes: Int) {
+      if isFloat && bits == 32 {
+        let total = bytes / MemoryLayout<Float>.size
+        let floats = raw.bindMemory(to: Float.self, capacity: total)
+        let step = max(1, total / 256)
+        var i = 0
+        while i < total {
           let v = Double(floats[i])
-          if v.isFinite {
-            sumSquares += v * v
-            count += 1
-          }
+          if v.isFinite { sumSquares += v * v; count += 1 }
+          i += step
         }
-      }
-    } else if !isFloat && bits == 16 {
-      data.withUnsafeBytes { raw in
-        let ints = raw.bindMemory(to: Int16.self)
-        let step = max(1, ints.count / 256)
-        for i in stride(from: 0, to: ints.count, by: step) {
+      } else if !isFloat && bits == 16 {
+        let total = bytes / MemoryLayout<Int16>.size
+        let ints = raw.bindMemory(to: Int16.self, capacity: total)
+        let step = max(1, total / 256)
+        var i = 0
+        while i < total {
           let v = Double(ints[i]) / 32768.0
           sumSquares += v * v
           count += 1
+          i += step
         }
       }
+    }
+
+    // Zero-copy fast path via CMBlockBufferGetDataPointer (no Data heap allocation per buffer).
+    var lengthAtOffset = 0
+    var totalLength = 0
+    var dataPtr: UnsafeMutablePointer<Int8>?
+    if CMBlockBufferGetDataPointer(
+      blockBuffer, atOffset: 0, lengthAtOffsetOut: &lengthAtOffset,
+      totalLengthOut: &totalLength, dataPointerOut: &dataPtr) == kCMBlockBufferNoErr,
+      let dataPtr, lengthAtOffset >= totalLength
+    {
+      accumulate(raw: UnsafeRawPointer(dataPtr), bytes: totalLength)
     } else {
-      return 0
+      var data = Data(count: byteCount)
+      let status = data.withUnsafeMutableBytes { ptr -> OSStatus in
+        guard let base = ptr.baseAddress else { return -1 }
+        return CMBlockBufferCopyDataBytes(
+          blockBuffer, atOffset: 0, dataLength: byteCount, destination: base)
+      }
+      guard status == noErr else { return 0 }
+      data.withUnsafeBytes { raw in
+        if let base = raw.baseAddress { accumulate(raw: base, bytes: raw.count) }
+      }
     }
     guard count > 0 else { return 0 }
     let rms = sqrt(sumSquares / Double(count))

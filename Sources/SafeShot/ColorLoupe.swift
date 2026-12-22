@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 enum ColorCopyFormat: Equatable {
   case hex
@@ -33,24 +34,37 @@ struct PixelColorSample: Equatable {
     Self.classifyName(r: r, g: g, b: b)
   }
 
+  private final class ReusableSampler: @unchecked Sendable {
+    let pixel: UnsafeMutablePointer<UInt8>
+    let context: CGContext?
+    init() {
+      pixel = .allocate(capacity: 4)
+      pixel.initialize(repeating: 0, count: 4)
+      let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+      let ctx = CGContext(
+        data: pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+        space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      ctx?.interpolationQuality = .none
+      context = ctx
+    }
+    deinit { pixel.deallocate() }
+  }
+  private static let sampler = OSAllocatedUnfairLock(initialState: ReusableSampler())
+
   static func sample(from image: CGImage, point: CGPoint, scale: CGFloat) -> PixelColorSample? {
     guard image.width > 0, image.height > 0, scale > 0 else { return nil }
     let px = max(0, min(image.width - 1, Int(floor(point.x * scale))))
     let py = max(0, min(image.height - 1, Int(floor(point.y * scale))))
-    guard let pixelImage = image.cropping(to: CGRect(x: px, y: py, width: 1, height: 1)),
-      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    guard let pixelImage = image.cropping(to: CGRect(x: px, y: py, width: 1, height: 1))
     else { return nil }
-    var rgba: [UInt8] = [0, 0, 0, 255]
-    guard
-      let ctx = CGContext(
-        data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-        space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    else { return nil }
-    ctx.interpolationQuality = .none
-    ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
-    ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
-    ctx.draw(pixelImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-    return PixelColorSample(r: rgba[0], g: rgba[1], b: rgba[2], pixelX: px, pixelY: py)
+    let rgb: (UInt8, UInt8, UInt8)? = sampler.withLock { s in
+      guard let ctx = s.context else { return nil }
+      s.pixel[0] = 0; s.pixel[1] = 0; s.pixel[2] = 0; s.pixel[3] = 255
+      ctx.draw(pixelImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+      return (s.pixel[0], s.pixel[1], s.pixel[2])
+    }
+    guard let (r, g, b) = rgb else { return nil }
+    return PixelColorSample(r: r, g: g, b: b, pixelX: px, pixelY: py)
   }
 
   static func classifyName(r: UInt8, g: UInt8, b: UInt8) -> String {
@@ -171,6 +185,31 @@ enum ColorLoupe {
     }
   }
 
+  private static let coordAttrsCached: [NSAttributedString.Key: Any] = [
+    .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
+    .foregroundColor: NSColor.white.withAlphaComponent(0.54),
+  ]
+  private static let nameTruncPara: NSMutableParagraphStyle = {
+    let p = NSMutableParagraphStyle()
+    p.lineBreakMode = .byTruncatingTail
+    return p
+  }()
+  private static let nameAttrs12: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+    .foregroundColor: NSColor.white,
+    .paragraphStyle: nameTruncPara,
+  ]
+  private static let nameAttrs105: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+    .foregroundColor: NSColor.white,
+    .paragraphStyle: nameTruncPara,
+  ]
+  private static let nameAttrs95: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
+    .foregroundColor: NSColor.white,
+    .paragraphStyle: nameTruncPara,
+  ]
+
   static func drawCard(
     at cursor: CGPoint, in bounds: CGRect, source: CGImage, scale: CGFloat,
     sample: PixelColorSample, showShortcuts: Bool, copiedFormat: ColorCopyFormat?,
@@ -270,37 +309,29 @@ enum ColorLoupe {
     swatchPath.lineWidth = 1
     swatchPath.stroke()
 
-    let coordAttrs: [NSAttributedString.Key: Any] = [
-      .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
-      .foregroundColor: NSColor.white.withAlphaComponent(0.54),
-    ]
-    let coordSize = (sample.coordinateString as NSString).size(withAttributes: coordAttrs)
+    let coordStr = sample.coordinateString as NSString
+    let coordSize = coordStr.size(withAttributes: coordAttrsCached)
     let availNameWidth = max(48, hudRight - coordSize.width - (swatchRect.maxX + 10))
-    let para = NSMutableParagraphStyle()
-    para.lineBreakMode = .byTruncatingTail
-    var chosenFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
     let colorStr = sample.colorName as NSString
-    if colorStr.size(withAttributes: [.font: chosenFont]).width > availNameWidth {
-      chosenFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+    var chosenAttrs = nameAttrs12
+    var nameSize = colorStr.size(withAttributes: chosenAttrs)
+    if nameSize.width > availNameWidth {
+      chosenAttrs = nameAttrs105
+      nameSize = colorStr.size(withAttributes: chosenAttrs)
     }
-    if colorStr.size(withAttributes: [.font: chosenFont]).width > availNameWidth {
-      chosenFont = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+    if nameSize.width > availNameWidth {
+      chosenAttrs = nameAttrs95
+      nameSize = colorStr.size(withAttributes: chosenAttrs)
     }
-    let nameAttrs: [NSAttributedString.Key: Any] = [
-      .font: chosenFont,
-      .foregroundColor: NSColor.white,
-      .paragraphStyle: para,
-    ]
-    let nameSize = colorStr.size(withAttributes: nameAttrs)
     colorStr.draw(
       in: CGRect(
         x: swatchRect.maxX + 6,
         y: hudTop + 9 + floor((14 - nameSize.height) / 2),
         width: availNameWidth,
         height: ceil(nameSize.height) + 1),
-      withAttributes: nameAttrs)
-    (sample.coordinateString as NSString).draw(
-      at: CGPoint(x: hudRight - coordSize.width, y: hudTop + 10), withAttributes: coordAttrs)
+      withAttributes: chosenAttrs)
+    coordStr.draw(
+      at: CGPoint(x: hudRight - coordSize.width, y: hudTop + 10), withAttributes: coordAttrsCached)
 
     // Row 2: HEX + [H] or copied badge.
     drawColorRow(

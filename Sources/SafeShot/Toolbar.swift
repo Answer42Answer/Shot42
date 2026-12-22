@@ -26,6 +26,7 @@ final class Controls: ObservableObject {
   var toggleCurve: ((Bool) -> Void)?
   var toggleHighlightOval: ((Bool) -> Void)?
   var changeHighlightOpacity: ((Double) -> Void)?
+  var commitHighlightOpacity: ((Double) -> Void)?
   var toggleOCR: (() -> Void)?
   var copyOCRText: ((String) -> Void)?
   var active: Tool { selection ?? tool }
@@ -133,14 +134,25 @@ private struct TextureSwatch: View {
   let mode: Mode
   let palette: Int
   let light: Bool
-  var body: some View {
+
+  @MainActor private static var cache = [String: CGImage]()
+
+  @MainActor private static func swatchImage(mode: Mode, palette: Int, light: Bool) -> CGImage? {
+    let key = "\(mode.rawValue)-\(palette)-\(light ? 1 : 0)"
+    if let hit = cache[key] { return hit }
     let mask = Mask(
       mode: mode, step: 5, pad: 0, light: light, seed: 381,
       palette: Palette(rawValue: palette) ?? .surround)
-    if let r = try? Raster(34, 34),
+    guard let r = try? Raster(34, 34),
       (try? r.cover(CGRect(x: 0, y: 0, width: 34, height: 34), mask)) != nil,
       let image = try? r.image()
-    {
+    else { return nil }
+    cache[key] = image
+    return image
+  }
+
+  var body: some View {
+    if let image = Self.swatchImage(mode: mode, palette: palette, light: light) {
       Image(decorative: image, scale: 2).interpolation(.none)
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.2)))
@@ -342,7 +354,10 @@ struct Toolbar: View {
               value: Binding(
                 get: { c.highlightOpacity },
                 set: { c.changeHighlightOpacity?($0) }),
-              in: 0.15...0.85
+              in: 0.15...0.85,
+              onEditingChanged: { editing in
+                if !editing { c.commitHighlightOpacity?(c.highlightOpacity) }
+              }
             )
             .controlSize(.small)
             .frame(width: c.compact ? 84 : 104)

@@ -64,10 +64,24 @@ final class SmartZoomEvaluator: @unchecked Sendable {
       scale: base.scale, centerX: base.centerX, centerY: base.centerY, velocityX: vx, velocityY: vy)
   }
 
+  private func findSegment(at outputTime: Double) -> ZoomSegment? {
+    var lo = 0
+    var hi = segments.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if segments[mid].start <= outputTime {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    guard lo > 0 else { return nil }
+    let seg = segments[lo - 1]
+    return outputTime <= seg.end ? seg : nil
+  }
+
   private func rawState(at outputTime: Double) -> SmartZoomState {
-    guard let seg = segments.first(where: { outputTime >= $0.start && outputTime <= $0.end }),
-      seg.duration > 0.05
-    else {
+    guard let seg = findSegment(at: outputTime), seg.duration > 0.05 else {
       return .identity
     }
 

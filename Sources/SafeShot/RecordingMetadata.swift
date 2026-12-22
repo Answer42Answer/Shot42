@@ -110,8 +110,9 @@ struct RecordingEvents: Codable, Equatable {
     lastSampledPoint = nil
     lastSampledTime = -1
 
+    // Only listen to discrete clicks & drags in the global monitor; the 60Hz timer
+    // handles continuous cursor motion cleanly without 1000Hz MainActor task storms!
     var mask: NSEvent.EventTypeMask = [
-      .mouseMoved, .leftMouseDragged, .rightMouseDragged,
       .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
     ]
     if captureKeys && KeystrokeFormatter.hasAccessibilityPermission {

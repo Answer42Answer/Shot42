@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
   @Published var outputPixelSize: CGSize
   @Published var systemWallpapers: [SystemWallpaperEntry] = []
   @Published var wallpaperThumbs: [String: CGImage] = [:]
+  @Published var silkThumbs: [Int: CGImage] = [:]
   @Published var copiedFlash = false
 
   init(sidebarOpen: Bool, initialPixelSize: CGSize) {
@@ -17,9 +18,15 @@ import UniformTypeIdentifiers
   }
 
   func loadWallpapersIfNeeded() {
-    guard systemWallpapers.isEmpty else { return }
+    guard systemWallpapers.isEmpty || silkThumbs.isEmpty else { return }
     Task { @MainActor [weak self] in
-      let (discovered, thumbs) = await Task.detached(priority: .utility) {
+      let (discovered, thumbs, silks) = await Task.detached(priority: .utility) {
+        var silkMap = [Int: CGImage]()
+        for preset in AppleSilkPreset.all {
+          if let img = ImageBackgroundRenderer.silkThumbnail(for: preset.id) {
+            silkMap[preset.id] = img
+          }
+        }
         let items = SystemWallpaperCatalog.discover()
         var map = [String: CGImage]()
         for entry in items {
@@ -27,9 +34,10 @@ import UniformTypeIdentifiers
             map[entry.id] = cg
           }
         }
-        return (items, map)
+        return (items, map, silkMap)
       }.value
       guard let self else { return }
+      self.silkThumbs = silks
       self.systemWallpapers = discovered
       self.wallpaperThumbs = thumbs
     }
@@ -43,8 +51,11 @@ final class ImageStudioBackdropView: NSView {
   private weak var canvas: CanvasView?
   private weak var clipView: NSClipView?
   private var imageRect = CGRect.zero
-  private var cachedKey: String?
+  private var cachedFill: ImageBackdropFill?
+  private var cachedAspectBucket: Int?
   private var cachedBackdrop: CGImage?
+  private var pendingRenderKey: String?
+  private var renderTask: Task<Void, Never>?
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   func bind(canvas: CanvasView, clip: NSClipView) {
@@ -62,8 +73,11 @@ final class ImageStudioBackdropView: NSView {
   }
 
   func invalidateCache() {
-    cachedKey = nil
+    cachedFill = nil
+    cachedAspectBucket = nil
     cachedBackdrop = nil
+    pendingRenderKey = nil
+    renderTask?.cancel()
     refresh()
   }
 
@@ -134,17 +148,43 @@ final class ImageStudioBackdropView: NSView {
       width: backdropW,
       height: backdropH)
 
-    // Render/reuse preview backdrop bitmap (capped at 1200px for 60fps smoothness)
-    let maxPreviewDim: CGFloat = 1100
-    let aspectScale = min(1, maxPreviewDim / max(1, max(backdropW, backdropH)))
-    let renderW = max(16, Int((backdropW * aspectScale * 2).rounded()))
-    let renderH = max(16, Int((backdropH * aspectScale * 2).rounded()))
-    let key = "\(style.fill)-\(renderW)x\(renderH)"
-    if cachedKey != key || cachedBackdrop == nil {
-      cachedBackdrop = ImageBackgroundRenderer.renderBackdropImage(
-        fill: style.fill, size: CGSize(width: renderW, height: renderH),
-        referenceImage: canvas.source)
-      cachedKey = key
+    // Render/reuse preview backdrop bitmap keyed only by (fill, quantized aspect bucket)
+    // asynchronously off the main thread so slider drags & pinch-zoom stay locked at 120fps.
+    // Solid fills draw directly in <0.01ms with zero bitmap allocation or async task.
+    var isSolidFill = false
+    if case .solid = style.fill {
+      isSolidFill = true
+      pendingRenderKey = nil
+      renderTask?.cancel()
+    } else {
+      let aspect = backdropW / max(1, backdropH)
+      let aspectBucket = Int((aspect * 10).rounded())
+      if cachedFill != style.fill || cachedAspectBucket != aspectBucket || cachedBackdrop == nil {
+        let maxPreviewDim: CGFloat = 960
+        let scaleFit = min(1, maxPreviewDim / max(1, max(backdropW, backdropH)))
+        let renderW = max(32, Int((backdropW * scaleFit).rounded()))
+        let renderH = max(32, Int((backdropH * scaleFit).rounded()))
+        let reqKey = "\(style.fill)-\(aspectBucket)"
+        if pendingRenderKey != reqKey {
+          pendingRenderKey = reqKey
+          renderTask?.cancel()
+          let reqFill = style.fill
+          let reqSource = canvas.source
+          renderTask = Task { @MainActor [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+              ImageBackgroundRenderer.renderBackdropImage(
+                fill: reqFill, size: CGSize(width: renderW, height: renderH),
+                referenceImage: reqSource)
+            }.value
+            guard let self, !Task.isCancelled, self.pendingRenderKey == reqKey else { return }
+            self.cachedFill = reqFill
+            self.cachedAspectBucket = aspectBucket
+            self.cachedBackdrop = rendered
+            self.pendingRenderKey = nil
+            self.needsDisplay = true
+          }
+        }
+      }
     }
 
     // Outer frame shadow around the wallpaper canvas itself
@@ -161,7 +201,10 @@ final class ImageStudioBackdropView: NSView {
     c.saveGState()
     c.addPath(outerPath)
     c.clip()
-    if let cachedBackdrop {
+    if case .solid(let color) = style.fill {
+      c.setFillColor(NSColor(srgbRed: color.r, green: color.g, blue: color.b, alpha: 1).cgColor)
+      c.fill(backdropRect)
+    } else if !isSolidFill, let cachedBackdrop {
       c.interpolationQuality = .high
       c.draw(cachedBackdrop, in: backdropRect)
     } else {
@@ -226,6 +269,7 @@ final class ImageStudioBackdropView: NSView {
   private var cancellables = Set<AnyCancellable>()
   private var userManuallyZoomed = false
   private var lastAutoZoom: CGFloat?
+  private var lastBackground: ImageBackgroundStyle
 
   private let sidebarWidth: CGFloat = 264
   private let bottomHeight: CGFloat = 42
@@ -236,6 +280,7 @@ final class ImageStudioBackdropView: NSView {
   init(frame: CGRect, canvas: CanvasView, state: ImageStudioState) {
     self.canvas = canvas
     self.state = state
+    self.lastBackground = canvas.controls.background
     self.scroller = NSScrollView(frame: .zero)
     self.stageMatHost = NSHostingView(rootView: StudioMat())
     self.backdropView = ImageStudioBackdropView(frame: .zero)
@@ -270,11 +315,13 @@ final class ImageStudioBackdropView: NSView {
       },
       onUndo: { [weak self] in
         guard let self else { return }
-        self.sendHistoryKey(redo: false)
+        self.canvas.history(false)
+        self.window?.makeFirstResponder(self.canvas)
       },
       onRedo: { [weak self] in
         guard let self else { return }
-        self.sendHistoryKey(redo: true)
+        self.canvas.history(true)
+        self.window?.makeFirstResponder(self.canvas)
       },
       onFocusCanvas: { [weak self] in
         guard let self else { return }
@@ -303,8 +350,29 @@ final class ImageStudioBackdropView: NSView {
         self.fitToStage()
       },
       makeProvider: { [weak self] in
-        guard let self, let safe = try? self.canvas.result() else { return NSItemProvider() }
-        return safe.provider()
+        guard let self else { return NSItemProvider() }
+        let src = self.canvas.source
+        let crop = self.canvas.crop
+        let scale = self.canvas.scale
+        let marks = self.canvas.marks
+        let watermark = self.canvas.controls.watermark
+        let background = self.canvas.controls.background
+        let provider = NSItemProvider()
+        provider.suggestedName = ExportSettings.filename()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+          DispatchQueue.global(qos: .userInitiated).async {
+            do {
+              let safe = try SafeImage(
+                source: src, crop: crop, scale: scale, marks: marks,
+                watermark: watermark, background: background)
+              completion(safe.png, nil)
+            } catch {
+              completion(nil, error)
+            }
+          }
+          return nil
+        }
+        return provider
       })
 
     // Configure NSScrollView (direct subview!)
@@ -335,11 +403,41 @@ final class ImageStudioBackdropView: NSView {
 
     backdropView.bind(canvas: canvas, clip: scroller.contentView)
 
+    canvas.isWindowedStudio = true
+    canvas.onZoomRequest = { [weak self] target in
+      guard let self else { return }
+      if let target {
+        self.setZoom(target)
+      } else {
+        self.userManuallyZoomed = false
+        self.fitToStage()
+      }
+    }
+    canvas.onToggleSidebar = { [weak self] in
+      guard let self else { return }
+      self.state.sidebarOpen.toggle()
+      self.needsLayout = true
+      self.layoutSubtreeIfNeeded()
+      if !self.userManuallyZoomed { self.fitToStage() }
+      self.window?.makeFirstResponder(self.canvas)
+    }
+
     canvas.controls.backgroundChanged = { [weak self] in
       guard let self else { return }
-      self.updateOutputSize()
-      self.backdropView.invalidateCache()
-      if !self.userManuallyZoomed { self.fitToStage() }
+      let next = self.canvas.controls.background
+      let prev = self.lastBackground
+      self.lastBackground = next
+      let geometryChanged =
+        prev.isActive != next.isActive
+        || prev.padding != next.padding
+        || prev.inset != next.inset
+        || prev.autoBalance != next.autoBalance
+        || prev.aspect != next.aspect
+      if geometryChanged {
+        self.updateOutputSize()
+        if !self.userManuallyZoomed { self.fitToStage() }
+      }
+      self.backdropView.refresh()
     }
 
     canvas.controls.$tool.combineLatest(canvas.controls.$selection)
@@ -360,21 +458,6 @@ final class ImageStudioBackdropView: NSView {
 
   required init?(coder: NSCoder) { fatalError() }
 
-  private func sendHistoryKey(redo: Bool) {
-    guard let win = window else { return }
-    let chars = redo ? "Z" : "z"
-    let mods: NSEvent.ModifierFlags = redo ? [.command, .shift] : [.command]
-    if let ev = NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: mods,
-      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
-      context: nil, characters: chars, charactersIgnoringModifiers: chars,
-      isARepeat: false, keyCode: 6)
-    {
-      canvas.keyDown(with: ev)
-    }
-    win.makeFirstResponder(canvas)
-  }
-
   @objc private func magnificationChanged() {
     userManuallyZoomed = true
     state.zoomPercent = max(1, Int((scroller.magnification * 100).rounded()))
@@ -385,7 +468,9 @@ final class ImageStudioBackdropView: NSView {
     let m = ImageBackgroundRenderer.metrics(
       for: CGSize(width: canvas.source.width, height: canvas.source.height),
       scale: canvas.scale, style: canvas.controls.background, sourceImage: canvas.source)
-    state.outputPixelSize = m.canvasSize
+    if state.outputPixelSize != m.canvasSize {
+      state.outputPixelSize = m.canvasSize
+    }
   }
 
   private var stageFrame: CGRect {
@@ -687,7 +772,10 @@ private struct ImageStudioTopBar: View {
           value: Binding(
             get: { controls.highlightOpacity },
             set: { controls.changeHighlightOpacity?($0) }),
-          in: 0.15...0.85
+          in: 0.15...0.85,
+          onEditingChanged: { editing in
+            if !editing { controls.commitHighlightOpacity?(controls.highlightOpacity) }
+          }
         ).controlSize(.small).frame(width: 110)
         Text("\(Int((controls.highlightOpacity * 100).rounded()))%")
           .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 34)
@@ -765,12 +853,6 @@ private struct ImageStudioSidebar: View {
   let onFocusCanvas: () -> Void
   @State private var customColor = Color.indigo
 
-  private func ensureActiveBackground() {
-    if !controls.background.isActive {
-      controls.background.fill = .appleSilk(0)
-    }
-  }
-
   private func pickCustomWallpaper() {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic]
@@ -812,7 +894,7 @@ private struct ImageStudioSidebar: View {
                   onFocusCanvas()
                 } label: {
                   Group {
-                    if let thumb = ImageBackgroundRenderer.silkThumbnail(for: preset.id) {
+                    if let thumb = state.silkThumbs[preset.id] {
                       Image(decorative: thumb, scale: 2).resizable().scaledToFill()
                     } else {
                       LinearGradient(
@@ -964,9 +1046,11 @@ private struct ImageStudioSidebar: View {
             Slider(
               value: Binding(
                 get: { controls.background.padding },
-                set: {
-                  ensureActiveBackground()
-                  controls.background.padding = $0
+                set: { val in
+                  var bg = controls.background
+                  if !bg.isActive { bg.fill = .appleSilk(0) }
+                  bg.padding = val
+                  controls.background = bg
                 }),
               in: 0...160
             ).controlSize(.small)
@@ -979,9 +1063,11 @@ private struct ImageStudioSidebar: View {
               Slider(
                 value: Binding(
                   get: { controls.background.inset },
-                  set: {
-                    ensureActiveBackground()
-                    controls.background.inset = $0
+                  set: { val in
+                    var bg = controls.background
+                    if !bg.isActive { bg.fill = .appleSilk(0) }
+                    bg.inset = val
+                    controls.background = bg
                   }),
                 in: 0...48
               ).controlSize(.small)
@@ -990,9 +1076,11 @@ private struct ImageStudioSidebar: View {
               tr("自动均衡", "Auto-balance"),
               isOn: Binding(
                 get: { controls.background.autoBalance },
-                set: {
-                  ensureActiveBackground()
-                  controls.background.autoBalance = $0
+                set: { val in
+                  var bg = controls.background
+                  if !bg.isActive { bg.fill = .appleSilk(0) }
+                  bg.autoBalance = val
+                  controls.background = bg
                 })
             )
             .font(.caption)
@@ -1012,9 +1100,11 @@ private struct ImageStudioSidebar: View {
               Slider(
                 value: Binding(
                   get: { controls.background.shadow },
-                  set: {
-                    ensureActiveBackground()
-                    controls.background.shadow = $0
+                  set: { val in
+                    var bg = controls.background
+                    if !bg.isActive { bg.fill = .appleSilk(0) }
+                    bg.shadow = val
+                    controls.background = bg
                   }),
                 in: 0...1
               ).controlSize(.small)
@@ -1029,9 +1119,11 @@ private struct ImageStudioSidebar: View {
               Slider(
                 value: Binding(
                   get: { controls.background.cornerRadius },
-                  set: {
-                    ensureActiveBackground()
-                    controls.background.cornerRadius = $0
+                  set: { val in
+                    var bg = controls.background
+                    if !bg.isActive { bg.fill = .appleSilk(0) }
+                    bg.cornerRadius = val
+                    controls.background = bg
                   }),
                 in: 0...48
               ).controlSize(.small)
@@ -1045,8 +1137,10 @@ private struct ImageStudioSidebar: View {
               ForEach(FrameAspect.allCases) { aspect in
                 let selected = controls.background.aspect == aspect
                 Button {
-                  ensureActiveBackground()
-                  controls.background.aspect = aspect
+                  var bg = controls.background
+                  if !bg.isActive { bg.fill = .appleSilk(0) }
+                  bg.aspect = aspect
+                  controls.background = bg
                   onFocusCanvas()
                 } label: {
                   Text(aspect == .auto ? tr("自适应", "Auto") : aspect.title)

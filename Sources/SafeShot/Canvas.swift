@@ -46,6 +46,13 @@ final class CanvasView: NSView {
   private var ocrPrewarmWork: DispatchWorkItem?
   private(set) var copiedColorFormat: ColorCopyFormat?
   private var copiedColorResetWork: DispatchWorkItem?
+  private var showLoupeCached = UserDefaults.standard.bool(forKey: "loupe")
+  private var lastCursor: NSCursor?
+  private var panAnchor: (windowPoint: CGPoint, scrollOrigin: CGPoint)?
+  private var highlightDragStartMarks: [Mark]?
+  var isWindowedStudio = false
+  var onZoomRequest: ((CGFloat?) -> Void)?
+  var onToggleSidebar: (() -> Void)?
   var freshCapture = false
   #if DEBUG
     var textClipboard: NSPasteboard?
@@ -73,14 +80,18 @@ final class CanvasView: NSView {
     guard pickWindow != nil, crop.isEmpty, !isEditing else { return }
     if !cycle, hoverLocation == p, hoverTarget != nil { return }
     hoverLocation = p
-    let options = windowTargets.filter { $0.rect.contains(p) }
     let id: CGWindowID?
-    if cycle, let i = options.firstIndex(where: { $0.id == hoverTarget?.id }) {
-      id = options[(i + 1) % options.count].id
+    if cycle {
+      let options = windowTargets.filter { $0.rect.contains(p) }
+      if let i = options.firstIndex(where: { $0.id == hoverTarget?.id }) {
+        id = options[(i + 1) % options.count].id
+      } else {
+        id = options.first?.id
+      }
     } else {
-      id = options.first?.id
+      id = windowTargets.first { $0.rect.contains(p) }?.id
     }
-    if id != hoverTarget?.id || id == nil {
+    if id != hoverTarget?.id {
       showTarget(id)
       broadcastHover?(id)
     }
@@ -173,7 +184,8 @@ final class CanvasView: NSView {
     controls.remove = { [weak self] in self?.removeSelected() }
     controls.toggleCurve = { [weak self] in self?.setCurved($0) }
     controls.toggleHighlightOval = { [weak self] in self?.setHighlightOval($0) }
-    controls.changeHighlightOpacity = { [weak self] in self?.setHighlightOpacity($0) }
+    controls.changeHighlightOpacity = { [weak self] in self?.setHighlightOpacity($0, live: true) }
+    controls.commitHighlightOpacity = { [weak self] in self?.setHighlightOpacity($0, live: false) }
     controls.toggleOCR = { [weak self] in self?.toggleOCR() }
     controls.copyOCRText = { [weak self] in self?.copyPlainText($0) }
     controls.redraw = { [weak self] in self?.needsDisplay = true }
@@ -183,6 +195,22 @@ final class CanvasView: NSView {
     toolbar.isHidden = true
     if !fixed { addSubview(toolbar) }
     if fixed { crop = bounds }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification,
+      object: nil)
+  }
+  @objc private func defaultsChanged() {
+    let next = UserDefaults.standard.bool(forKey: "loupe")
+    if next != showLoupeCached {
+      showLoupeCached = next
+      if awaitingSelection { needsDisplay = true }
+    }
+  }
+  private func setCursorIfNeeded(_ next: NSCursor) {
+    if lastCursor !== next {
+      lastCursor = next
+      next.set()
+    }
   }
   required init?(coder: NSCoder) { fatalError() }
   // Only retain cropped pixels and crop-local points after leaving the selection.
@@ -332,17 +360,23 @@ final class CanvasView: NSView {
     controls.ocrSelectedIDs.removeAll()
     controls.ocrHoveredID = nil
     let pointSize = crop.size
-    let image: CGImage
-    do {
-      image = try ocrInputImage()
-    } catch {
-      ocrRunningKey = nil
-      controls.ocrLoading = false
-      controls.ocrResult = OCRResult(blocks: [])
-      return
-    }
+    let maskMarks = marks.filter { $0.tool == .mask }
+    let src = selectedWindow != nil ? (windowShot?.image ?? source) : source
+    let localCrop = selectedWindow != nil ? CGRect(origin: .zero, size: crop.size) : crop
+    let localMasks = selectedWindow != nil ? localMarks(maskMarks) : maskMarks
+    let localScale = scale
+    let isFixed = fixed
     ocrTask = Task { @MainActor [weak self] in
       do {
+        // Render masked OCR input off the main thread to avoid stalling UI 150ms after redacting.
+        let image: CGImage = try await Task.detached(priority: .userInitiated) {
+          if localMasks.isEmpty {
+            if isFixed { return src }
+            return try Raster.render(src, crop: localCrop, scale: localScale, marks: [])
+          }
+          return try Raster.render(src, crop: localCrop, scale: localScale, marks: localMasks)
+        }.value
+        guard !Task.isCancelled else { return }
         let result = try await TextRecognizer.recognize(in: image, pointSize: pointSize)
         guard let self, !Task.isCancelled else { return }
         self.ocrCacheKey = key
@@ -491,17 +525,35 @@ final class CanvasView: NSView {
     m.highlightOval = oval
     replaceSelected(m)
   }
-  private func setHighlightOpacity(_ opacity: Double) {
+  private func setHighlightOpacity(_ opacity: Double, live: Bool = false) {
     let clamped = min(0.85, max(0.15, opacity))
     controls.highlightOpacity = clamped
-    controls.persist()
-    guard marks.contains(where: { $0.tool == .highlight }) else { return }
+    guard marks.contains(where: { $0.tool == .highlight }) else {
+      if !live { controls.persist() }
+      return
+    }
     var next = marks
     for i in next.indices where next[i].tool == .highlight {
       next[i].highlightOpacity = CGFloat(clamped)
     }
-    edits.replace(next)
-    refresh()
+    if live {
+      // Avoid flooding undo history and UserDefaults during live slider drags.
+      if highlightDragStartMarks == nil {
+        highlightDragStartMarks = marks
+      }
+      edits.previewInPlace(next)
+      needsDisplay = true
+    } else {
+      let start = highlightDragStartMarks
+      highlightDragStartMarks = nil
+      controls.persist()
+      if let start {
+        edits.commitPreview(from: start, to: next)
+      } else {
+        edits.replace(next)
+      }
+      refresh()
+    }
   }
   private func replaceSelected(_ mark: Mark) {
     guard let i = selected, selection != nil, marks[i].tool != .mask else { return }
@@ -544,6 +596,15 @@ final class CanvasView: NSView {
   }
   func zoomTo(_ factor: CGFloat) {
     guard let scroller = enclosingScrollView else { return }
+    if let onZoomRequest {
+      if factor == 0 {
+        onZoomRequest(nil)
+      } else {
+        let target = factor == 1 ? scale / (window?.backingScaleFactor ?? 2) : zoom * factor
+        onZoomRequest(target)
+      }
+      return
+    }
     let fit = (scroller.contentSize.width - 24) / bounds.width
     let m =
       factor == 0 ? fit : factor == 1 ? scale / (window?.backingScaleFactor ?? 2) : zoom * factor
@@ -640,11 +701,17 @@ final class CanvasView: NSView {
       Mark.paintHighlights(all, in: c, bounds: crop)
       for m in all where m.tool != .mask && m.tool != .highlight { m.paint(c) }
       let patches: [MaskPatch]
+      let target = isolated == nil ? crop : CGRect(origin: .zero, size: crop.size)
+      let region = target.applying(.init(scaleX: scale, y: scale)).integral
       if draft?.tool != .mask, let prepared {
         patches = prepared
+      } else if draft?.tool == .mask, let draftMask = draft, let prepared {
+        // Only compute the single live draft mask instead of re-synthesizing every committed mask.
+        let draftPrepared = MaskPatch.prepare(
+          isolated == nil ? [draftMask] : localMarks([draftMask]),
+          source: isolated ?? source, scale: scale, region: region)
+        patches = prepared + draftPrepared
       } else {
-        let target = isolated == nil ? crop : CGRect(origin: .zero, size: crop.size)
-        let region = target.applying(.init(scaleX: scale, y: scale)).integral
         patches = MaskPatch.prepare(
           isolated == nil ? all : localMarks(all),
           source: isolated ?? source, scale: scale, region: region)
@@ -663,8 +730,8 @@ final class CanvasView: NSView {
             let r = try Raster(Int(a.width), Int(a.height))
             try r.cover(CGRect(origin: .zero, size: a.size), patch.mask, tones: patch.tones)
             image = try r.image()
-            if let image, draft?.tool != .mask && cache.count < 24 && a.width * a.height < 1_500_000
-            {
+            if let image, draft?.tool != .mask && a.width * a.height < 8_000_000 {
+              if cache.count >= 24 { cache.removeAll(keepingCapacity: true) }
               cache[patch.mask.seed] = (patch, image)
             }
           } catch {
@@ -805,7 +872,7 @@ final class CanvasView: NSView {
       (crop.isEmpty || drag == -2 || drag >= 0) && !fixed && adjustingRecording == nil
     if showsAimingGuide, let cursor, (containsPointer(cursor) || drag == -2 || drag >= 0) {
       let sample = PixelColorSample.sample(from: source, point: cursor, scale: scale)
-      let showLoupe = UserDefaults.standard.bool(forKey: "loupe")
+      let showLoupe = showLoupeCached
       ColorLoupe.drawCrosshair(
         at: cursor, in: bounds, context: c,
         coordinateText: showLoupe ? nil : sample?.coordinateString)
@@ -939,7 +1006,7 @@ final class CanvasView: NSView {
         window?.makeFirstResponder(self)
       }
       trackWindow(at: cursor)
-      NSCursor.crosshair.set()
+      setCursorIfNeeded(.crosshair)
       invalidateLoupe(cursor)
       return
     }
@@ -947,36 +1014,38 @@ final class CanvasView: NSView {
     self.cursor = containsPointer(cursor) ? cursor : nil
     if crop.isEmpty {
       trackWindow(at: cursor)
-      NSCursor.crosshair.set()
+      setCursorIfNeeded(.crosshair)
       invalidateLoupe(self.cursor)
     } else if controls.ocrPresented, let hit = ocrBlock(at: cursor) {
       if controls.ocrHoveredID != hit.id {
         controls.ocrHoveredID = hit.id
         needsDisplay = true
       }
-      NSCursor.pointingHand.set()
-    } else if canSelect(e), grip(at: cursor) != nil {
+      setCursorIfNeeded(.pointingHand)
+    } else {
       if controls.ocrHoveredID != nil {
         controls.ocrHoveredID = nil
         needsDisplay = true
       }
-      NSCursor.crosshair.set()
-    } else if canDragEditor || (canSelect(e) && object(at: cursor) != nil) {
-      NSCursor.openHand.set()
-    } else if let i = cropHandle(at: cursor) {
-      if i == 1 || i == 5 {
-        NSCursor.resizeUpDown.set()
-      } else if i == 3 || i == 7 {
-        NSCursor.resizeLeftRight.set()
+      if canSelect(e), grip(at: cursor) != nil {
+        setCursorIfNeeded(.crosshair)
+      } else if canDragEditor || (canSelect(e) && object(at: cursor) != nil) {
+        setCursorIfNeeded(.openHand)
+      } else if let i = cropHandle(at: cursor) {
+        if i == 1 || i == 5 {
+          setCursorIfNeeded(.resizeUpDown)
+        } else if i == 3 || i == 7 {
+          setCursorIfNeeded(.resizeLeftRight)
+        } else {
+          setCursorIfNeeded(.crosshair)
+        }
+      } else if !locked && crop.contains(cursor) && (space || controls.tool == .select) {
+        setCursorIfNeeded(.openHand)
+      } else if controls.tool != .select && crop.contains(cursor) {
+        setCursorIfNeeded(.crosshair)
       } else {
-        NSCursor.crosshair.set()
+        setCursorIfNeeded(.arrow)
       }
-    } else if !locked && crop.contains(cursor) && (space || controls.tool == .select) {
-      NSCursor.openHand.set()
-    } else if controls.tool != .select && crop.contains(cursor) {
-      NSCursor.crosshair.set()
-    } else {
-      NSCursor.arrow.set()
     }
   }
   override func rightMouseDown(with e: NSEvent) {
@@ -1029,8 +1098,14 @@ final class CanvasView: NSView {
     }
     // Marks and their handles take priority unless Space is held.
     if canDragEditor {
-      space = false
-      window?.performDrag(with: e)
+      if isWindowedStudio, let scroller = enclosingScrollView {
+        let clip = scroller.contentView
+        panAnchor = (e.locationInWindow, clip.bounds.origin)
+        setCursorIfNeeded(.closedHand)
+      } else {
+        space = false
+        window?.performDrag(with: e)
+      }
       return
     }
     if !crop.isEmpty, crop.contains(anchor), controls.tool != .select, !space {
@@ -1075,6 +1150,16 @@ final class CanvasView: NSView {
       dy: max(-r.minY, min(bounds.maxY - r.maxY, dy)))
   }
   override func mouseDragged(with e: NSEvent) {
+    if let pan = panAnchor, let scroller = enclosingScrollView {
+      let clip = scroller.contentView
+      let dx = e.locationInWindow.x - pan.windowPoint.x
+      let dy = e.locationInWindow.y - pan.windowPoint.y
+      let scale = max(0.01, scroller.magnification)
+      let proposed = CGPoint(x: pan.scrollOrigin.x - dx / scale, y: pan.scrollOrigin.y + dy / scale)
+      clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: proposed, size: clip.bounds.size)).origin)
+      scroller.reflectScrolledClipView(clip)
+      return
+    }
     updateDrag(to: point(e))
   }
   private func updateDrag(to location: CGPoint) {
@@ -1170,6 +1255,11 @@ final class CanvasView: NSView {
     }
   }
   override func mouseUp(with e: NSEvent) {
+    if panAnchor != nil {
+      panAnchor = nil
+      setCursorIfNeeded(canDragEditor ? .openHand : .arrow)
+      return
+    }
     // A fast drag may end beyond the last delivered mouseDragged event.
     // Include that last physical point in the redaction and in its preview.
     if isEditing && cursor != point(e) { updateDrag(to: point(e)) }
@@ -1339,6 +1429,8 @@ final class CanvasView: NSView {
       case "c": output?(.copy)
       case "p": output?(.pin)
       case "e": toggleOCR()
+      case "b":
+        if isWindowedStudio { onToggleSidebar?() } else { super.keyDown(with: e) }
       default: super.keyDown(with: e)
       }
     } else if e.keyCode == 36 || e.keyCode == 76 {
@@ -1347,8 +1439,12 @@ final class CanvasView: NSView {
       space = true
     } else if !hasControlMods && k == "e" {
       toggleOCR()
-    } else if !hasControlMods && !fixed && k == "b" {
-      output?(.studioBackground)
+    } else if !hasControlMods && k == "b" {
+      if isWindowedStudio {
+        onToggleSidebar?()
+      } else if !fixed {
+        output?(.studioBackground)
+      }
     } else if !hasControlMods, let t = Tool.matchingShortcut(k, keyCode: e.keyCode) {
       choose(t)
     } else if !locked || selection != nil, (123...126).contains(e.keyCode) {

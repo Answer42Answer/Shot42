@@ -2,6 +2,18 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define SS_HAS_NEON 1
+#else
+#define SS_HAS_NEON 0
+#endif
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#define SS_HAS_GCD 1
+#else
+#define SS_HAS_GCD 0
+#endif
 
 static int distance_int(int x) { return x<0?-x:x; }
 static uint32_t mix(uint32_t v) {
@@ -10,12 +22,6 @@ static uint32_t mix(uint32_t v) {
 }
 static int tone(int i,int j,uint32_t s) {
     return (int)(mix((uint32_t)i*0x9e3779b9u ^ (uint32_t)j*0x85ebca6bu ^ s) & 63u);
-}
-static int smooth(int x,int y,int k,uint32_t s) {
-    int i=x/k,j=y/k,u=x%k,v=y%k;
-    int a=tone(i,j,s)*(k-u)+tone(i+1,j,s)*u;
-    int b=tone(i,j+1,s)*(k-u)+tone(i+1,j+1,s)*u;
-    return (a*(k-v)+b*v)/(k*k);
 }
 int ss_fill(uint8_t *p,int w,int h,int x,int y,int width,int height,
             int mode,int step,uint32_t seed,int light) {
@@ -34,37 +40,145 @@ int ss_fill_palette(uint8_t *p,int w,int h,int x,int y,int width,int height,
     return ss_fill_tones(p,w,h,x,y,width,height,mode,step,seed,c[0],c[1],c[2]);
 }
 
+static inline void fill_u32_span(uint32_t *dst, int count, uint32_t value) {
+#if SS_HAS_NEON
+    uint32x4_t v = vdupq_n_u32(value);
+    int i = 0;
+    for (; i + 4 <= count; i += 4) {
+        vst1q_u32(dst + i, v);
+    }
+    for (; i < count; i++) dst[i] = value;
+#else
+    for (int i = 0; i < count; i++) dst[i] = value;
+#endif
+}
+#if SS_HAS_NEON
+static inline uint32x4_t mix_vec4(uint32x4_t v) {
+    v = veorq_u32(v, vshrq_n_u32(v, 16));
+    v = vmulq_n_u32(v, 0x7feb352du);
+    v = veorq_u32(v, vshrq_n_u32(v, 15));
+    v = vmulq_n_u32(v, 0x846ca68bu);
+    return veorq_u32(v, vshrq_n_u32(v, 16));
+}
+#endif
 int ss_fill_tones(uint8_t *p,int w,int h,int x,int y,int width,int height,
                   int mode,int step,uint32_t seed,uint32_t low,uint32_t mid,uint32_t high) {
     if(!p||w<1||h<1||x<0||y<0||width<1||height<1||width>w-x||height>h-y||
        (size_t)w>SIZE_MAX/4/(size_t)h||mode<0||mode>4||step<1||step>128) return 0;
-    uint8_t ramp[64][3];
+    uint32_t ramp32[64];
     for(int n=0;n<64;n++) {
         uint32_t a=n<32?low:mid, b=n<32?mid:high;
         int m=n<32?32:31, weight=n<32?n:n-32;
-        for(int k=0;k<3;k++) {
-            int shift=16-k*8;
-            ramp[n][k]=(uint8_t)((((a>>shift)&255u)*(m-weight)+((b>>shift)&255u)*weight)/m);
-        }
+        uint32_t r=((a>>16)&255u)*(uint32_t)(m-weight)+((b>>16)&255u)*(uint32_t)weight;
+        uint32_t g=((a>>8)&255u)*(uint32_t)(m-weight)+((b>>8)&255u)*(uint32_t)weight;
+        uint32_t bl=(a&255u)*(uint32_t)(m-weight)+(b&255u)*(uint32_t)weight;
+        ramp32[n]=(r/(uint32_t)m)|((g/(uint32_t)m)<<8)|((bl/(uint32_t)m)<<16)|0xff000000u;
     }
-    for(int j=0;j<height;j++) {
-        uint8_t *dst=p+4*((size_t)(j+y)*w+x);
-        for(int i=0;i<width;i++,dst+=4) {
-            int t=0;
-            switch(mode) {
-                case 0:{
-                    int u=i/step,v=j/step;
-                    // Neighbouring tiles share a coarse tone, with independently varied facets.
-                    t=(3*tone(u,v,seed)+tone(u/2,v/2,seed^0x983baf71u))/4;
-                    break;
+    const size_t stridePx=(size_t)w;
+    uint32_t *base=(uint32_t *)(void *)p;
+    switch(mode) {
+        case 0: {
+            // Compute one tone per step x step tile and replicate the completed row.
+            for(int j=0;j<height;) {
+                int v=j/step;
+                int band=step-(j%step);
+                if(band>height-j) band=height-j;
+                int v2=v/2;
+                uint32_t *firstRow=base+(size_t)(j+y)*stridePx+x;
+                for(int i=0;i<width;i+=step) {
+                    int u=i/step;
+                    int span=step;
+                    if(span>width-i) span=width-i;
+                    int t=(3*tone(u,v,seed)+tone(u/2,v2,seed^0x983baf71u))/4;
+                    fill_u32_span(firstRow+i,span,ramp32[t]);
                 }
-                case 1:t=(smooth(i,j,step*3,seed)*9+tone(i,j,seed))/10;break;
-                case 2:t=32;break;
-                case 3:t=11+tone(i,j,seed)*2/3;break;
-                case 4:t=(((unsigned)i+(unsigned)j)%(unsigned)step<(unsigned)step/2)?12:44;break;
+                for(int r=1;r<band;r++) {
+                    memcpy(base+(size_t)(j+r+y)*stridePx+x,firstRow,(size_t)width*4);
+                }
+                j+=band;
             }
-            for(int k=0;k<3;k++) dst[k]=ramp[t][k];
-            dst[3]=255;
+            break;
+        }
+        case 1: {
+            int k=step*3;
+            int k2=k*k;
+            for(int j=0;j<height;j++) {
+                int cy=j/k, ry=j%k, kv=k-ry;
+                uint32_t rowSeed=(uint32_t)j*0x85ebca6bu ^ seed;
+                uint32_t *dst=base+(size_t)(j+y)*stridePx+x;
+                for(int i=0;i<width;) {
+                    int cx=i/k, rx=i%k;
+                    int cellSpan=k-rx;
+                    if(cellSpan>width-i) cellSpan=width-i;
+                    int t00=tone(cx,cy,seed), t10=tone(cx+1,cy,seed);
+                    int t01=tone(cx,cy+1,seed), t11=tone(cx+1,cy+1,seed);
+                    for(int dx=0;dx<cellSpan;dx++) {
+                        int px=i+dx;
+                        int u=rx+dx, ku=k-u;
+                        int a=t00*ku+t10*u;
+                        int b=t01*ku+t11*u;
+                        int sm=(a*kv+b*ry)/k2;
+                        int n=(int)(mix((uint32_t)px*0x9e3779b9u ^ rowSeed) & 63u);
+                        dst[px]=ramp32[(sm*9+n)/10];
+                    }
+                    i+=cellSpan;
+                }
+            }
+            break;
+        }
+        case 2: {
+            uint32_t color=ramp32[32];
+            for(int j=0;j<height;j++) {
+                fill_u32_span(base+(size_t)(j+y)*stridePx+x,width,color);
+            }
+            break;
+        }
+        case 3: {
+            for(int j=0;j<height;j++) {
+                uint32_t rowSeed=(uint32_t)j*0x85ebca6bu ^ seed;
+                uint32_t *dst=base+(size_t)(j+y)*stridePx+x;
+                int i=0;
+#if SS_HAS_NEON
+                uint32x4_t vRow=vdupq_n_u32(rowSeed);
+                uint32x4_t vMask=vdupq_n_u32(63u);
+                const uint32_t c0=(uint32_t)0*0x9e3779b9u;
+                const uint32_t c1=(uint32_t)1*0x9e3779b9u;
+                const uint32_t c2=(uint32_t)2*0x9e3779b9u;
+                const uint32_t c3=(uint32_t)3*0x9e3779b9u;
+                uint32_t initLanes[4]={c0,c1,c2,c3};
+                uint32x4_t vH=vld1q_u32(initLanes);
+                uint32x4_t vStep=vdupq_n_u32(4u*0x9e3779b9u);
+                uint32_t tones[4];
+                for(;i+4<=width;i+=4) {
+                    uint32x4_t h=vandq_u32(mix_vec4(veorq_u32(vH,vRow)),vMask);
+                    vst1q_u32(tones,h);
+                    dst[i]=ramp32[11+((int)tones[0]*2)/3];
+                    dst[i+1]=ramp32[11+((int)tones[1]*2)/3];
+                    dst[i+2]=ramp32[11+((int)tones[2]*2)/3];
+                    dst[i+3]=ramp32[11+((int)tones[3]*2)/3];
+                    vH=vaddq_u32(vH,vStep);
+                }
+#endif
+                for(;i<width;i++) {
+                    int n=(int)(mix((uint32_t)i*0x9e3779b9u ^ rowSeed) & 63u);
+                    dst[i]=ramp32[11+(n*2)/3];
+                }
+            }
+            break;
+        }
+        case 4: {
+            unsigned ustep=(unsigned)step;
+            unsigned half=ustep/2u;
+            uint32_t c0=ramp32[12], c1=ramp32[44];
+            for(int j=0;j<height;j++) {
+                unsigned phase=(unsigned)j%ustep;
+                uint32_t *dst=base+(size_t)(j+y)*stridePx+x;
+                for(int i=0;i<width;i++) {
+                    dst[i]=(phase<half)?c0:c1;
+                    if(++phase==ustep) phase=0;
+                }
+            }
+            break;
         }
     }
     return 1;
@@ -891,6 +1005,139 @@ int ss_shift(const uint8_t *a,const uint8_t *b,int w,int h) {
     return ss_scroll_track(a,b,w,h,0,NULL);
 }
 
+typedef struct {
+    int best;
+    int runner;
+    int bx;
+    int by;
+} SSLocateResult;
+
+typedef struct {
+    const uint8_t *bgra;
+    int stride;
+    const SSProbe *probes;
+    const size_t *offsets;
+    int count;
+    int channel;
+    int anchors[3];
+    size_t a;
+    size_t b;
+    size_t c;
+    int limit;
+    int margin;
+    int left;
+    int right;
+    int top;
+    int bottom;
+    int strips;
+    SSLocateResult results[8];
+} SSLocateCtx;
+
+static inline void locate_eval_pixel(const SSLocateCtx *ctx, const uint8_t *base,
+                                     int x, int y, SSLocateResult *r) {
+    const int count = ctx->count;
+    const int limit = ctx->limit;
+    const int margin = ctx->margin;
+    const size_t *offsets = ctx->offsets;
+    const SSProbe *probes = ctx->probes;
+    int total = 0, i = 0;
+    for (; i < count; i++) {
+        const uint8_t *p = base + offsets[i];
+        int cost = distance_int(p[2] - probes[i].r) + distance_int(p[1] - probes[i].g)
+                 + distance_int(p[0] - probes[i].b);
+        total += cost < 180 ? cost : 180;
+        if ((i == 1 && total > 240) || (i == 7 && total > 440) ||
+            total > limit + margin || total > r->best + margin) break;
+    }
+    if (i != count) return;
+    int distinct = distance_int(x - r->bx) > 4 || distance_int(y - r->by) > 4;
+    if (total < r->best) {
+        if (distinct) r->runner = r->best;
+        r->best = total; r->bx = x; r->by = y;
+    } else if (distinct && total < r->runner) {
+        r->runner = total;
+    }
+}
+
+static void locate_strip(const SSLocateCtx *ctx, int y0, int y1, SSLocateResult *r) {
+    r->best = ctx->limit + ctx->margin + 1;
+    r->runner = r->best;
+    r->bx = 0;
+    r->by = 0;
+    const int left = ctx->left, right = ctx->right;
+    const size_t a = ctx->a, b = ctx->b, c = ctx->c;
+    const int a0 = ctx->anchors[0], a1 = ctx->anchors[1], a2 = ctx->anchors[2];
+#if SS_HAS_NEON
+    const uint8x16_t va0 = vdupq_n_u8((uint8_t)a0);
+    const uint8x16_t va1 = vdupq_n_u8((uint8_t)a1);
+    const uint8x16_t va2 = vdupq_n_u8((uint8_t)a2);
+    const uint8x16_t v42 = vdupq_n_u8(42);
+    const size_t offA = ctx->offsets[0];
+    const size_t offB = ctx->offsets[2];
+    const size_t offC = ctx->offsets[4];
+    const int ch = ctx->channel;
+#endif
+    for (int y = y0; y <= y1; y++) {
+        const uint8_t *row = ctx->bgra + (size_t)y * ctx->stride;
+        int x = left;
+#if SS_HAS_NEON
+        for (; x + 15 <= right; x += 16) {
+            const uint8_t *base = row + 4 * x;
+            uint8x16_t pA = vld4q_u8(base + offA).val[ch];
+            uint8x16_t pB = vld4q_u8(base + offB).val[ch];
+            uint8x16_t pC = vld4q_u8(base + offC).val[ch];
+            uint8x16_t mA = vcgtq_u8(vabdq_u8(pA, va0), v42);
+            uint8x16_t mB = vcgtq_u8(vabdq_u8(pB, va1), v42);
+            uint8x16_t mC = vcgtq_u8(vabdq_u8(pC, va2), v42);
+            uint8x16_t skip = vandq_u8(vandq_u8(mA, mB), mC);
+            if (vminvq_u8(skip) == 0xffu) continue;
+            uint8_t mask[16];
+            vst1q_u8(mask, skip);
+            for (int lane = 0; lane < 16; lane++) {
+                if (mask[lane] == 0) {
+                    locate_eval_pixel(ctx, base + 4 * lane, x + lane, y, r);
+                }
+            }
+        }
+#endif
+        for (; x <= right; x++) {
+            const uint8_t *base = row + 4 * x;
+            if (distance_int(base[a] - a0) > 42 &&
+                distance_int(base[b] - a1) > 42 &&
+                distance_int(base[c] - a2) > 42) continue;
+            locate_eval_pixel(ctx, base, x, y, r);
+        }
+    }
+}
+
+#if SS_HAS_GCD
+static void locate_strip_worker(void *raw, size_t idx) {
+    SSLocateCtx *ctx = (SSLocateCtx *)raw;
+    int totalRows = ctx->bottom - ctx->top + 1;
+    int y0 = ctx->top + (int)((idx * (size_t)totalRows) / (size_t)ctx->strips);
+    int y1 = ctx->top + (int)(((idx + 1) * (size_t)totalRows) / (size_t)ctx->strips) - 1;
+    if (y0 > y1) {
+        ctx->results[idx].best = ctx->limit + ctx->margin + 1;
+        ctx->results[idx].runner = ctx->results[idx].best;
+        ctx->results[idx].bx = 0;
+        ctx->results[idx].by = 0;
+        return;
+    }
+    locate_strip(ctx, y0, y1, &ctx->results[idx]);
+}
+#endif
+
+static void locate_merge_candidate(int score, int x, int y, SSLocateResult *acc) {
+    if (score > acc->runner) return;
+    int distinct = distance_int(x - acc->bx) > 4 || distance_int(y - acc->by) > 4;
+    if (score < acc->best) {
+        if (distinct) acc->runner = acc->best;
+        acc->best = score; acc->bx = x; acc->by = y;
+    } else if (distinct && score < acc->runner) {
+        acc->runner = score;
+    }
+}
+
 int ss_locate(const uint8_t *bgra, int w, int h, int stride,
               const SSProbe *probes, int count, int pw, int ph,
               int left, int top, int right, int bottom, int *outX, int *outY) {
@@ -901,6 +1148,7 @@ int ss_locate(const uint8_t *bgra, int w, int h, int stride,
     if (top < 0) top = 0;
     if (right > w-pw) right = w-pw;
     if (bottom > h-ph) bottom = h-ph;
+    if (left > right || top > bottom) return 0;
     size_t offsets[256];
     for (int i = 0; i < count; i++) {
         if (probes[i].x < 0 || probes[i].x >= pw || probes[i].y < 0 || probes[i].y >= ph)
@@ -924,41 +1172,57 @@ int ss_locate(const uint8_t *bgra, int w, int h, int stride,
             for (int k = 0; k < 3; k++) anchors[k] = colors[k];
         }
     }
-    const size_t a = offsets[0] + channel, b = offsets[2] + channel, c = offsets[4] + channel;
-    // Capped RGB error limits the effect of a cursor or caret over part of the text.
-    // Reject unrelated patches after a handful of the high contrast probes.
-    const int limit = 27 * count, margin = 6 * count;
-    int best = limit + margin + 1, runner = best, bx = 0, by = 0;
-    for (int y = top; y <= bottom; y++) {
-        const uint8_t *row = bgra + (size_t)y * stride;
-        for (int x = left; x <= right; x++) {
-            const uint8_t *base = row + 4*x;
-            if (distance_int(base[a] - anchors[0]) > 42 &&
-                distance_int(base[b] - anchors[1]) > 42 &&
-                distance_int(base[c] - anchors[2]) > 42) continue;
-            int total = 0, i = 0;
-            for (; i < count; i++) {
-                const uint8_t *p = base + offsets[i];
-                int cost = distance_int(p[2] - probes[i].r) + distance_int(p[1] - probes[i].g)
-                         + distance_int(p[0] - probes[i].b);
-                total += cost < 180 ? cost : 180;
-                if ((i == 1 && total > 240) || (i == 7 && total > 440) ||
-                    total > limit + margin || total > best + margin) break;
+    SSLocateCtx ctx;
+    ctx.bgra = bgra;
+    ctx.stride = stride;
+    ctx.probes = probes;
+    ctx.offsets = offsets;
+    ctx.count = count;
+    ctx.channel = channel;
+    ctx.anchors[0] = anchors[0];
+    ctx.anchors[1] = anchors[1];
+    ctx.anchors[2] = anchors[2];
+    ctx.a = offsets[0] + (size_t)channel;
+    ctx.b = offsets[2] + (size_t)channel;
+    ctx.c = offsets[4] + (size_t)channel;
+    ctx.limit = 27 * count;
+    ctx.margin = 6 * count;
+    ctx.left = left;
+    ctx.right = right;
+    ctx.top = top;
+    ctx.bottom = bottom;
+    ctx.strips = 1;
+
+    SSLocateResult merged;
+    merged.best = ctx.limit + ctx.margin + 1;
+    merged.runner = merged.best;
+    merged.bx = 0;
+    merged.by = 0;
+
+    size_t area = (size_t)(right - left + 1) * (size_t)(bottom - top + 1);
+#if SS_HAS_GCD
+    if (area >= 120000 && bottom - top >= 16) {
+        ctx.strips = 8;
+        dispatch_apply_f(8, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                         &ctx, locate_strip_worker);
+        for (int s = 0; s < 8; s++) {
+            SSLocateResult r = ctx.results[s];
+            if (r.best <= ctx.limit + ctx.margin) {
+                locate_merge_candidate(r.best, r.bx, r.by, &merged);
             }
-            if (i != count) continue;
-            // Positions within the same small overscan band describe one location.
-            int distinct = distance_int(x-bx) > 4 || distance_int(y-by) > 4;
-            if (total < best) {
-                if (distinct) runner = best;
-                best = total; bx = x; by = y;
-            } else if (distinct && total < runner) {
-                runner = total;
+            if (r.runner <= ctx.limit + ctx.margin) {
+                locate_merge_candidate(r.runner, r.bx + 8, r.by + 8, &merged);
             }
         }
+    } else
+#endif
+    {
+        (void)area;
+        locate_strip(&ctx, top, bottom, &merged);
     }
-    if (best > limit) return 0;
-    if (runner <= best + margin) return -1;
-    *outX = bx; *outY = by;
+    if (merged.best > ctx.limit) return 0;
+    if (merged.runner <= merged.best + ctx.margin) return -1;
+    *outX = merged.bx; *outY = merged.by;
     return 1;
 }
 

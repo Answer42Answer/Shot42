@@ -127,15 +127,37 @@ struct PhotoJoin {
       let distance: Int
       let score: Double
     }
-    var links = [Link]()
+    var workPairs = [(Int, Int)]()
+    workPairs.reserveCapacity(images.count * (images.count - 1))
     for a in images.indices {
-      try Task.checkCancellation()
       for b in images.indices where a != b && images[a].width == images[b].width {
-        try Task.checkCancellation()
-        guard let found = samples[a].match(to: samples[b]), found.delta > 0 else { continue }
-        matches[pair(a, b)] = found
-        links.append(Link(a: a, b: b, distance: found.delta, score: found.score))
+        workPairs.append((a, b))
       }
+    }
+    try Task.checkCancellation()
+    var results = [PhotoMatch?](repeating: nil, count: workPairs.count)
+    if workPairs.count >= 2 {
+      let workCopy = workPairs
+      results.withUnsafeMutableBufferPointer { buf in
+        DispatchQueue.concurrentPerform(iterations: workCopy.count) { idx in
+          let (a, b) = workCopy[idx]
+          if let found = samples[a].match(to: samples[b]), found.delta > 0 {
+            buf[idx] = found
+          }
+        }
+      }
+    } else if let (a, b) = workPairs.first,
+      let found = samples[a].match(to: samples[b]), found.delta > 0
+    {
+      results[0] = found
+    }
+    try Task.checkCancellation()
+    var links = [Link]()
+    links.reserveCapacity(workPairs.count)
+    for (idx, (a, b)) in workPairs.enumerated() {
+      guard let found = results[idx] else { continue }
+      matches[pair(a, b)] = found
+      links.append(Link(a: a, b: b, distance: found.delta, score: found.score))
     }
     // Resolve opposite-direction conflicts by keeping the better-scoring match
     // (tie-breaking toward the user's earlier selection order).
